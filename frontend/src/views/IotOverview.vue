@@ -98,6 +98,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
         <ElEmpty v-else-if="spatial&&!spatial.devices.length&&!spatial.fields.length" description="暂无匹配的设备和地块" />
         <template v-else-if="spatial">
           <DeviceLocationMap :fields="spatial.fields" :devices="spatial.devices" :selected-id="selected" @select="choose" />
+          <a class="field-map-link" :href="filters.fieldId ? `#/fields?fieldId=${filters.fieldId}&devices=1` : '#/fields?devices=1'">在农田地图查看设备图层</a>
           <p class="ops-muted">带虚线的图标使用地块参考位置。</p>
           <p v-if="spatial.truncated" class="ops-muted">地图显示前 500 台设备。可缩小筛选范围，或<a :href="link('devices')">打开完整台账</a>。</p>
           <ul class="ops-list" aria-label="地图设备列表">

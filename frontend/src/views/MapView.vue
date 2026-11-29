@@ -5,12 +5,15 @@ import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
 import { basemapName, imagery } from '../api/basemap'
 import { createEvent, createField, getEvents, getField, updateField } from '../api/fields'
+import { getDeviceMap } from '../api/iot'
 import { useFields } from '../stores/fields'
 import FarmEventForm from '../components/FarmEventForm.vue'
 import FieldDetail from '../components/FieldDetail.vue'
 import FieldForm from '../components/FieldForm.vue'
 import FieldList from '../components/FieldList.vue'
+import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMarkers'
 
+const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean })
 const fields = useFields()
 const mapElement = ref(null)
 const mapReady = ref(false)
@@ -32,6 +35,10 @@ const redrawingBoundary = ref(false)
 const eventForm = ref(false)
 const eventSaving = ref(false)
 const eventError = ref('')
+const deviceLayer = ref(props.initialDeviceLayer)
+const deviceLoading = ref(false)
+const deviceNotice = ref('')
+const deviceError = ref('')
 
 const formattedArea = computed(() => fields.stats
   ? Number(fields.stats.totalAreaMu).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -42,6 +49,10 @@ let draw
 let draft
 let eventRequest = 0
 let keywordTimer
+let deviceMarkers = []
+let devicePopup
+let deviceRequest = 0
+let initialFieldOpened = false
 
 const fieldCollection = () => ({
   type: 'FeatureCollection',
@@ -120,6 +131,15 @@ onMounted(() => {
 })
 
 watch(() => fields.mapRows, () => map?.getSource('fields')?.setData(fieldCollection()))
+watch([mapReady, () => fields.mapRows], () => {
+  if (!mapReady.value || !props.initialFieldId || initialFieldOpened || selected.value) return
+  const field = fields.mapRows.find(row => row.id === props.initialFieldId)
+  if (field) {
+    initialFieldOpened = true
+    selectField(field)
+  }
+  else if (fields.stats) listError.value = '找不到所选地块。'
+})
 watch(() => selected.value?.id, () => {
   if (!mapReady.value) return
   for (const layer of ['field-selected', 'field-selected-line']) map.setFilter(layer, selectedFilter())
@@ -131,13 +151,58 @@ watch(keyword, () => {
     loadList()
   }, 230)
 })
+watch([mapReady, deviceLayer, drawing, fieldForm, () => selected.value?.id], loadDevices)
 onBeforeUnmount(() => {
   clearTimeout(keywordTimer)
+  deviceRequest++
+  removeDeviceMarkers(deviceMarkers)
   map?.remove()
 })
 
 function message(error, fallback) {
   return error.response?.data?.msg || fallback
+}
+
+async function loadDevices() {
+  const current = ++deviceRequest
+  removeDeviceMarkers(deviceMarkers)
+  deviceMarkers = []
+  devicePopup?.remove()
+  deviceNotice.value = ''
+  deviceError.value = ''
+  deviceLoading.value = false
+  if (!mapReady.value || !deviceLayer.value || drawing.value || fieldForm.value) return
+  deviceLoading.value = true
+  try {
+    const result = await getDeviceMap({ fieldId: selected.value?.id })
+    if (current !== deviceRequest) return
+    deviceMarkers = addDeviceMarkers(map, result.devices, showDevice)
+    if (!deviceMarkers.length) deviceNotice.value = '暂无可显示位置的设备'
+    else if (result.truncated) deviceNotice.value = '设备较多，选择地块可缩小显示范围'
+  } catch (error) {
+    if (current === deviceRequest) deviceError.value = message(error, '无法读取设备图层')
+  } finally {
+    if (current === deviceRequest) deviceLoading.value = false
+  }
+}
+
+function showDevice(row, coordinates) {
+  devicePopup?.remove()
+  const body = document.createElement('div')
+  body.className = 'field-device-popup'
+  const name = document.createElement('strong')
+  name.textContent = row.name
+  const status = document.createElement('span')
+  status.textContent = [row.online ? '在线' : '离线', row.locationSource === 'field' ? '地块参考位置' : '设备坐标'].join(' · ')
+  const detail = document.createElement('a')
+  detail.href = '#/patrol/devices/' + row.id
+  detail.textContent = '查看设备详情'
+  const history = document.createElement('a')
+  history.href = detail.href + '?tab=history'
+  history.textContent = '查看历史曲线'
+  body.append(name, status, detail, history)
+  devicePopup = new maplibregl.Popup({ offset: 21, className: 'field-device-map-popup' })
+    .setLngLat(coordinates).setDOMContent(body).addTo(map)
 }
 
 async function refreshFields() {
@@ -342,9 +407,16 @@ async function saveEvent(values) {
         :total="fields.total" :page="page" v-model:keyword="keyword"
         @update:page="changePage" @select="selectField" />
 
-      <section class="map-workspace" aria-label="地块地图">
+      <section class="map-workspace" :class="{ 'field-device-layer': deviceLayer }" aria-label="地块地图">
         <div ref="mapElement" class="map-canvas"></div>
         <div class="map-caption"><span class="map-dot"></span>{{ basemapName }}</div>
+        <div class="field-device-tools">
+          <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
+            @click="deviceLayer = !deviceLayer">设备图层</button>
+          <span v-if="deviceLoading" role="status">正在读取设备…</span>
+          <span v-else-if="deviceNotice" role="status">{{ deviceNotice }}</span>
+          <span v-if="deviceError" role="alert">{{ deviceError }} <button type="button" @click="loadDevices">重试</button></span>
+        </div>
         <div v-if="listError" class="map-notice map-error" role="alert">
           {{ listError }} <button type="button" @click="refreshFields">重试</button>
         </div>

@@ -112,7 +112,10 @@ watch(page,loadPanel)
           <div><dt>电量</dt><dd>{{ row.batteryPct == null ? '—' : row.batteryPct + '%' }}</dd></div>
           <div><dt>信号</dt><dd>{{ row.signalStrengthPct == null ? '—' : row.signalStrengthPct + '%' }}</dd></div>
           <div><dt>最近遥测</dt><dd>{{ formatTime(row.lastTelemetryAt) }}</dd></div>
-          <div><dt>所属地块</dt><dd>{{ row.fieldName || '共享设备' }}</dd></div>
+          <div><dt>所属地块</dt><dd>
+            <a v-if="row.fieldId" :href="`#/fields?fieldId=${row.fieldId}&devices=1`">{{ row.fieldName }}</a>
+            <span v-else>共享设备</span>
+          </dd></div>
           <div v-if="row.deviceType === 'drone'"><dt>关联机库</dt><dd>
             <a v-if="row.parentDeviceId" :href="`#/patrol/devices/${row.parentDeviceId}`">{{ row.parentDeviceName }}</a>
             <span v-else>—</span><span v-if="row.parentDeviceId"> · {{ row.parentOnline ? '在线' : '离线' }}</span>

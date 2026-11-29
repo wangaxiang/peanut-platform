@@ -228,10 +228,14 @@ onBeforeUnmount(()=>{
       <div v-if="detailError" class="monitor-error" role="alert">{{ detailError }} <el-button @click="show(detailId)">重试</el-button></div>
       <div v-if="detail" class="alert-detail">
         <header><h2>{{ detail.alert.title }}</h2>
-          <p>{{ detail.alert.deviceName }} · {{ detail.alert.deviceSn }} · {{ sourceLabels[detail.alert.source] }}</p>
+          <p><a :href="`#/patrol/devices/${detail.alert.deviceId}?tab=alerts`">{{ detail.alert.deviceName }}</a>
+            · {{ detail.alert.deviceSn }} · {{ sourceLabels[detail.alert.source] }}</p>
         </header>
         <dl class="alert-summary">
-          <div><dt>地块</dt><dd>{{ detail.alert.fieldLabel ?? '未绑定地块' }}</dd></div>
+          <div><dt>地块</dt><dd>
+            <a v-if="detail.alert.fieldId" :href="`#/fields?fieldId=${detail.alert.fieldId}&devices=1`">{{ detail.alert.fieldLabel }}</a>
+            <span v-else>未绑定地块</span>
+          </dd></div>
           <div><dt>状态</dt><dd>{{ statuses[detail.alert.status] }}</dd></div>
           <div><dt>触发时间</dt><dd>{{ formatTime(detail.alert.triggeredAt) }}</dd></div>
           <div><dt>触发时设备</dt><dd>{{ detail.alert.details.deviceOnline?'在线':'离线' }}</dd></div>

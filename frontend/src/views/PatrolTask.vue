@@ -2,7 +2,10 @@
 import { reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, ElSwitch } from 'element-plus'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
+import LegacyPatrolBindings from '../components/LegacyPatrolBindings.vue'
+import IotAccessPanel from '../components/IotAccessPanel.vue'
 import { getDevices } from '../api/devices'
+import { isIotAdmin } from '../api/iot'
 import { createTask, formatTime, getTasks, newFlight, requestMessage, setTaskStatus, triggerFlight } from '../api/patrol'
 
 const fieldId = ref()
@@ -11,6 +14,7 @@ const result = ref({ content: [], totalElements: 0 })
 const error = ref('')
 const loading = ref(false)
 const editing = ref(false)
+const reviewing = ref(false)
 const saving = ref(false)
 const formError = ref('')
 const busy = reactive(new Set())
@@ -162,7 +166,11 @@ watch([fieldId, page], refresh, { immediate: true })
   <main class="monitor-page">
     <header class="monitor-header">
       <div><h1>智能巡田</h1><p>安排定时巡田，管理无人机航线和飞行记录。</p></div>
-      <el-button type="primary" @click="openForm">新建巡田任务</el-button>
+      <div class="iot-actions">
+        <IotAccessPanel />
+        <el-button v-if="isIotAdmin" @click="reviewing = true">核对历史任务</el-button>
+        <el-button type="primary" @click="openForm">新建巡田任务</el-button>
+      </div>
     </header>
     <section class="monitor-panel">
       <div class="monitor-toolbar">
@@ -176,7 +184,7 @@ watch([fieldId, page], refresh, { immediate: true })
           <tbody>
             <tr v-for="task in result.content" :key="task.id">
               <td><strong>{{ task.taskName || '巡田任务' }}</strong><small>{{ formatTime(task.createdAt) }} 创建</small></td>
-              <td>{{ task.fieldName }}</td>
+              <td><a :href="`#/fields?fieldId=${task.fieldId}`">{{ task.fieldName }}</a></td>
               <td>
                 <a v-if="task.droneDeviceId" :href="`#/patrol/devices/${task.droneDeviceId}`">{{ task.droneName }}</a>
                 <span v-else>历史设备</span>
@@ -203,6 +211,7 @@ watch([fieldId, page], refresh, { immediate: true })
           :total="result.totalElements" layout="prev, pager, next" small />
       </div>
     </section>
+    <LegacyPatrolBindings v-if="isIotAdmin && reviewing" :field-id="fieldId" @close="reviewing = false" @mapped="refresh" />
     <el-dialog v-model="editing" title="新建巡田任务" width="min(560px, 94vw)" top="6vh"
       class="patrol-task-dialog" :before-close="done => { if (!saving) done() }">
       <form class="dialog-form" @submit.prevent="save">

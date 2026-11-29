@@ -105,7 +105,8 @@ onBeforeUnmount(() => { clearInterval(timer); request++ })
                   <span v-else>{{ flight.droneSn }}</span>
                 </small>
               </td>
-              <td>{{ flight.fieldName }}</td><td>{{ formatTime(flight.startTime) }}</td><td>{{ formatTime(flight.endTime) }}</td>
+              <td><a :href="`#/fields?fieldId=${flight.fieldId}`">{{ flight.fieldName }}</a></td>
+              <td>{{ formatTime(flight.startTime) }}</td><td>{{ formatTime(flight.endTime) }}</td>
               <td><span class="flight-tag" :class="flight.status">{{ statuses[flight.status] ?? flight.status }}</span>
                 <small v-if="flight.errorMessage">{{ flight.errorMessage }}</small>
                 <small v-else-if="flight.status === 'processing' && !flight.rawImagePath">等待影像</small></td>

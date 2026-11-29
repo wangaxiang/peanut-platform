@@ -71,7 +71,11 @@ docker compose exec ollama ollama pull qwen2:7b
 
 台账支持批量替换所选设备的标签和批量加入分组。CSV 导出包含配置、读数状态、维护时间和分组。导入预览按记录行展示错误，配置列可用于登记设备，运行状态取自后端。敏感配置在导出中脱敏。
 
-历史任务的原序列号继续保留。管理员核实序列号对应的真实设备类型、登记合适的无人机并确认在线后，可向 `PUT /api/patrol/tasks/{id}/drone` 发送 `{"droneDeviceId":21}`，为待映射任务明确绑定无人机。已有飞行历史保持原有设备信息。
+在「巡田任务 → 访问权限」输入设备管理员令牌，然后打开「核对历史任务」。按原序列号、地块和飞行记录数量核对台账，确认实际执行任务的无人机后手动绑定。要求自动起降的任务还须确认关联机库在线。绑定写入设备审计，保留原序列号、飞行历史和任务启停状态。已启用的任务绑定后会按原计划执行。
+
+管理员也可用 Bearer 令牌调用 `GET /api/patrol/tasks/legacy-bindings?fieldId=…&page=0&size=10`，并用 `PUT /api/patrol/tasks/{id}/drone` 提交 `{"droneDeviceId":21}`。
+
+监测总览可进入农田地图的设备图层。从地图标记和传感器实时卡片可打开设备详情和历史曲线。告警详情可打开对应设备的告警页及告警触发时的地块。飞行记录和 NDVI 页面保留地块与设备链接。
 
 ## 验证与停止
 
@@ -83,6 +87,7 @@ $env:IOT_ADMIN_TOKEN = 'qa-stage-a-admin'
 $env:IOT_OPERATOR_TOKEN = 'qa-stage-a-operator'
 $env:IOT_OPERATOR_FIELDS = '999999'
 docker compose @qa up -d --no-build --wait backend ai-service frontend
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_a_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 Get-Content -Raw -Encoding UTF8 ai-service/tests/patrol_device_acceptance.py |
@@ -93,6 +98,8 @@ Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_c_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_d_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
+Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_e_acceptance.py |
+  docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 $env:PEANUT_DISPOSABLE_PATROL_TEST = 'true'
 $env:PEANUT_PATROL_TEST_URL = 'http://127.0.0.1:13000'
 $env:PEANUT_PATROL_TEST_AI_CONTAINER = 'peanut-device-qa-ai-service-1'
@@ -101,6 +108,7 @@ node frontend/tests/iot-stage-a.cjs
 node frontend/tests/iot-stage-b.cjs
 node frontend/tests/iot-stage-c.cjs
 node frontend/tests/iot-stage-d.cjs
+node frontend/tests/iot-stage-e.cjs
 node frontend/tests/patrol-device.cjs
 docker compose @qa stop
 ```

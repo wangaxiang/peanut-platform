@@ -74,7 +74,10 @@ onBeforeUnmount(() => { disposed = true; map?.remove() })
   <main class="monitor-page">
     <header class="monitor-header">
       <div><h1>NDVI 监测地图</h1>
-        <p v-if="flight">{{ flight.fieldName }} · {{ flight.taskName }} · 飞行 #{{ flight.id }}</p></div>
+        <p v-if="flight"><a :href="`#/fields?fieldId=${flight.fieldId}&devices=1`">{{ flight.fieldName }}</a>
+          · {{ flight.taskName }} · 飞行 #{{ flight.id }}
+          <template v-if="flight.droneDeviceId"> · <a :href="`#/patrol/devices/${flight.droneDeviceId}`">{{ flight.droneName }}</a></template>
+        </p></div>
       <a href="#/patrol/flights">返回飞行记录</a>
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }}</p>

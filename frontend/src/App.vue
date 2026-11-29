@@ -23,6 +23,12 @@ const patrolTabs = [
 ]
 
 const hash = ref(window.location.hash)
+const fieldRoute = computed(() => {
+  if (hash.value.split('?')[0] !== '#/fields') return {}
+  const params = new URLSearchParams(hash.value.split('?')[1])
+  const id = params.get('fieldId')
+  return { initialFieldId: /^\d+$/.test(id) ? Number(id) : undefined, initialDeviceLayer: params.get('devices') === '1' }
+})
 const NdviMap = defineAsyncComponent(() => import('./views/NdviMap.vue'))
 const DeviceDetail = defineAsyncComponent(() => import('./views/PatrolDeviceDetail.vue'))
 const ndviFlight = computed(() => /^#\/patrol\/ndvi\/(\d+)$/.exec(hash.value)?.[1])
@@ -33,7 +39,7 @@ const patrolPage = computed(() => {
     : sensorSerial.value ? '#/patrol/sensors/legacy' : hash.value.split('?')[0]
   return patrolTabs.find(tab => tab.href === route)
 })
-const current = computed(() => tabs.find(tab => tab.href === (patrolPage.value ? '#/patrol/overview' : hash.value)) ?? tabs[0])
+const current = computed(() => tabs.find(tab => tab.href === (patrolPage.value ? '#/patrol/overview' : hash.value.split('?')[0])) ?? tabs[0])
 function updateHash() { hash.value = window.location.hash }
 onMounted(() => window.addEventListener('hashchange', updateHash))
 onBeforeUnmount(() => window.removeEventListener('hashchange', updateHash))
@@ -56,5 +62,6 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', updateHash))
       <component v-else :is="patrolPage.component" :key="patrolPage.href" v-bind="patrolPage.props" />
     </div>
   </div>
+  <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :key="hash" />
   <component v-else :is="current.component" />
 </template>

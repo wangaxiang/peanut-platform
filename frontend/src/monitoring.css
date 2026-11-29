@@ -328,6 +328,32 @@
 .iot-map-marker[data-online=false] { background: #475467; }
 .iot-map-marker[data-source=field] { border-style: dashed; }
 .iot-map-marker[aria-pressed=true] { outline: 3px solid #fdb022; }
+.field-device-tools {
+  position: absolute; z-index: 2; top: 55px; left: 16px; display: grid; justify-items: start; gap: 5px;
+}
+.field-device-tools button, .field-device-tools > span {
+  padding: 5px 10px; border: 1px solid #dbe5ef; border-radius: 7px; background: #fff; color: #17345a;
+}
+.field-device-tools button { min-height: 32px; cursor: pointer; transition: transform 145ms ease; }
+.field-device-tools button[aria-pressed=true] { background: #175cd3; color: #fff; }
+.field-device-tools button:active { transform: scale(.97); }
+.field-device-map-popup { z-index: 4; }
+.field-device-popup { display: grid; gap: 4px; padding: 4px 10px 0 0; }
+.device-context-links { display: flex; flex-wrap: wrap; column-gap: 12px; }
+.device-context-links a, .field-map-link, .field-device-popup a {
+  display: inline-flex; align-items: center; min-height: 24px; color: #175cd3;
+}
+@media (max-width: 740px) {
+  .field-device-tools button, .device-context-links a, .field-map-link, .field-device-popup a { min-height: 44px; }
+  .legacy-binding-form .el-select__input { font-size: 16px; }
+}
+@media (max-width: 550px) {
+  .field-device-layer .field-detail { top: auto; right: 12px; bottom: 48px; max-height: 31%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .field-device-tools button { transition: none; }
+  .field-device-tools button:active { transform: none; }
+}
 .ops-card, .ops-row-button, .ops-page .el-button, .ops-drawer .el-button, .iot-map-marker svg {
   transition: transform 145ms ease, opacity 145ms ease;
 }

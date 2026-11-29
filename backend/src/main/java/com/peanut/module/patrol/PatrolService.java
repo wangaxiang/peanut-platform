@@ -6,6 +6,8 @@ import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.peanut.module.iot.IotCatalog;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Null;
@@ -30,15 +32,18 @@ class PatrolService {
     private final PatrolDeviceRepository registry;
     private final PatrolDeviceService devices;
     private final TransactionTemplate transactions;
+    private final IotCatalog catalog;
 
     PatrolService(PatrolRepository repository, PatrolMqtt mqtt, PatrolDeviceRepository registry,
-            PatrolDeviceService devices, TransactionTemplate transactions, @Value("${patrol.zone}") String zone) {
+            PatrolDeviceService devices, TransactionTemplate transactions, IotCatalog catalog,
+            @Value("${patrol.zone}") String zone) {
         this.repository = repository;
         this.mqtt = mqtt;
         this.zone = ZoneId.of(zone);
         this.registry = registry;
         this.devices = devices;
         this.transactions = transactions;
+        this.catalog = catalog;
     }
 
     @Transactional
@@ -67,13 +72,15 @@ class PatrolService {
     }
 
     @Transactional
-    public PatrolTask mapLegacyTask(long id, long droneId) {
+    public PatrolTask mapLegacyTask(long id, long droneId, String actor) {
         registry.lockRegistry();
         PatrolTask task = task(id);
         devices.requireDrone(droneId,task.fieldId(),task.requiresDock());
         if (!repository.mapLegacyTask(id,droneId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "此任务无需映射或已关联无人机");
         }
+        catalog.event(droneId, task.fieldId(), "legacy_patrol_binding", "已核对并绑定历史巡田任务", actor,
+                JsonNodeFactory.instance.objectNode().put("taskId", id).put("originalSerial", task.droneSn()));
         return task(id);
     }
 

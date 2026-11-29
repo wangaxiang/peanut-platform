@@ -161,8 +161,11 @@ def main():
         raise SystemExit("Set PEANUT_DISPOSABLE_PATROL_TEST=true only in an isolated Compose project")
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     queue = Queue()
-    client.on_message = lambda c, u, message: queue.put(json.loads(message.payload))
+    irrigation = Queue()
+    client.on_message = lambda c, u, message: (irrigation.put(message.topic) if message.topic.startswith("irrigation/")
+                                             else queue.put(json.loads(message.payload)))
     client.connect("emqx", 1883)
+    client.subscribe("irrigation/#", qos=1)
     for key in ("drone", "offline", "once"):
         client.subscribe(f"drone/{TOPICS[key]}/cmd/task", qos=1)
     client.loop_start()
@@ -222,6 +225,11 @@ def main():
         call("DELETE", path, status=409)
         call("PUT", f"/patrol/tasks/{task['id']}/status", json={"status": "active"})
         trigger = f"/patrol/flights/{flight['id']}/trigger"
+        for blocked in ("inactive", "maintenance"):
+            call("PUT", path + "/status", json={"status": blocked})
+            call("POST", trigger, status=409)
+        call("PUT", path + "/status", json={"status": "active"})
+        assert queue.empty()
         wait_until(lambda: not get_device(drone)["online"], seconds=20)
         assert "离线" in call("POST", trigger, status=409)["msg"]
         send(client, "drone", drone["deviceSn"], {"phase": "idle", "faultCode": None, "faultMessage": None})
@@ -278,7 +286,9 @@ def main():
         assert call("GET", path + "/maintenance")["content"][0]["id"] == result["id"]
         assert call("GET", f"/patrol/flights/{flight['id']}")["droneDeviceId"] == drone["id"]
         assert queue.empty()
+        assert irrigation.empty()
         print("Scheduler: cron and one-time commands arrived; offline schedule recorded an explicit failure. Retirement preserved history.")
+        print("Dispatch: inactive and maintenance drones were blocked; no irrigation command was published.")
     finally:
         client.disconnect()
         client.loop_stop()

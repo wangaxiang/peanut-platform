@@ -310,6 +310,10 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
           </div>
           <p v-if="item.reading">{{ formatTime.format(new Date(item.reading.timestamp)) }} · {{ qualityLabels[item.reading.quality] }}</p>
           <p v-if="item.change!==null">较上一历史窗口 {{ item.change>0?'+':'' }}{{ formatted(item.change,item.code) }} {{ item.reading.unit }}</p>
+          <nav class="device-context-links" v-if="item.device" aria-label="设备与趋势">
+            <a :href="`#/patrol/devices/${item.id}`">设备详情</a>
+            <a :href="`#/patrol/devices/${item.id}?tab=history`">历史曲线</a>
+          </nav>
         </article>
       </TransitionGroup>
     </section>

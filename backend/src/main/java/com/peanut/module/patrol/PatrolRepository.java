@@ -52,6 +52,20 @@ class PatrolRepository {
         return page(TASK_COLUMNS, TASKS, "t", fieldId, page, this::taskRow);
     }
 
+    record LegacyBinding(long id, long fieldId, String fieldName, String taskName, String originalSerial,
+                         String status, boolean requiresDock, long flightCount) {}
+
+    Page<LegacyBinding> legacyBindings(Long fieldId, Pageable page) {
+        String columns = """
+                t.id, t.field_id, f.name, t.task_name, t.drone_sn, t.status, t.requires_dock,
+                (SELECT count(*) FROM patrol_flight p WHERE p.task_id=t.id) AS flight_count
+                """;
+        return page(columns, TASKS + " AND t.drone_device_id IS NULL AND t.drone_sn IS NOT NULL", "t", fieldId,
+                page, (rs, row) -> new LegacyBinding(rs.getLong("id"), rs.getLong("field_id"), rs.getString("name"),
+                        rs.getString("task_name"), rs.getString("drone_sn"), rs.getString("status"),
+                        rs.getBoolean("requires_dock"), rs.getLong("flight_count")));
+    }
+
     Page<PatrolFlight> flights(Long fieldId, boolean ndviOnly, Pageable page) {
         String from = ndviOnly ? FLIGHTS + " AND p.status='done' AND p.ndvi_tile_url IS NOT NULL" : FLIGHTS;
         return page(FLIGHT_COLUMNS, from, "p", fieldId, page, this::flightRow);

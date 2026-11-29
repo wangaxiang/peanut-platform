@@ -5,6 +5,8 @@ import java.time.Duration;
 import java.util.Map;
 
 import com.peanut.common.ApiResult;
+import com.peanut.module.iot.IotAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -24,11 +26,13 @@ class PatrolController {
     private final PatrolRepository repository;
     private final PatrolService patrol;
     private final PatrolImages images;
+    private final IotAccess access;
 
-    PatrolController(PatrolRepository repository, PatrolService patrol, PatrolImages images) {
+    PatrolController(PatrolRepository repository, PatrolService patrol, PatrolImages images, IotAccess access) {
         this.repository = repository;
         this.patrol = patrol;
         this.images = images;
+        this.access = access;
     }
 
     @PostMapping("/tasks")
@@ -46,9 +50,19 @@ class PatrolController {
         return ApiResult.ok(patrol.setStatus(id, input.status()));
     }
 
+    @GetMapping("/tasks/legacy-bindings")
+    ApiResult<Page<PatrolRepository.LegacyBinding>> legacyBindings(
+            @RequestParam(required = false) Long fieldId, Pageable page, HttpServletRequest request) {
+        access.actor(request).require(IotAccess.Role.ADMIN);
+        return ApiResult.ok(repository.legacyBindings(fieldId, page));
+    }
+
     @PutMapping("/tasks/{id}/drone")
-    ApiResult<PatrolTask> mapLegacyTask(@PathVariable long id, @RequestBody @Valid LegacyDrone input) {
-        return ApiResult.ok(patrol.mapLegacyTask(id,input.droneDeviceId()));
+    ApiResult<PatrolTask> mapLegacyTask(@PathVariable long id, @RequestBody @Valid LegacyDrone input,
+            HttpServletRequest request) {
+        var actor = access.actor(request);
+        actor.require(IotAccess.Role.ADMIN);
+        return ApiResult.ok(patrol.mapLegacyTask(id, input.droneDeviceId(), actor.name()));
     }
 
     @PostMapping("/tasks/{id}/flights")
