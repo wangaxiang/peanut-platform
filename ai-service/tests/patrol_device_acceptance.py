@@ -264,8 +264,8 @@ def main():
             sleep(2)
         received = [queue.get(timeout=25), queue.get(timeout=12)]
         assert {item["taskId"] for item in received} == {cron["id"], one["id"]}, received
-        rows = call("GET", "/patrol/flights", params={"fieldId": field_id})["content"]
-        failure = next(row for row in rows if row["taskId"] == failed["id"])
+        failure = wait_until(lambda: next((row for row in call("GET", "/patrol/flights",
+            params={"fieldId": field_id})["content"] if row["taskId"] == failed["id"] and row["status"] == "failed"), None))
         assert failure["status"] == "failed" and "离线" in failure["errorMessage"]
         assert not get_device(dock)["online"] and not get_device(soil)["online"]
         for item in received:

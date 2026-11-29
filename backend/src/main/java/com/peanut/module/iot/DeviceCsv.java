@@ -31,8 +31,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 class DeviceCsv {
-    private static final String[] HEADERS={"deviceType","deviceSn","deviceName","brand","model","fieldId","parentDeviceId",
-            "accessMode","protocol","installLocation","sampleIntervalSeconds","longitude","latitude","metricCodes","tags","remark"};
+    private static final List<String> INPUT_HEADERS=List.of("deviceType","deviceSn","deviceName","brand","model","fieldId","parentDeviceId",
+            "accessMode","protocol","installLocation","sampleIntervalSeconds","longitude","latitude","metricCodes","tags","remark",
+            "firmwareVersion","installedAt","capabilities");
+    private static final String[] HEADERS=java.util.stream.Stream.concat(INPUT_HEADERS.stream(),java.util.stream.Stream.of(
+            "fieldName","parentDeviceName","status","online","lastSeenAt","lastTelemetryAt","batteryPct","signalStrengthPct",
+            "faultCode","faultMessage","lastMaintenanceAt","nextMaintenanceAt","groupNames")).toArray(String[]::new);
     record Issue(long row,String message) {}
     record Job(UUID jobId,JsonNode rows,JsonNode errors,Integer importedCount) {}
 
@@ -98,7 +102,9 @@ class DeviceCsv {
             DeviceInput input=json.convertValue(line.path("device"),DeviceInput.class);
             try {
                 validate(input,actor);
-                devices.create(input,actor.name());
+                var device=devices.create(input,actor.name());
+                catalog.event(device.id(),device.fieldId(),"csv_imported","CSV 导入设备",actor.name(),
+                        json.createObjectNode().put("jobId",id.toString()).put("row",line.path("row").asLong()));
                 imported++;
             } catch (ResponseStatusException e) {
                 throw IotCatalog.bad("第 "+line.path("row").asLong()+" 行："+e.getReason());
@@ -126,11 +132,25 @@ class DeviceCsv {
             for (int page=0;;page++) {
                 var result=devices.list(type,field,status,online,keyword,null,source,group,actor.fields(),PageRequest.of(page,200));
                 if (result.getTotalElements()>10000) throw IotCatalog.bad("导出上限为 10000 台，请增加筛选条件");
+                if (result.isEmpty()) break;
+                var ids=result.getContent().stream().map(PatrolDevice::id).toList();
+                var names=new HashMap<Long,String>();
+                jdbc.sql("""
+                        SELECT m.device_id,string_agg(g.group_name,'|' ORDER BY g.group_name) names
+                        FROM iot_device_group_member m JOIN iot_device_group g ON g.id=m.group_id
+                        WHERE m.device_id IN (:ids) GROUP BY m.device_id
+                        """).param("ids",ids).query((rs,n)->names.put(rs.getLong("device_id"),rs.getString("names"))).list();
                 for (PatrolDevice row:result.getContent()) {
+                    boolean parentVisible=row.parentDeviceId()==null || actor.fields()==null
+                            || actor.fields().contains(devices.get(row.parentDeviceId()).fieldId());
                     csv.printRecord(row.deviceType(),row.deviceSn(),safe(row.deviceName()),safe(row.brand()),safe(row.model()),
-                            row.fieldId(),row.parentDeviceId(),row.accessMode(),row.protocol(),safe(row.installLocation()),
+                            row.fieldId(),parentVisible?row.parentDeviceId():null,row.accessMode(),row.protocol(),safe(row.installLocation()),
                             row.sampleIntervalSeconds(),row.longitude(),row.latitude(),
-                            String.join("|",IotCatalog.codes(row.metricCodes())),safe(String.join("|",IotCatalog.codes(row.tags()))),safe(row.remark()));
+                            String.join("|",IotCatalog.codes(row.metricCodes())),safe(String.join("|",IotCatalog.codes(row.tags()))),safe(row.remark()),
+                            safe(row.firmwareVersion()),row.installedAt(),DeviceDetailController.redact(json,row.capabilities()).toString(),
+                            safe(row.fieldName()),parentVisible?safe(row.parentDeviceName()):null,row.status(),row.online(),row.lastSeenAt(),
+                            row.lastTelemetryAt(),row.batteryPct(),row.signalStrengthPct(),safe(row.faultCode()),safe(row.faultMessage()),
+                            row.lastMaintenanceAt(),row.nextMaintenanceAt(),safe(names.get(row.id())));
                 }
                 if (!result.hasNext()) break;
             }
@@ -150,11 +170,17 @@ class DeviceCsv {
 
     private DeviceInput convert(CSVRecord line) {
         var row=new HashMap<String,Object>();
-        for (String key:HEADERS) {
+        for (String key:INPUT_HEADERS) {
             if (!line.isMapped(key) || line.get(key).isBlank()) continue;
             String value=line.get(key);
             if (value.startsWith("'") && value.length()>1 && "=+-@".indexOf(value.charAt(1))>=0) value=value.substring(1);
-            row.put(key,value);
+            if ("capabilities".equals(key)) {
+                try {
+                    row.put(key,json.readTree(value));
+                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                    throw IotCatalog.bad("capabilities 必须是有效 JSON 对象");
+                }
+            } else row.put(key,value);
         }
         for (String key:List.of("metricCodes","tags")) {
             if (row.containsKey(key)) row.put(key, List.of(row.get(key).toString().split("\\|")));

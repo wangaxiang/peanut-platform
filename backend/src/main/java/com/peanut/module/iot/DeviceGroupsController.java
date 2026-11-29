@@ -3,6 +3,7 @@ package com.peanut.module.iot;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.peanut.common.ApiResult;
 import com.peanut.module.patrol.PatrolDeviceService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,11 +22,15 @@ class DeviceGroupsController {
     private final JdbcClient jdbc;
     private final IotAccess access;
     private final PatrolDeviceService devices;
+    private final IotCatalog catalog;
+    private final ObjectMapper json;
 
-    DeviceGroupsController(JdbcClient jdbc,IotAccess access,PatrolDeviceService devices) {
+    DeviceGroupsController(JdbcClient jdbc,IotAccess access,PatrolDeviceService devices,IotCatalog catalog,ObjectMapper json) {
         this.jdbc=jdbc;
         this.access=access;
         this.devices=devices;
+        this.catalog=catalog;
+        this.json=json;
     }
 
     @GetMapping
@@ -55,9 +60,11 @@ class DeviceGroupsController {
     }
 
     @DeleteMapping("/{id}")
+    @Transactional
     ApiResult<Map<String,Boolean>> delete(@PathVariable long id,HttpServletRequest request) {
         admin(request);
-        get(id);
+        lock(id);
+        for(long member:get(id).deviceIds()) audit(member,id,false,access.actor(request).name());
         jdbc.sql("DELETE FROM iot_device_group WHERE id=:id").param("id",id).update();
         return ApiResult.ok(Map.of("deleted",true));
     }
@@ -66,17 +73,31 @@ class DeviceGroupsController {
     @PutMapping("/{id}/members")
     public ApiResult<Group> members(@PathVariable long id,HttpServletRequest request,@Valid @RequestBody Members input) {
         admin(request);
-        jdbc.sql("SELECT id FROM iot_device_group WHERE id=:id FOR UPDATE").param("id",id).query(Long.class).optional()
-                .orElseThrow(() -> IotCatalog.bad("分组不存在"));
+        lock(id);
+        var previous=get(id).deviceIds();
         var chosen=input.deviceIds().stream().distinct().toList();
         for (long device:chosen) devices.get(device);
         jdbc.sql("DELETE FROM iot_device_group_member WHERE group_id=:id").param("id",id).update();
         for (long device:chosen) jdbc.sql("INSERT INTO iot_device_group_member(group_id,device_id) VALUES (:id,:device)")
                 .param("id",id).param("device",device).update();
+        String actor=access.actor(request).name();
+        for(long member:previous) if(!chosen.contains(member)) audit(member,id,false,actor);
+        for(long member:chosen) if(!previous.contains(member)) audit(member,id,true,actor);
         return ApiResult.ok(get(id));
     }
 
     private void admin(HttpServletRequest request) { access.actor(request).require(IotAccess.Role.ADMIN); }
+
+    private void lock(long id) {
+        jdbc.sql("SELECT id FROM iot_device_group WHERE id=:id FOR UPDATE").param("id",id).query(Long.class).optional()
+                .orElseThrow(() -> IotCatalog.bad("分组不存在"));
+    }
+
+    private void audit(long member,long group,boolean joined,String actor) {
+        var device=devices.get(member);
+        catalog.event(member,device.fieldId(),joined?"device_group_joined":"device_group_left",
+                joined?"设备加入分组":"设备移出分组",actor,json.createObjectNode().put("groupId",group));
+    }
 
     private Group get(long id) {
         return groups(null,id).stream().findFirst().orElseThrow(() -> IotCatalog.bad("分组不存在"));

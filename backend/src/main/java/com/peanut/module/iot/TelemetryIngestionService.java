@@ -92,11 +92,17 @@ class TelemetryIngestionService {
                         .put("timestampInferred",sample.inferred());
             }
         }
+        var reading=json.createObjectNode().put("timestampInferred",sample.inferred());
+        reading.set("metrics",json.valueToTree(metrics));
+        reading.set("quality",json.valueToTree(quality));
+        if (reportedOnline!=null) reading.put("reportedOnline",reportedOnline);
+        if (!status.isEmpty()) reading.set("status",status);
         int inserted=jdbc.sql("""
-                INSERT INTO iot_telemetry_dedupe(device_id,message_id,boot_id,sequence_no)
-                VALUES (:id,:message,:boot,:sequence) ON CONFLICT DO NOTHING
+                INSERT INTO iot_telemetry_dedupe(device_id,message_id,boot_id,sequence_no,sampled_at,field_id,source,reading)
+                VALUES (:id,:message,:boot,:sequence,:sampled,:field,:source,CAST(:reading AS jsonb)) ON CONFLICT DO NOTHING
                 """).param("id",id).param("message",sample.messageId()).param("boot",sample.bootId())
-                .param("sequence",sample.sequence()).update();
+                .param("sequence",sample.sequence()).param("sampled",sample.time().atOffset(ZoneOffset.UTC))
+                .param("field",device.fieldId()).param("source",source).param("reading",reading.toString()).update();
         if (inserted == 0) return false;
         if (sample.sequence()!=null && jdbc.sql("""
                 INSERT INTO iot_telemetry_sequence(device_id,boot_id,sequence_no) VALUES (:id,:boot,:sequence)

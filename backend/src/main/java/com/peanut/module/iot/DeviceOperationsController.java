@@ -4,10 +4,12 @@ import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import com.peanut.common.ApiResult;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.peanut.module.patrol.PatrolDeviceService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
@@ -22,18 +24,61 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/api/patrol/devices")
 class DeviceOperationsController {
     record ImportRequest(@jakarta.validation.constraints.NotNull UUID jobId) {}
+    record Batch(@jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max=100)
+                 List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> deviceIds,
+                 @jakarta.validation.constraints.Positive Long groupId,
+                 @jakarta.validation.constraints.Size(max=20)
+                 List<@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=40) String> tags) {}
     private final DeviceCsv csv;
     private final IotAccess access;
     private final PatrolDeviceService devices;
     private final IotCatalog catalog;
     private final JdbcClient jdbc;
+    private final ObjectMapper json;
 
-    DeviceOperationsController(DeviceCsv csv,IotAccess access,PatrolDeviceService devices,IotCatalog catalog,JdbcClient jdbc) {
+    DeviceOperationsController(DeviceCsv csv,IotAccess access,PatrolDeviceService devices,IotCatalog catalog,JdbcClient jdbc,ObjectMapper json) {
         this.csv=csv;
         this.access=access;
         this.devices=devices;
         this.catalog=catalog;
         this.jdbc=jdbc;
+        this.json=json;
+    }
+
+    @Transactional
+    @PostMapping("/batch")
+    ApiResult<Integer> batch(HttpServletRequest request,@jakarta.validation.Valid @RequestBody Batch body) {
+        var actor=operator(request);
+        if(body.groupId()==null && body.tags()==null) throw IotCatalog.bad("请选择批量操作");
+        if(body.groupId()!=null) {
+            actor.require(IotAccess.Role.ADMIN);
+            jdbc.sql("SELECT id FROM iot_device_group WHERE id=:id FOR UPDATE").param("id",body.groupId()).query(Long.class)
+                    .optional().orElseThrow(()->IotCatalog.bad("分组不存在"));
+        }
+        var ids=body.deviceIds().stream().distinct().sorted().toList();
+        var tagValues=body.tags()==null?null:json.valueToTree(body.tags().stream().map(String::strip).distinct().toList());
+        for(long id:ids) {
+            jdbc.sql("SELECT id FROM patrol_device WHERE id=:id FOR UPDATE").param("id",id).query(Long.class).optional()
+                    .orElseThrow(()->IotCatalog.bad("设备不存在"));
+            var device=devices.get(id);
+            actor.checkField(device.fieldId());
+            if ("simulated".equals(device.accessMode())) actor.require(IotAccess.Role.ADMIN);
+            if ("retired".equals(device.status())) throw IotCatalog.bad("已退役设备不可批量修改");
+            if(tagValues!=null) {
+                jdbc.sql("""
+                        UPDATE patrol_device SET device_tags=ARRAY(SELECT jsonb_array_elements_text(CAST(:tags AS jsonb))),
+                            updated_at=now() WHERE id=:id
+                        """).param("id",id).param("tags",tagValues.toString()).update();
+                catalog.event(id,device.fieldId(),"device_tags_changed","批量更新设备标签",actor.name(),tagValues);
+            }
+            if(body.groupId()!=null && jdbc.sql("""
+                    INSERT INTO iot_device_group_member(group_id,device_id) VALUES (:group,:device) ON CONFLICT DO NOTHING
+                    """).param("group",body.groupId()).param("device",id).update()>0) {
+                catalog.event(id,device.fieldId(),"device_group_joined","设备加入分组",actor.name(),
+                        json.createObjectNode().put("groupId",body.groupId()));
+            }
+        }
+        return ApiResult.ok(ids.size());
     }
 
     @PostMapping(path="/import/preview",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)

@@ -10,6 +10,7 @@ import java.util.Objects;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.peanut.module.iot.IotCatalog;
+import com.peanut.module.iot.IotAccess;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
@@ -128,22 +129,47 @@ public class PatrolDeviceService {
     }
 
     @Transactional
-    public Maintenance addMaintenance(long id, MaintenanceInput input) {
+    public Maintenance saveMaintenance(long id, Long order, MaintenanceInput input, IotAccess.Actor actor) {
         devices.lockRegistry();
-        mutable(get(id));
+        var device=get(id);
+        actor.checkField(device.fieldId());
+        mutable(device);
+        var previous=order==null?null:devices.maintenanceById(order);
+        if (previous!=null) {
+            if(previous.deviceId()!=id) throw bad("工单与设备不匹配");
+            var allowed=switch(previous.status()) {
+                case "planned" -> List.of("planned","in_progress","cancelled");
+                case "in_progress" -> List.of("in_progress","completed","cancelled");
+                default -> List.<String>of();
+            };
+            if(!allowed.contains(input.status())) throw conflict("当前工单状态不可执行此操作");
+            if("completed".equals(input.status()) && (input.resolution()==null || input.resolution().isBlank())) {
+                throw bad("请填写工单处理结果");
+            }
+        }
         if (!"completed".equals(input.status()) && input.completedAt() != null) {
             throw bad("完成时间只适用于已完成的维护记录");
         }
         Instant completed = "completed".equals(input.status())
                 ? Objects.requireNonNullElseGet(input.completedAt(), Instant::now) : null;
-        if (completed != null && input.startedAt() != null && completed.isBefore(input.startedAt())) {
+        Instant start=input.startedAt();
+        if(previous!=null && previous.startedAt()!=null) start=previous.startedAt();
+        if(start==null && "in_progress".equals(input.status())) start=Instant.now();
+        if (completed != null && start != null && completed.isBefore(start)) {
             throw bad("维护完成时间必须晚于或等于开始时间");
         }
         if (input.nextMaintenanceAt() != null && completed != null && input.nextMaintenanceAt().isBefore(completed)) {
             throw bad("下次维护时间必须晚于或等于完成时间");
         }
-        return devices.addMaintenance(id,input,completed);
+        var work=devices.saveMaintenance(id,order,input,start,completed);
+        var audit=json.createObjectNode().put("workOrderId",work.id()).put("status",work.status()).put("priority",work.priority());
+        if (previous!=null) audit.put("previousStatus",previous.status());
+        catalog.event(id,device.fieldId(),order==null?"maintenance_created":"maintenance_updated",
+                order==null?"登记维护工单":"更新维护工单",actor.name(),audit);
+        return work;
     }
+
+    long maintenanceDevice(long order) { return devices.maintenanceById(order).deviceId(); }
 
     PatrolDevice requireDrone(Long id, long fieldId, boolean requiresDock) {
         if (id == null) {

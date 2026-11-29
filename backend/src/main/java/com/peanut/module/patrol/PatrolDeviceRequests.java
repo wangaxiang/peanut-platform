@@ -33,10 +33,13 @@ public final class PatrolDeviceRequests {
     record MaintenanceInput(@NotBlank @Pattern(regexp = "inspection|repair|firmware|battery|calibration|other")
             String maintenanceType, @NotBlank @Pattern(regexp = "planned|in_progress|completed|cancelled") String status,
             @NotBlank @Size(max = 4000) String description, @Size(max = 80) String operatorName,
-            Instant startedAt, Instant completedAt, Instant nextMaintenanceAt) {}
+            Instant startedAt, Instant completedAt, Instant nextMaintenanceAt,
+            @Pattern(regexp="low|normal|high|urgent") String priority,@Size(max=100) String assignedTo,
+            Instant dueAt,@Size(max=4000) String resolution) {}
 
     record Maintenance(long id, long deviceId, String maintenanceType, String status, String description,
-            String operatorName, Instant startedAt, Instant completedAt, Instant nextMaintenanceAt, Instant createdAt) {}
+            String operatorName, Instant startedAt, Instant completedAt, Instant nextMaintenanceAt, Instant createdAt,
+            String priority,String assignedTo,Instant dueAt,String resolution,Instant updatedAt) {}
 
     record Totals(long total, long online, long offline, long maintenance) {
         Totals plus(Totals other) {

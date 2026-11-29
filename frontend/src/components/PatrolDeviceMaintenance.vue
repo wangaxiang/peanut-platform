@@ -1,12 +1,15 @@
 <script setup>
 import { reactive, ref, watch } from 'vue'
-import { createMaintenance, getMaintenance } from '../api/devices'
+import { createMaintenance, getMaintenance, updateMaintenance } from '../api/devices'
 import { formatTime, requestMessage } from '../api/patrol'
 
 const props = defineProps({ deviceId: { type: Number, required: true }, readonly: Boolean })
 const emit = defineEmits(['saved'])
 const types = { inspection: '巡检', repair: '维修', firmware: '固件更新', battery: '电池维护', calibration: '校准', other: '其他' }
 const statuses = { planned: '计划中', in_progress: '进行中', completed: '已完成', cancelled: '已取消' }
+const priorities={low:'低',normal:'普通',high:'高',urgent:'紧急'}
+const editing=ref(null)
+const transitions={planned:['planned','in_progress','cancelled'],in_progress:['in_progress','completed','cancelled']}
 const form = reactive({})
 const page = ref(1)
 const total = ref(0)
@@ -30,9 +33,14 @@ async function refresh() {
   }
 }
 
-function start() {
-  Object.assign(form, { maintenanceType: 'inspection', status: 'completed', description: '', operatorName: '',
-    startedAt: null, completedAt: null, nextMaintenanceAt: null })
+function start(record=null) {
+  editing.value=record
+  Object.assign(form, { maintenanceType:record?.maintenanceType ?? 'inspection',status:record?.status ?? 'planned',
+    description:record?.description ?? '',operatorName:record?.operatorName ?? '',priority:record?.priority ?? 'normal',
+    assignedTo:record?.assignedTo ?? '',resolution:record?.resolution ?? '',
+    startedAt:record?.startedAt?new Date(record.startedAt):null,completedAt:null,
+    nextMaintenanceAt:record?.nextMaintenanceAt?new Date(record.nextMaintenanceAt):null,
+    dueAt:record?.dueAt?new Date(record.dueAt):null })
   formError.value = ''
   open.value = true
 }
@@ -45,9 +53,11 @@ async function save() {
   saving.value = true
   formError.value = ''
   try {
-    await createMaintenance(props.deviceId, { ...form, startedAt: form.startedAt?.toISOString() ?? null,
+    const payload={ ...form, startedAt: form.startedAt?.toISOString() ?? null,
       completedAt: form.status === 'completed' ? form.completedAt?.toISOString() ?? null : null,
-      nextMaintenanceAt: form.nextMaintenanceAt?.toISOString() ?? null })
+      dueAt:form.dueAt?.toISOString()??null,nextMaintenanceAt: form.nextMaintenanceAt?.toISOString() ?? null }
+    if(editing.value) await updateMaintenance(editing.value.id,payload)
+    else await createMaintenance(props.deviceId,payload)
     open.value = false
     if (page.value === 1) await refresh()
     else page.value = 1
@@ -65,7 +75,7 @@ watch(page, refresh, { immediate: true })
 <template>
   <section class="monitor-panel">
     <div class="monitor-toolbar">
-      <h2>维护记录</h2><el-button v-if="!readonly" type="primary" plain @click="start">新增维护记录</el-button>
+      <h2>维护工单</h2><el-button v-if="!readonly" type="primary" plain @click="start()">新增维护记录</el-button>
     </div>
     <p v-if="error" class="monitor-error" role="alert">{{ error }} <button class="text-button" @click="refresh">重试</button></p>
     <ol v-if="records.length" class="device-maintenance">
@@ -73,23 +83,30 @@ watch(page, refresh, { immediate: true })
         <strong>{{ types[record.maintenanceType] }} · {{ statuses[record.status] }}</strong>
         <time>{{ formatTime(record.completedAt || record.startedAt || record.createdAt) }}</time>
         <p>{{ record.description }}</p>
+        <p>{{ priorities[record.priority] }}优先级<template v-if="record.assignedTo"> · 负责人 {{ record.assignedTo }}</template>
+          <template v-if="record.dueAt"> · 截止 {{ formatTime(record.dueAt) }}</template></p>
+        <p v-if="record.resolution">处理结果 {{ record.resolution }}</p>
         <p v-if="record.operatorName || record.nextMaintenanceAt" class="monitor-muted">
           {{ record.operatorName || '操作人未填' }}<template v-if="record.nextMaintenanceAt"> · 下次维护 {{ formatTime(record.nextMaintenanceAt) }}</template>
         </p>
+        <el-button v-if="!readonly&&transitions[record.status]" @click="start(record)">编辑工单</el-button>
       </li>
     </ol>
     <p v-else-if="!error" class="monitor-empty">暂无维护记录</p>
     <div v-if="total > 10" class="monitor-footer">
       <el-pagination v-model:current-page="page" :page-size="10" :total="total" layout="prev, pager, next" />
     </div>
-    <el-dialog v-model="open" title="新增维护记录" width="min(540px, 94vw)" top="6vh" class="patrol-task-dialog"
+    <el-dialog v-model="open" :title="editing?'编辑维护工单':'新增维护记录'" width="min(620px, 94vw)" top="6vh" class="patrol-task-dialog ops-drawer"
       :before-close="done => { if (!saving) done() }">
       <form class="dialog-form" @submit.prevent="save">
         <div class="form-pair">
           <div><label for="maint-type">维护类型</label><el-select id="maint-type" v-model="form.maintenanceType">
             <el-option v-for="(label, value) in types" :key="value" :label="label" :value="value" /></el-select></div>
           <div><label for="maint-status">记录状态</label><el-select id="maint-status" v-model="form.status">
-            <el-option v-for="(label, value) in statuses" :key="value" :label="label" :value="value" /></el-select></div>
+            <el-option v-for="value in editing?transitions[editing.status]:Object.keys(statuses)" :key="value" :label="statuses[value]" :value="value" /></el-select></div>
+          <label>优先级<select v-model="form.priority" aria-label="优先级"><option v-for="(name,key) in priorities" :key="key" :value="key">{{ name }}</option></select></label>
+          <label>负责人<input v-model="form.assignedTo" maxlength="100"></label>
+          <div><label for="maint-due">截止时间</label><el-date-picker id="maint-due" v-model="form.dueAt" type="datetime" placeholder="可选" /></div>
           <div><label for="maint-start">开始时间</label><el-date-picker id="maint-start" v-model="form.startedAt" type="datetime" placeholder="可选" /></div>
           <div v-if="form.status === 'completed'"><label for="maint-end">完成时间</label>
             <el-date-picker id="maint-end" v-model="form.completedAt" type="datetime" placeholder="默认当前时间" /></div>
@@ -98,6 +115,7 @@ watch(page, refresh, { immediate: true })
         </div>
         <label for="maint-description">维护内容</label>
         <el-input id="maint-description" v-model="form.description" type="textarea" :rows="4" maxlength="4000" />
+        <label v-if="editing||form.status==='completed'">处理结果<textarea v-model="form.resolution" rows="3" maxlength="4000" :required="!!editing&&form.status==='completed'"></textarea></label>
         <p v-if="formError" class="monitor-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions">
           <el-button :disabled="saving" @click="open = false">取消</el-button>

@@ -8,7 +8,7 @@ import DeviceGroupDialog from '../components/DeviceGroupDialog.vue'
 import DeviceCsvDialog from '../components/DeviceCsvDialog.vue'
 import DeviceCatalogDialog from '../components/DeviceCatalogDialog.vue'
 import { changeDeviceStatus, deviceStatuses, getDevices, getDeviceStats, retireDevice } from '../api/devices'
-import { canEditIot, exportDevicesCsv, getDeviceTypes, getGroups, iotRole, isIotAdmin, setGroupMembers } from '../api/iot'
+import { applyDeviceBatch, canEditIot, exportDevicesCsv, getDeviceTypes, getGroups, iotRole, isIotAdmin } from '../api/iot'
 import { formatTime, requestMessage } from '../api/patrol'
 
 const filters=reactive({ keyword:'',deviceType:'',fieldId:undefined,online:'',status:'',source:'',groupId:undefined,sort:'createdAt,desc' })
@@ -27,6 +27,7 @@ const csvOpen=ref(false)
 const catalogOpen=ref(false)
 const chosen=ref([])
 const groupTarget=ref()
+const batchTags=ref('')
 const busy=ref(false)
 const advanced=ref(false)
 const showTelemetry=ref(true)
@@ -78,14 +79,17 @@ async function exportCsv() {
   }catch(e){ElMessage.error(requestMessage(e,'导出失败'))}
   finally{busy.value=false}
 }
-async function bulkGroup() {
-  const group=groups.value.find(item=>item.id===groupTarget.value)
-  if(!group) return
+async function batch(group) {
+  const options=group?{groupId:groupTarget.value}:{tags:batchTags.value.split(',').map(tag=>tag.trim()).filter(Boolean)}
+  if(!group) {
+    try { await ElMessageBox.confirm('这将替换所选设备的现有标签','批量更新标签',{type:'warning'}) }
+    catch { return }
+  }
   busy.value=true
   try{
-    await setGroupMembers(group.id,[...new Set([...group.deviceIds,...chosen.value])])
-    chosen.value=[];await options();await refresh();ElMessage.success('已加入设备分组')
-  }catch(e){ElMessage.error(requestMessage(e,'调整分组失败'))}
+    await applyDeviceBatch({deviceIds:chosen.value,...options})
+    chosen.value=[];await refresh();ElMessage.success(group?'已加入设备分组':'设备标签已更新')
+  }catch(e){ElMessage.error(requestMessage(e,'批量操作失败'))}
   finally{busy.value=false}
 }
 watch(filters,()=>{
@@ -93,9 +97,19 @@ watch(filters,()=>{
   debounce=setTimeout(()=>{chosen.value=[];if(page.value===1) refresh();else page.value=1},200)
 })
 watch(page,()=>{chosen.value=[];refresh()})
-watch(iotRole,()=>{options();refresh()})
+function initialize() {
+  if(!location.hash.startsWith('#/patrol/devices?')) return
+  const params=new URLSearchParams(location.hash.split('?')[1])
+  for(const key of ['deviceType','status','source','keyword']) filters[key]=params.get(key)??''
+  if(/^\d{1,15}$/.test(params.get('fieldId'))) filters.fieldId=Number(params.get('fieldId'))
+  const on=params.get('online')
+  if(on==='true'||on==='false') filters.online=on==='true'
+  advanced.value=!!(filters.status||filters.source||filters.online!=='')
+  if(params.get('add')==='1'&&canEditIot.value) open()
+}
+watch(iotRole,()=>{initialize();options();refresh()})
 onMounted(()=>{
-  options();refresh()
+  initialize();options();refresh()
   timer=setInterval(()=>{if(!document.hidden&&!loading.value&&!wizard.value) refresh()},10000)
 })
 onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
@@ -145,10 +159,12 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
       </div>
       <div v-if="chosen.length" class="iot-filters">
         <span>已选 {{ chosen.length }} 台</span>
-        <select v-model="groupTarget" aria-label="目标分组"><option :value="undefined">选择目标分组</option>
+        <select v-if="isIotAdmin" v-model="groupTarget" aria-label="目标分组"><option :value="undefined">选择目标分组</option>
           <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.groupName }}</option>
         </select>
-        <el-button :disabled="busy||!groupTarget" @click="bulkGroup">加入分组</el-button>
+        <el-button v-if="isIotAdmin" :disabled="busy||!groupTarget" @click="batch(true)">加入分组</el-button>
+        <el-input v-model="batchTags" aria-label="批量标签" placeholder="标签用逗号分隔" />
+        <el-button :disabled="busy" @click="batch(false)">替换所选标签</el-button>
       </div>
       <p v-if="error" role="alert" class="monitor-error">{{ error }} <button class="text-button" @click="options();refresh()">重试</button></p>
       <div v-if="loading&&!devices.length&&!error" class="iot-skeleton" role="status" aria-label="正在加载设备">
@@ -157,11 +173,12 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
       <p v-else-if="!devices.length&&!error" class="monitor-empty">暂无符合条件的设备。可调整筛选，或添加设备。</p>
       <div v-if="devices.length" class="monitor-table-wrap" :aria-busy="loading">
         <table class="monitor-table iot-table">
-          <thead><tr><th v-if="isIotAdmin">选择</th><th>设备</th><th>类型与来源</th><th>地块／安装点</th>
+          <thead><tr><th v-if="canEditIot">选择</th><th>设备</th><th>类型与来源</th><th>地块／安装点</th>
             <th>连接状态</th><th v-if="showTelemetry">电量／信号</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="row in devices" :key="row.id">
-              <td v-if="isIotAdmin" data-label="选择"><input v-model="chosen" type="checkbox" :value="row.id" :aria-label="'选择'+row.deviceName"></td>
+              <td v-if="canEditIot" data-label="选择"><input v-model="chosen" type="checkbox" :value="row.id"
+                :disabled="!permitted(row)||row.status==='retired'" :aria-label="'选择'+row.deviceName"></td>
               <td data-label="设备"><a :href="'#/patrol/devices/'+row.id">{{ row.deviceName }}</a><small>{{ row.deviceSn }}</small></td>
               <td data-label="类型与来源">{{ row.deviceTypeName || row.deviceType }}
                 <small v-if="row.accessMode==='simulated'" class="iot-sim-badge">模拟数据</small>

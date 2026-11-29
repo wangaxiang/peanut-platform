@@ -104,8 +104,16 @@ class PatrolDeviceController {
 
     @PostMapping("/api/patrol/devices/{id}/maintenance")
     ApiResult<Maintenance> addMaintenance(@PathVariable long id, @Valid @RequestBody MaintenanceInput input, HttpServletRequest request) {
-        authorized(request,id,Role.OPERATOR);
-        return ApiResult.ok(devices.addMaintenance(id,input));
+        return ApiResult.ok(devices.saveMaintenance(id,null,input,authorized(request,id,Role.OPERATOR)));
+    }
+
+    @PutMapping("/api/patrol/maintenance/{order}")
+    ApiResult<Maintenance> updateMaintenance(@PathVariable long order,@Valid @RequestBody MaintenanceInput input,
+            HttpServletRequest request) {
+        var actor=access.actor(request);
+        actor.require(Role.OPERATOR);
+        long id=devices.maintenanceDevice(order);
+        return ApiResult.ok(devices.saveMaintenance(id,order,input,actor));
     }
 
     @GetMapping("/internal/patrol/sensors/{sn}/binding")

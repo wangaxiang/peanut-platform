@@ -34,7 +34,7 @@ class AlertController {
     private final PatrolDeviceService devices;
     private final IotInflux influx;
 
-    record Filter(String status,String severity,Long fieldId,Long deviceId,String kind,String source,
+    record Filter(String status,String severity,Long fieldId,Long deviceId,String kind,String source,String deviceType,
                   Instant start,Instant end,Integer page,Integer size) {}
     record Alert(long id,long deviceId,Long fieldId,String fieldLabel,Long ruleId,String kind,String source,String severity,
                  String status,String title,String message,String metric,Double observed,Double threshold,Instant triggeredAt,
@@ -198,10 +198,15 @@ class AlertController {
         }
         condition(sql,params,"field_id","=",filter.fieldId());
         condition(sql,params,"device_id","=",filter.deviceId());
-        if (status) condition(sql,params,"status","=",filter.status());
+        if (status && "open".equals(filter.status())) sql.append(" AND a.status IN ('active','acknowledged')");
+        else if (status) condition(sql,params,"status","=",filter.status());
         condition(sql,params,"severity","=",filter.severity());
         condition(sql,params,"source","=",filter.source());
         condition(sql,params,"alert_type","=",filter.kind());
+        if(filter.deviceType()!=null) {
+            sql.append(" AND EXISTS(SELECT 1 FROM patrol_device d WHERE d.id=a.device_id AND d.device_type=:type)");
+            params.put("type",filter.deviceType());
+        }
         condition(sql,params,"triggered_at",">=",AlertEngine.utc(filter.start()));
         if (filter.end()!=null) {
             sql.append(" AND a.triggered_at<:end");

@@ -272,16 +272,33 @@ class PatrolDeviceRepository {
         return new PageImpl<>(rows,page,total);
     }
 
-    Maintenance addMaintenance(long id, MaintenanceInput input, Instant completedAt) {
-        Maintenance record = jdbc.sql("""
+    Maintenance maintenanceById(long id) {
+        return jdbc.sql("SELECT * FROM patrol_device_maintenance WHERE id=:id").param("id",id)
+                .query(this::maintenanceRow).optional().orElseThrow(()->new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.NOT_FOUND,"维护工单不存在"));
+    }
+
+    Maintenance saveMaintenance(long id, Long order, MaintenanceInput input, Instant start, Instant completedAt) {
+        var query=order==null?"""
                 INSERT INTO patrol_device_maintenance(device_id,maintenance_type,status,description,operator_name,
-                    started_at,completed_at,next_maintenance_at)
-                VALUES (:id,:type,:status,:description,:operator,:start,:completed,:next) RETURNING *
-                """).param("id",id).param("type",input.maintenanceType()).param("status",input.status())
+                    started_at,completed_at,next_maintenance_at,priority,assigned_to,due_at,resolution)
+                VALUES (:id,:type,:status,:description,:operator,:start,:completed,:next,:priority,:assigned,:due,:resolution)
+                RETURNING *
+                """:"""
+                UPDATE patrol_device_maintenance SET maintenance_type=:type,status=:status,description=:description,
+                    operator_name=:operator,started_at=:start,completed_at=:completed,next_maintenance_at=:next,
+                    priority=:priority,assigned_to=:assigned,due_at=:due,resolution=:resolution,updated_at=now()
+                WHERE id=:order AND device_id=:id RETURNING *
+                """;
+        var statement=jdbc.sql(query).param("id",id).param("type",input.maintenanceType()).param("status",input.status())
                 .param("description",input.description().strip()).param("operator",input.operatorName())
-                .param("start",PatrolRepository.timestamp(input.startedAt())).param("completed",PatrolRepository.timestamp(completedAt))
-                .param("next",PatrolRepository.timestamp(input.nextMaintenanceAt())).query(this::maintenanceRow).single();
-        jdbc.sql("""
+                .param("start",PatrolRepository.timestamp(start)).param("completed",PatrolRepository.timestamp(completedAt))
+                .param("next",PatrolRepository.timestamp(input.nextMaintenanceAt())).param("priority",java.util.Objects.requireNonNullElse(input.priority(),"normal"))
+                .param("assigned",input.assignedTo()).param("due",PatrolRepository.timestamp(input.dueAt()))
+                .param("resolution",input.resolution());
+        if (order!=null) statement.param("order",order);
+        Maintenance record=statement.query(this::maintenanceRow).single();
+        if (order==null || completedAt!=null) jdbc.sql("""
                 UPDATE patrol_device SET last_maintenance_at=greatest(last_maintenance_at,CAST(:completed AS timestamptz)),
                     next_maintenance_at=coalesce(CAST(:next AS timestamptz),next_maintenance_at),updated_at=now()
                 WHERE id=:id
@@ -294,7 +311,9 @@ class PatrolDeviceRepository {
         return new Maintenance(rs.getLong("id"),rs.getLong("device_id"),rs.getString("maintenance_type"),
                 rs.getString("status"),rs.getString("description"),rs.getString("operator_name"),
                 PatrolRepository.time(rs,"started_at"),PatrolRepository.time(rs,"completed_at"),
-                PatrolRepository.time(rs,"next_maintenance_at"),PatrolRepository.time(rs,"created_at"));
+                PatrolRepository.time(rs,"next_maintenance_at"),PatrolRepository.time(rs,"created_at"),
+                rs.getString("priority"),rs.getString("assigned_to"),PatrolRepository.time(rs,"due_at"),
+                rs.getString("resolution"),PatrolRepository.time(rs,"updated_at"));
     }
 
     private PatrolDevice device(ResultSet rs, int row) throws SQLException {

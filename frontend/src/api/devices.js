@@ -13,6 +13,7 @@ export const changeDeviceStatus = (id, status) => client.put(`/${id}/status`, { 
 export const retireDevice = id => client.delete(`/${id}`).then(data)
 export const getMaintenance = (id, page) => client.get(`/${id}/maintenance`, { params: { page, size: 10 } }).then(data)
 export const createMaintenance = (id, body) => client.post(`/${id}/maintenance`, body).then(data)
+export const updateMaintenance = (id, body) => client.put(`/api/patrol/maintenance/${id}`,body,{baseURL:''}).then(data)
 
 export const deviceTypes = { drone: '无人机', dock: '机库', sensor: '巡田传感器' }
 export const deviceStatuses = { active: '启用', inactive: '停用', maintenance: '维护中', retired: '已退役' }

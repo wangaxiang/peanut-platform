@@ -1,48 +1,108 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElEmpty, ElMessage, ElMessageBox, ElSkeleton, ElTabPane, ElTabs, ElTag } from 'element-plus'
 import PatrolDeviceMaintenance from '../components/PatrolDeviceMaintenance.vue'
 import IotAccessPanel from '../components/IotAccessPanel.vue'
-import { deviceStatuses, deviceTypes, getDevice } from '../api/devices'
-import { canEditIot, iotRole } from '../api/iot'
+import DeviceWizard from '../components/DeviceWizard.vue'
+import DeviceHistory from '../components/DeviceHistory.vue'
+import DeviceLocationMap from '../components/DeviceLocationMap.vue'
+import { changeDeviceStatus, deviceStatuses } from '../api/devices'
+import { canEditIot, getAlerts, getDeviceDetail, getDeviceEvents, getDeviceRaw, iotRole, isIotAdmin, rotateDeviceCredential } from '../api/iot'
 import { formatTime, requestMessage } from '../api/patrol'
 
 const props = defineProps({ deviceId: { type: String, required: true } })
-const row = ref(null)
+const detail=ref(null)
+const row=computed(()=>detail.value?.device)
 const error = ref('')
+const browserTab=new URLSearchParams(location.hash.split('?')[1]).get('tab')
+const tabs={overview:'概览',live:'实时指标',history:'历史曲线',alerts:'告警',maintenance:'维护工单',raw:'原始遥测',events:'事件与审计',connection:'连接配置'}
+const tab=ref(Object.hasOwn(tabs,browserTab)?browserTab:'overview')
+const records=ref([]), total=ref(0), page=ref(1), panelError=ref(''), busy=ref(false), panelLoading=ref(false)
+const editing=ref(false), credential=ref(null)
+const qualities={good:'正常',suspect:'可疑',bad:'异常'}
+const alertStates={active:'待确认',acknowledged:'已确认',resolved:'已解决',closed:'已关闭'}
+const writable=computed(()=>canEditIot.value&&row.value?.status!=='retired'&&(row.value?.accessMode!=='simulated'||isIotAdmin.value))
+const positions=computed(()=>row.value?.longitude!=null&&row.value?.latitude!=null?[{
+  id:row.value.id,name:row.value.deviceName,type:row.value.deviceType,longitude:row.value.longitude,latitude:row.value.latitude,
+  online:row.value.online,locationSource:'device',
+}]:[])
 let request = 0
-let timer
+let timer,panelRequest=0
 
 async function refresh() {
   const current = ++request
   try {
-    const result = await getDevice(props.deviceId)
+    const result = await getDeviceDetail(props.deviceId)
     if (current !== request) return
-    row.value = result
+    detail.value = result
     error.value = ''
   } catch (cause) {
     if (current === request) error.value = requestMessage(cause, '设备详情加载失败')
   }
 }
 
+async function loadPanel() {
+  const loaders={raw:getDeviceRaw,events:getDeviceEvents,alerts:(id,p)=>getAlerts({deviceId:id,page:p,size:25})}
+  const load=loaders[tab.value]
+  const current=++panelRequest
+  records.value=[];total.value=0;panelError.value=''
+  if(!load) return
+  panelLoading.value=true
+  try {
+    const result=await load(props.deviceId,page.value-1)
+    if(current===panelRequest) {records.value=result.content;total.value=result.totalElements}
+  } catch(cause) {if(current===panelRequest) panelError.value=requestMessage(cause,'读取明细失败')}
+  finally {if(current===panelRequest) panelLoading.value=false}
+}
+
+async function toggleStatus() {
+  const status=row.value.status==='inactive'?'active':'inactive'
+  if(status==='inactive') {
+    try{await ElMessageBox.confirm('确认暂停该设备的业务接入','停用设备',{type:'warning'})}catch{return}
+  }
+  busy.value=true
+  try{await changeDeviceStatus(row.value.id,status);await refresh();ElMessage.success('设备状态已更新')}
+  catch(cause){ElMessage.error(requestMessage(cause,'修改设备状态失败'))}
+  finally{busy.value=false}
+}
+
+async function rotate() {
+  try{await ElMessageBox.confirm('新凭证会使旧凭证失效，请准备同步更新设备配置','轮换设备凭证',{type:'warning'})}catch{return}
+  busy.value=true
+  try{credential.value=await rotateDeviceCredential(row.value.id);await refresh()}
+  catch(cause){ElMessage.error(requestMessage(cause,'轮换凭证失败'))}
+  finally{busy.value=false}
+}
+
 onMounted(() => {
   refresh()
+  loadPanel()
   timer = setInterval(() => { if (!document.hidden) refresh() }, 5000)
 })
-onBeforeUnmount(() => { clearInterval(timer); request++ })
-watch(iotRole, refresh)
+onBeforeUnmount(() => { clearInterval(timer); request++;panelRequest++ })
+watch(iotRole,()=>{credential.value=null;refresh();loadPanel()})
+watch(tab,()=>{credential.value=null;if(page.value!==1) page.value=1;else loadPanel()})
+watch(page,loadPanel)
 </script>
 
 <template>
-  <main class="monitor-page">
+  <main class="monitor-page ops-page">
     <header class="monitor-header">
       <div><h1>{{ row?.deviceName || '设备详情' }}</h1><p v-if="row">
-        {{ row.deviceTypeName || deviceTypes[row.deviceType] }} · {{ row.deviceSn }}
+        {{ row.deviceTypeName }} · {{ row.deviceSn }}
         <span v-if="row.accessMode==='simulated'" class="iot-sim-badge">模拟数据</span>
       </p></div>
-      <div class="iot-actions"><a href="#/patrol/devices">返回设备管理</a><IotAccessPanel /></div>
+      <div class="iot-actions"><a href="#/patrol/devices">返回设备管理</a>
+        <el-button v-if="writable" :disabled="busy" @click="editing=true">编辑设备</el-button>
+        <el-button v-if="writable" :disabled="busy" @click="toggleStatus">{{ row.status==='inactive'?'启用':'停用' }}</el-button>
+        <IotAccessPanel /></div>
     </header>
-    <p v-if="error" class="monitor-error" role="alert">{{ error }}</p>
-    <template v-if="row">
+    <p v-if="error" class="monitor-error" role="alert">{{ error }} <el-button @click="refresh">重试</el-button></p>
+    <ElSkeleton v-if="!row&&!error" :rows="5" />
+    <ElTabs v-if="row" v-model="tab" class="ops-tabs">
+      <ElTabPane v-for="(label,key) in tabs" :key="key" :name="key" :label="label"></ElTabPane>
+    </ElTabs>
+    <template v-if="row&&tab==='overview'">
       <section class="monitor-panel device-detail">
         <h2>设备信息与状态</h2>
         <dl class="device-facts">
@@ -62,6 +122,11 @@ watch(iotRole, refresh)
           <div v-if="row.deviceType === 'drone'"><dt>高度</dt><dd>{{ row.altitudeM == null ? '—' : row.altitudeM + ' m' }}</dd></div>
           <div><dt>当前阶段</dt><dd>{{ row.currentPhase || '—' }}</dd></div>
           <div><dt>固件</dt><dd>{{ row.firmwareVersion || '—' }}</dd></div>
+          <div><dt>安装位置</dt><dd>{{ row.installLocation ?? '—' }}</dd></div>
+          <div><dt>采样间隔</dt><dd>{{ row.sampleIntervalSeconds===null?'—':row.sampleIntervalSeconds+' 秒' }}</dd></div>
+          <div><dt>接入协议</dt><dd>{{ row.protocol }}</dd></div>
+          <div><dt>分组</dt><dd>{{ detail.groups.length?detail.groups.map(group=>group.name).join('、'):'未分组' }}</dd></div>
+          <div><dt>未结工单</dt><dd>{{ detail.maintenance.active }} <span v-if="detail.maintenance.overdue">（逾期 {{ detail.maintenance.overdue }}）</span></dd></div>
           <div><dt>安装时间</dt><dd>{{ formatTime(row.installedAt) }}</dd></div>
           <div><dt>最近维护</dt><dd>{{ formatTime(row.lastMaintenanceAt) }}</dd></div>
           <div><dt>下次维护</dt><dd>{{ formatTime(row.nextMaintenanceAt) }}</dd></div>
@@ -69,17 +134,77 @@ watch(iotRole, refresh)
           <div v-if="row.remark"><dt>备注</dt><dd>{{ row.remark }}</dd></div>
         </dl>
         <div class="device-detail-extras">
-          <details><summary>设备能力</summary><pre>{{ JSON.stringify(row.capabilities, null, 2) }}</pre></details>
-          <details><summary>最近 MQTT 上报</summary><pre>{{ JSON.stringify(row.lastStatus, null, 2) }}</pre></details>
+          <details><summary>设备能力</summary><ul><li v-for="metric in detail.capabilities" :key="metric.code">{{ metric.displayName }} · {{ metric.canonicalUnit }}</li></ul></details>
+          <el-button @click="tab='maintenance'">查看维护工单</el-button>
           <a v-if="row.deviceType === 'sensor' && row.status !== 'retired'" :href="`#/sensors/${row.deviceSn}`">查看传感器趋势</a>
           <a v-if="row.accessMode==='simulated'" href="#/patrol/simulator">打开模拟设备实验室</a>
         </div>
-        <dl v-if="row.metricCodes.length" class="device-facts" aria-label="最近指标">
-          <div v-for="code in row.metricCodes" :key="code"><dt>{{ code }}</dt>
-            <dd>{{ row.latestMetrics[code]?.value ?? '暂无数据' }} {{ row.latestMetrics[code]?.unit }}</dd></div>
-        </dl>
       </section>
-      <PatrolDeviceMaintenance :key="iotRole" :device-id="row.id" :readonly="row.status === 'retired'||!canEditIot" @saved="refresh" />
+      <section v-if="detail.field||positions.length" class="monitor-panel ops-section">
+        <h2>地块和位置</h2>
+        <DeviceLocationMap :fields="detail.field?[detail.field]:[]" :devices="positions" />
+        <p v-if="!positions.length" class="ops-muted">设备暂无坐标，地图显示所属地块。</p>
+      </section>
     </template>
+    <section v-if="row&&tab==='live'" class="monitor-panel ops-section">
+      <h2>实时指标</h2>
+      <ElEmpty v-if="!detail.capabilities.length" description="暂无监测指标" />
+      <dl v-else class="device-facts" aria-label="最近指标">
+        <div v-for="metric in detail.capabilities" :key="metric.code">
+          <dt>{{ metric.displayName }}</dt>
+          <dd v-if="row.latestMetrics[metric.code]">
+            {{ row.latestMetrics[metric.code].value }} {{ row.latestMetrics[metric.code].unit }}
+            <p class="ops-muted">{{ qualities[row.latestMetrics[metric.code].quality] }} · {{ formatTime(row.latestMetrics[metric.code].timestamp) }}</p>
+          </dd>
+          <dd v-else>暂无数据</dd>
+        </div>
+      </dl>
+    </section>
+    <DeviceHistory v-if="row&&tab==='history'" :device-id="row.id" :device-name="row.deviceName" :metrics="detail.capabilities" />
+    <PatrolDeviceMaintenance v-if="row&&tab==='maintenance'" :key="iotRole" :device-id="row.id" :readonly="!writable" @saved="refresh" />
+    <section v-if="row&&['alerts','raw','events'].includes(tab)" class="monitor-panel ops-section">
+      <h2>{{ tabs[tab] }}</h2>
+      <p v-if="tab==='raw'" class="ops-muted">V9 起保留报文标识、时间、来源和指标。此前的采样可从历史曲线查看。</p>
+      <p v-if="panelError" class="monitor-error" role="alert">{{ panelError }} <el-button @click="loadPanel">重试</el-button></p>
+      <ElSkeleton v-else-if="panelLoading" :rows="6" />
+      <ElEmpty v-else-if="!records.length" :description="'暂无'+tabs[tab]" />
+      <TransitionGroup v-else name="ops-motion" tag="ul" class="ops-list">
+        <li v-for="record in records" :key="record.id??record.event?.id??record.messageId">
+          <template v-if="tab==='alerts'">
+            <a :href="'#/patrol/alerts?deviceId='+row.id+'&alertId='+record.id">{{ record.title }}</a>
+            <span>{{ alertStates[record.status] }} · {{ formatTime(record.triggeredAt) }}</span>
+            <ElTag v-if="record.source==='simulated'" type="warning">模拟数据</ElTag>
+          </template>
+          <template v-else-if="tab==='raw'">
+            <details><summary>{{ record.messageId }} · {{ formatTime(record.timestamp) }}</summary>
+              <p>{{ record.source==='simulated'?'模拟数据':'真实设备' }}<template v-if="record.sequence!=null"> · 序号 {{ record.sequence }}</template></p>
+              <pre>{{ JSON.stringify(record.reading,null,2) }}</pre>
+            </details>
+          </template>
+          <template v-else>
+            <strong>{{ record.event.title }}</strong><span>{{ record.event.actor ?? '系统' }} · {{ formatTime(record.event.time) }}</span>
+            <details v-if="Object.keys(record.context).length"><summary>事件内容</summary><pre>{{ JSON.stringify(record.context,null,2) }}</pre></details>
+          </template>
+        </li>
+      </TransitionGroup>
+      <el-pagination v-if="total>25" v-model:current-page="page" :page-size="25" :pager-count="5" :total="total" layout="prev,pager,next" />
+    </section>
+    <section v-if="row&&tab==='connection'" class="monitor-panel ops-section">
+      <h2>连接配置</h2>
+      <p>协议 {{ row.protocol }} · 序列号 {{ row.deviceSn }}</p>
+      <template v-if="row.accessMode==='real'">
+        <p>设备凭证{{ detail.credentialsConfigured?'已登记':'未登记' }}</p>
+        <p>遥测主题 <code>iot/{{ row.deviceSn }}/telemetry</code></p>
+        <p>状态主题 <code>iot/{{ row.deviceSn }}/status</code></p>
+        <el-button v-if="isIotAdmin&&row.status!=='retired'" :disabled="busy" @click="rotate">轮换凭证</el-button>
+        <div v-if="credential" class="ops-secret">
+          <p>请现在保存凭证，并同步更新设备配置。</p><code>{{ credential.secret }}</code>
+          <el-button @click="credential=null">隐藏凭证</el-button>
+        </div>
+      </template>
+      <a v-else href="#/patrol/simulator">打开模拟设备实验室</a>
+      <details><summary>最近状态报告</summary><pre>{{ JSON.stringify(row.lastStatus,null,2) }}</pre></details>
+    </section>
+    <DeviceWizard v-if="row" v-model="editing" :device="row" @saved="refresh" />
   </main>
 </template>

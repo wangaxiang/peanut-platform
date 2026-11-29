@@ -101,6 +101,34 @@ class IotInflux {
         return history("true",field,metrics,source,start,end,interval,true);
     }
 
+    long pointCount(Instant since, String type, String source, List<Long> fields) {
+        if (fields!=null && fields.isEmpty()) return 0;
+        var where=new StringBuilder();
+        if (type!=null) where.append(" and r.device_type == ").append(literal(type));
+        if (source!=null) where.append(" and r.source == ").append(literal(source));
+        if (fields!=null) where.append(" and exists r.field_id and contains(value:r.field_id,set:")
+                .append(fields.stream().map(id->literal(id.toString())).collect(Collectors.joining(",","[","]"))).append(')');
+        var flux="""
+                from(bucket:%s) |> range(start:time(v:%s))
+                  |> filter(fn:(r)=>r._measurement == "device_telemetry" and r._field == "quality_code"%s)
+                  |> group() |> count() |> keep(columns:["_value"])
+                """.formatted(literal(bucket),literal(since.toString()),where);
+        try {
+            var body=query(flux);
+            if(body==null || body.isBlank()) return 0;
+            try(var rows=CSVParser.parse(body,CSVFormat.DEFAULT)) {
+                int column=-1;
+                for(var row:rows) {
+                    if(row.toList().contains("_value")) column=row.toList().indexOf("_value");
+                    else if(column>=0 && row.size()>column) return Long.parseLong(row.get(column));
+                }
+            }
+            return 0;
+        } catch(IOException | IllegalArgumentException | RestClientException e) {
+            throw unavailable();
+        }
+    }
+
     private List<Row> history(String filter,Long field,List<String> metrics,String source,Instant start,Instant end,
             String interval,boolean byField) {
         String values=metrics.stream().map(code -> "r._field == "+literal(code)).collect(Collectors.joining(" or "));

@@ -91,6 +91,7 @@ async function main() {
     await page.goto(origin+'/#/patrol/devices/'+id)
     await page.getByRole('heading',{name:name+' 土壤站'}).waitFor()
     await page.getByText('模拟数据',{exact:true}).waitFor()
+    await page.getByRole('tab',{name:'实时指标',exact:true}).click()
     await page.getByRole('definition').filter({hasText:/\d+ (pH|°C|mg\/kg|%VWC)/}).first().waitFor()
 
     await page.goto(origin+'/#/patrol/devices')

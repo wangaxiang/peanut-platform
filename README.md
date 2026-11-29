@@ -63,6 +63,14 @@ docker compose exec ollama ollama pull qwen2:7b
 
 「运行试算」可用最新读数或手填读数评估规则。规则保存启用后开始判定。同一设备与规则只保留一条未解决告警。恢复线用于自动解决并记录时间。管理员和有地块权限的操作员可确认、备注、解决和关闭。已处置记录仍可筛选查看。模拟器实验室内的「查看设备告警」直接打开该设备的匹配记录。
 
+## 监测总览与设备运维
+
+「巡田与物联网 → 监测总览」按地块、设备类型、来源查看设备状态、数据新鲜度、北京时间当日采样点和近期动态。点击统计卡片下钻到台账或告警，地图标记和列表指向同一设备。虚线标记落在地块参考位置。地图单次显示最多 500 台设备，完整台账支持分页。
+
+设备详情分为概览、实时、历史、告警、维护、原始遥测、审计和连接配置。原始遥测从 V9 开始保存统一服务接收的报文标识、时间、来源、规范化指标及质量，凭证字段不会写入报文记录。此前的采样仍在历史曲线中。维护工单支持计划→进行中→已完成，开放工单可取消，完工须填写处理结果。负责人、优先级、截止时间及操作历史可在详情查看。
+
+台账支持批量替换所选设备的标签和批量加入分组。CSV 导出包含配置、读数状态、维护时间和分组。导入预览按记录行展示错误，配置列可用于登记设备，运行状态取自后端。敏感配置在导出中脱敏。
+
 历史任务的原序列号继续保留。管理员核实序列号对应的真实设备类型、登记合适的无人机并确认在线后，可向 `PUT /api/patrol/tasks/{id}/drone` 发送 `{"droneDeviceId":21}`，为待映射任务明确绑定无人机。已有飞行历史保持原有设备信息。
 
 ## 验证与停止
@@ -83,6 +91,8 @@ Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_b_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_c_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
+Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_d_acceptance.py |
+  docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 $env:PEANUT_DISPOSABLE_PATROL_TEST = 'true'
 $env:PEANUT_PATROL_TEST_URL = 'http://127.0.0.1:13000'
 $env:PEANUT_PATROL_TEST_AI_CONTAINER = 'peanut-device-qa-ai-service-1'
@@ -90,6 +100,7 @@ $env:PEANUT_PATROL_TEST_TOKEN = 'qa-stage-a-admin'
 node frontend/tests/iot-stage-a.cjs
 node frontend/tests/iot-stage-b.cjs
 node frontend/tests/iot-stage-c.cjs
+node frontend/tests/iot-stage-d.cjs
 node frontend/tests/patrol-device.cjs
 docker compose @qa stop
 ```

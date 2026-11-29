@@ -20,7 +20,7 @@ const sourceLabels={simulated:'模拟数据',real:'真实设备'}
 const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'})
 const formatTime=value=>date.format(new Date(value))
 const number=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6})
-const filters=reactive({fieldId:undefined,deviceId:null,kind:'',status:'',severity:'',source:'',start:'',end:''})
+const filters=reactive({fieldId:undefined,deviceId:null,deviceType:'',kind:'',status:'',severity:'',source:'',start:'',end:''})
 const page=ref(1), total=ref(0), rows=ref([]), stats=ref(null), metrics=ref([]), devices=ref([]), types=ref([])
 const listError=ref(''), directoryError=ref(''), loading=ref(false)
 const detailOpen=ref(false), detailId=ref(null), detail=ref(null), detailLoading=ref(false), detailError=ref('')
@@ -51,12 +51,17 @@ const chartSeries=computed(()=>{
 })
 
 function hashFilter() {
-  const raw=new URLSearchParams(location.hash.split('?')[1]).get('deviceId')
-  filters.deviceId=raw&&/^[0-9]{1,15}$/.test(raw)?Number(raw):null
+  if(!location.hash.startsWith('#/patrol/alerts')) return
+  const params=new URLSearchParams(location.hash.split('?')[1])
+  const asId=key=>/^\d{1,15}$/.test(params.get(key))?Number(params.get(key)):undefined
+  filters.deviceId=asId('deviceId')
+  filters.fieldId=asId('fieldId')
+  for(const key of ['source','status','deviceType']) filters[key]=params.get(key)??''
+  if(asId('alertId')) show(asId('alertId'))
 }
 function query() {
   const output={page:page.value-1,size:20}
-  for(const key of ['fieldId','deviceId','kind','status','severity','source']) {
+  for(const key of ['fieldId','deviceId','deviceType','kind','status','severity','source']) {
     if(filters[key]) output[key]=filters[key]
   }
   for(const key of ['start','end']) if(filters[key]) output[key]=new Date(filters[key]+'+08:00').toISOString()
@@ -189,7 +194,7 @@ onBeforeUnmount(()=>{
         <label>设备<select v-model="filters.deviceId" aria-label="筛选设备"><option :value="null">全部设备</option><option v-for="device in availableDevices" :key="device.id" :value="device.id">{{ device.deviceName }}</option></select></label>
         <label>告警类型<select v-model="filters.kind" aria-label="告警类型"><option value="">全部类型</option><option v-for="(name,key) in kinds" :key="key" :value="key">{{ name }}</option></select></label>
         <label>严重级别<select v-model="filters.severity" aria-label="严重级别"><option value="">全部级别</option><option v-for="(name,key) in severities" :key="key" :value="key">{{ name }}</option></select></label>
-        <label>状态<select v-model="filters.status" aria-label="状态"><option value="">全部状态</option><option v-for="(name,key) in statuses" :key="key" :value="key">{{ name }}</option></select></label>
+        <label>状态<select v-model="filters.status" aria-label="状态"><option value="">全部状态</option><option value="open">活动告警</option><option v-for="(name,key) in statuses" :key="key" :value="key">{{ name }}</option></select></label>
         <label>数据来源<select v-model="filters.source" aria-label="数据来源"><option value="">全部来源</option><option v-for="(name,key) in sourceLabels" :key="key" :value="key">{{ name }}</option></select></label>
         <label>开始时间（北京时间）<input v-model="filters.start" type="datetime-local"></label>
         <label>结束时间（北京时间）<input v-model="filters.end" type="datetime-local"></label>
