@@ -114,6 +114,9 @@ public class IotCatalog {
 
     @Transactional
     public Metric saveMetric(String pathCode, MetricInput input) {
+        if (input.code().startsWith("quality_") || "timestamp_inferred".equals(input.code())) {
+            throw bad("指标编码与遥测保留字段冲突");
+        }
         checkCode(pathCode,input.code());
         if ((input.recommendedMin()!=null && !Double.isFinite(input.recommendedMin()))
                 || (input.recommendedMax()!=null && !Double.isFinite(input.recommendedMax()))

@@ -16,7 +16,6 @@ from psycopg2.extras import Json
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
-from iot_writer import SensorWriter
 from ndvi_processor.api import router as ndvi_router
 
 log = logging.getLogger(__name__)
@@ -42,12 +41,7 @@ def warm_up_models() -> None:
 async def lifespan(_app: FastAPI):
     if os.getenv("RAG_WARM_UP", "false").lower() == "true":
         await run_in_threadpool(warm_up_models)
-    sensors = SensorWriter()
-    sensors.start()
-    try:
-        yield
-    finally:
-        sensors.close()
+    yield
 
 
 app = FastAPI(title="Peanut Knowledge Service", lifespan=lifespan)

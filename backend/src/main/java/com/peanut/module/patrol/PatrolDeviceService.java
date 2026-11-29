@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.peanut.module.iot.IotCatalog;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
@@ -21,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class PatrolDeviceService {
+    public record StatusChanged(long id) {}
     private static final List<String> STATUSES = List.of("active", "inactive", "maintenance", "retired");
     static final List<String> METRICS = List.of("soil_temp", "soil_moisture", "soil_n", "soil_p", "soil_k");
     static final String SERIAL = "[A-Za-z0-9_-]{1,64}";
@@ -28,9 +30,11 @@ public class PatrolDeviceService {
     private final PatrolRepository patrol;
     private final IotCatalog catalog;
     private final ObjectMapper json;
+    private final ApplicationEventPublisher events;
     private final Map<String, Long> timeoutSeconds;
 
     PatrolDeviceService(PatrolDeviceRepository devices, PatrolRepository patrol, IotCatalog catalog, ObjectMapper json,
+            ApplicationEventPublisher events,
             @Value("${patrol.offline.drone-seconds:90}") long drone,
             @Value("${patrol.offline.dock-seconds:180}") long dock,
             @Value("${patrol.offline.sensor-seconds:180}") long sensor) {
@@ -38,6 +42,7 @@ public class PatrolDeviceService {
         this.patrol = patrol;
         this.catalog = catalog;
         this.json = json;
+        this.events = events;
         if (drone <= 0 || dock <= 0 || sensor <= 0) {
             throw new IllegalArgumentException("Patrol device offline thresholds must be positive");
         }
@@ -97,6 +102,7 @@ public class PatrolDeviceService {
         mutable(current);
         if ("active".equals(status) && !catalog.type(current.deviceType()).enabled()) throw bad("请先启用设备类型");
         devices.setStatus(id,status,null);
+        events.publishEvent(new StatusChanged(id));
         catalog.event(id,current.fieldId(),"device_status","修改设备状态",actor,json.createObjectNode().put("status",status));
         return get(id);
     }
@@ -184,7 +190,7 @@ public class PatrolDeviceService {
     }
 
     // The same predicate is used by the writer before putting a reading into InfluxDB.
-    static boolean validSensorReport(JsonNode report, long fieldId) {
+    public static boolean validSensorReport(JsonNode report, long fieldId) {
         for (String key : List.of("fieldId","field_id")) {
             if (report.has(key) && (!report.get(key).isIntegralNumber() || !report.get(key).canConvertToLong()
                     || report.get(key).longValue() != fieldId)) {
@@ -197,7 +203,7 @@ public class PatrolDeviceService {
             return false;
         }
         JsonNode metrics = report.has("metrics") ? report.get("metrics") : report;
-        return metrics.isObject() && METRICS.stream().anyMatch(metrics::has)
+        return validTelemetry(report) && metrics.isObject() && METRICS.stream().anyMatch(metrics::has)
                 && METRICS.stream().filter(metrics::has).map(metrics::get)
                         .allMatch(value -> value.isNumber() && Double.isFinite(value.doubleValue()));
     }
@@ -217,8 +223,12 @@ public class PatrolDeviceService {
     @Scheduled(fixedDelayString = "${patrol.offline.scan-ms:5000}")
     void expireDevices() {
         Instant now = Instant.now();
-        timeoutSeconds.forEach((type, seconds) -> devices.expire(type, now.minusSeconds(seconds)));
-        devices.expireExtended();
+        timeoutSeconds.forEach((type, seconds) -> devices.expire(type, now.minusSeconds(seconds)).forEach(this::publishStatus));
+        devices.expireExtended().forEach(this::publishStatus);
+    }
+
+    public void publishStatus(long id) {
+        events.publishEvent(new StatusChanged(id));
     }
 
     private boolean isOnline(PatrolDevice row) {

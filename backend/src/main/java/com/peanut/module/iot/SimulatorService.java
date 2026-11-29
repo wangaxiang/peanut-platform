@@ -180,6 +180,7 @@ class SimulatorService {
 
     private void offline(long id) {
         jdbc.sql("UPDATE patrol_device SET online=false WHERE id=:id").param("id",id).update();
+        devices.publishStatus(id);
     }
 
     private void setRun(long id,String status,String scenario,Instant next,UUID run,long sequence,long step) {

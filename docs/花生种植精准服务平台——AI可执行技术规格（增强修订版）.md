@@ -947,15 +947,16 @@ GET    /api/iot/sensors/{sn}/history?start=&end=&interval=
 - [x] 模拟设备模板创建成功，模拟设备进入统一台账并明确标记“模拟数据”。
 - [x] 模拟设备 start/pause/resume/stop/reset 正常；场景 normal/soil_dry/high_temperature/device_offline/low_battery/sensor_stuck/spike 可重复验收。
 - [x] 阶段 A 模拟遥测由后端生成，经过统一入口校验、幂等、InfluxDB 写入及最新状态更新。
-- [ ] 真实 MQTT 设备进入统一入口，并接入 WebSocket 和告警链路。
-- [ ] 传感器监测页支持 1h/6h/24h/7d/30d/自定义范围、多指标曲线、单位/图例/tooltip/阈值线/缩放、表格和 CSV 导出。
-- [ ] 设备/地块对比最多 5 组；不同量纲分图或明确双 Y 轴，不混用单位。
+- [x] 真实 MQTT 和旧传感器消息进入统一入口，STOMP 校验订阅地块/设备权限并推送遥测与状态。
+- [ ] 统一遥测和设备状态接入阶段 C 的告警链路。
+- [x] 传感器监测页支持 1h/6h/24h/7d/30d/自定义范围、多指标曲线、单位/图例/tooltip/阈值线/缩放、表格和 CSV 导出。
+- [x] 设备/地块对比最多 5 组；不同量纲分图或明确双 Y 轴，不混用单位。
 - [ ] 告警规则支持持续时间、防抖、恢复阈值；告警可确认/解决/关闭并保留操作历史。
 - [ ] 总览驾驶舱统计与数据库一致，地图标记、设备列表和告警详情联动。
 - [ ] 设备详情展示能力、实时/历史指标、告警、维护、遥测原始记录和事件日志；敏感凭证脱敏。
 - [ ] 设备离线、低电量、低信号、数据超时、指标越限、传感器卡死等场景触发预期告警并能恢复。
 - [ ] 页面有加载、空数据、错误、无权限、离线、数据过期和模拟数据状态；桌面/平板/手机布局可用。
-- [ ] 原 `/api/iot/sensors/{sn}/history`、巡田任务、MQTT 飞行下发、NDVI 地图回归测试全部通过。
+- [x] 原 `/api/iot/sensors/{sn}/history`、巡田任务、MQTT 飞行下发、NDVI 地图回归测试全部通过。
 - [ ] 新建巡田任务只能选择已登记且可用的无人机；机库关系正确；模块二不控制模块五灌溉设备。
 
 ### 3.9 分阶段实施顺序
@@ -1691,11 +1692,12 @@ jwt:
 [x] 模拟器生成数据走统一 TelemetryIngestionService，不使用前端假数据
 
 模块二增强阶段 B：遥测与曲线
-[ ] 统一遥测 API/MQTT 适配、设备能力/单位/质量校验、幂等去重
-[ ] InfluxDB device_telemetry measurement 与 source=simulated/real
-[ ] 实时指标卡、1h/6h/24h/7d/30d/自定义曲线
-[ ] 多指标/设备/地块对比、阈值线、tooltip、缩放、数据表和 CSV 导出
-[ ] 原 `/api/iot/sensors/{sn}/history` 兼容回归测试
+[x] V7__telemetry_monitoring.sql 增量迁移与空库 V1–V7，保留已执行的 V1–V6
+[x] 统一遥测 API/MQTT 适配、设备能力/单位/质量校验、幂等去重
+[x] InfluxDB device_telemetry measurement 与 source=simulated/real
+[x] 实时指标卡、1h/6h/24h/7d/30d/自定义曲线
+[x] 多指标/设备/地块对比、阈值线、tooltip、缩放、数据表和 CSV 导出
+[x] 原 `/api/iot/sensors/{sn}/history` 兼容回归测试
 
 模块二增强阶段 C：告警中心
 [ ] 指标阈值、离线、低电量、低信号、数据超时、设备故障规则

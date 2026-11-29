@@ -49,3 +49,9 @@ export const getSimulatorTemplates = () => client.get('/iot/simulator/templates'
 export const getSimulatorPreview = id => client.get('/iot/simulator/devices/' + id + '/preview').then(data)
 export const saveSimulatorProfile = (id, body) => client.put('/iot/simulator/devices/' + id + '/profile', body).then(data)
 export const controlSimulator = (id, action, body = {}) => client.post('/iot/simulator/devices/' + id + '/' + action, body).then(data)
+
+export const latestTelemetry = params => client.get('/iot/telemetry/latest', { params }).then(data)
+export const compareTelemetry = params => client.get('/iot/telemetry/compare', { params }).then(data)
+export const telemetryTable = params => client.get('/iot/telemetry/table', { params }).then(data)
+export const exportTelemetry = params => client.get('/iot/telemetry/export', { params, responseType: 'blob' })
+export const telemetryHeaders = () => accessToken ? { Authorization: 'Bearer ' + accessToken } : {}

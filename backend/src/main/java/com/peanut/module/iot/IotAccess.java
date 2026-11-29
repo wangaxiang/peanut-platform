@@ -49,7 +49,10 @@ public class IotAccess {
     }
 
     public Actor actor(HttpServletRequest request) {
-        String header = request.getHeader("Authorization");
+        return actor(request.getHeader("Authorization"));
+    }
+
+    Actor actor(String header) {
         if (header == null && localRead) return new Actor("本机只读",Role.VIEWER,null);
         if (header != null && header.startsWith("Bearer ")) {
             String token = header.substring(7);

@@ -45,7 +45,17 @@ docker compose exec ollama ollama pull qwen2:7b
 
 无人机和机库分别发布到 `drone/{device_sn}/status`、`dock/{device_sn}/status`。无人机完成作业后上报 `{"flightId":201,"phase":"done"}`。可在「飞行记录」上传多光谱 GeoTIFF（最多 20 MiB），也可在完成回报中附带共享影像目录内的 `rawImagePath`。红光、近红外波段默认用 3 和 4，可在无人机的设备能力里设置 `redBand` 和 `nirBand`。原始影像和生成结果保存在 `patrol-data` 数据卷。
 
-传感器发布到 `sensor/{device_sn}/data`。示例是 `{"battery":92,"metrics":{"soil_temp":24.5,"soil_moisture":42.1,"soil_n":85,"soil_p":32,"soil_k":120}}`，可附带毫秒时间戳 `timestamp`。时序数据使用台账绑定的地块。在「传感器监测」可查看最新上报和 6 小时、24 小时或 7 天趋势。
+「传感器监测」可查看实时读数，并按来源、设备、地块、指标和时间筛选历史。最多对比五台设备或五个地块。曲线按单位分图，参考上下限来自指标字典，可用按钮或拖动缩放。数据表和 CSV 使用当前查询的聚合粒度。自定义时间使用北京时间，最多 31 天。
+
+新设备使用 QoS 1 发布到 `iot/{device_sn}/telemetry` 或 `iot/{device_sn}/status`。登记真实设备并轮换一次应用凭证，安全地配置到设备或厂商网关：
+
+```json
+{"messageId":"weather-42","bootId":"boot-1","sequence":42,"metrics":{"air_temp_c":24.5},"units":{"air_temp_c":"°C"},"credential":"<设备应用凭证>"}
+```
+
+设备可选填 ISO 8601 时间戳及逐指标质量码。状态主题支持 `online` 布尔值和可选指标。标准接入只信任登记台账提供的地块、类型和接入来源。生产环境需在 EMQX 配置 TLS 和用户认证，设备的 broker 用户名对应 SN，应用设备凭证与 broker 密码分开管理。为后端预留独立 `peanut-platform-backend` broker 账号，并按 [EMQX ACL 模板](infra/emqx.telemetry.acl.conf) 配置最小权限和旧设备的独立授权。当前 Compose 本机 broker 继续绑定回环地址。
+
+旧巡田传感器可继续发 `sensor/{device_sn}/data`，例如 `{"battery":92,"metrics":{"soil_temp":24.5,"soil_moisture":42.1,"soil_n":85,"soil_p":32,"soil_k":120}}`，可带毫秒时间戳。统一服务同时维护旧 `soil_sensor` 和新 `device_telemetry`。旧百分比在新指标中标为「土壤湿度（旧协议）」。升级前只存在于旧 measurement 的历史仍可经「旧传感器趋势」和原 API 查看。在旧接口、旧消费者及历史回填切换前，保留该兼容写入。
 
 历史任务的原序列号继续保留。管理员核实序列号对应的真实设备类型、登记合适的无人机并确认在线后，可向 `PUT /api/patrol/tasks/{id}/drone` 发送 `{"droneDeviceId":21}`，为待映射任务明确绑定无人机。已有飞行历史保持原有设备信息。
 
@@ -63,11 +73,14 @@ Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_a_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 Get-Content -Raw -Encoding UTF8 ai-service/tests/patrol_device_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
+Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_b_acceptance.py |
+  docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 $env:PEANUT_DISPOSABLE_PATROL_TEST = 'true'
 $env:PEANUT_PATROL_TEST_URL = 'http://127.0.0.1:13000'
 $env:PEANUT_PATROL_TEST_AI_CONTAINER = 'peanut-device-qa-ai-service-1'
 $env:PEANUT_PATROL_TEST_TOKEN = 'qa-stage-a-admin'
 node frontend/tests/iot-stage-a.cjs
+node frontend/tests/iot-stage-b.cjs
 node frontend/tests/patrol-device.cjs
 docker compose @qa stop
 ```

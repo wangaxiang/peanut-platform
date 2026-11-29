@@ -10,6 +10,7 @@ import java.util.Set;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.peanut.module.iot.TelemetryMqtt;
 import org.eclipse.paho.client.mqttv3.MqttCallback;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
@@ -33,6 +34,7 @@ class PatrolMqtt implements MqttCallback {
     private final ObjectMapper json;
     private final PatrolRepository repository;
     private final PatrolDeviceService devices;
+    private final TelemetryMqtt telemetry;
     private final Path imageDirectory;
     private final Set<String> subscriptions = new HashSet<>();
     private final MqttConnectOptions options = new MqttConnectOptions();
@@ -40,12 +42,13 @@ class PatrolMqtt implements MqttCallback {
     PatrolMqtt(@Value("${mqtt.broker-url}") String broker, @Value("${mqtt.client-id}") String id,
             @Value("${mqtt.qos}") int qos, @Value("${mqtt.username:}") String user,
             @Value("${mqtt.password:}") String password, @Value("${patrol.image-directory}") String imageDirectory,
-            ObjectMapper json, PatrolRepository repository, PatrolDeviceService devices)
+            ObjectMapper json, PatrolRepository repository, PatrolDeviceService devices, TelemetryMqtt telemetry)
             throws MqttException {
         this.qos = qos;
         this.json = json;
         this.repository = repository;
         this.devices = devices;
+        this.telemetry = telemetry;
         this.imageDirectory = Path.of(imageDirectory).toAbsolutePath().normalize();
         client = new MqttClient(broker, id, new MemoryPersistence());
         client.setTimeToWait(4000);
@@ -67,6 +70,8 @@ class PatrolMqtt implements MqttCallback {
             subscribe("drone/+/status");
             subscribe("dock/+/status");
             subscribe("sensor/+/data");
+            subscribe("iot/+/telemetry");
+            subscribe("iot/+/status");
         } catch (MqttException e) {
             LOG.warn("MQTT patrol subscriptions unavailable ({})", e.getReasonCode());
         }
@@ -92,7 +97,7 @@ class PatrolMqtt implements MqttCallback {
 
     @Override
     public void messageArrived(String topic, MqttMessage message) throws Exception {
-        if (message.isRetained()) {
+        if (message.isRetained() || message.getPayload().length>65536) {
             return;
         }
         JsonNode data;
@@ -104,6 +109,10 @@ class PatrolMqtt implements MqttCallback {
         }
         String[] parts = topic.split("/");
         if (data == null || parts.length != 3 || !parts[1].matches(PatrolDeviceService.SERIAL)) {
+            return;
+        }
+        if ("iot".equals(parts[0]) || "sensor".equals(parts[0])) {
+            telemetry.accept(parts[1],parts[2],data,"sensor".equals(parts[0]));
             return;
         }
         PatrolDevice device = devices.report(parts[0],parts[1],data);

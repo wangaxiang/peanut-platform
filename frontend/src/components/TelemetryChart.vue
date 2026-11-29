@@ -1,0 +1,109 @@
+<script setup>
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Chart, LineController, LineElement, LinearScale, PointElement, Tooltip, Legend } from 'chart.js'
+
+Chart.register(LineController, LineElement, LinearScale, PointElement, Tooltip, Legend)
+const props=defineProps({
+  unit: { type:String, required:true },
+  series: { type:Array, required:true },
+  bounds: { type:Array, required:true },
+})
+const label=props.unit ? '传感器历史曲线（'+props.unit+'）' : '传感器历史曲线'
+const plot=ref()
+const zoom=ref(1)
+let chart, drag
+let previousBounds
+const tick=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
+const colors=['#175cd3','#14804a','#8854ce','#b54708','#087e8b','#c11574','#6172f3','#61431f']
+
+function render() {
+  if (!chart) return
+  const reset=!previousBounds || Math.abs(previousBounds[1]-previousBounds[0]-(props.bounds[1]-props.bounds[0]))>1500
+    || Math.abs(previousBounds[1]-props.bounds[1])>60000
+  const datasets=props.series.map((series,index) => ({
+    label:series.label, data:series.data, borderColor:colors[index%colors.length],
+    backgroundColor:colors[index%colors.length], borderDash:series.simulated?[6,4]:[],
+    pointRadius:series.data.length<=24 ? 2 : 0, pointHitRadius:8, borderWidth:2, spanGaps:false,
+  }))
+  for (const { name, value } of props.series.flatMap(series=>series.thresholds).filter((t,index,all)=>
+    all.findIndex(item=>item.name===t.name && item.value===t.value)===index)) {
+    datasets.push({
+      label:name, data:props.bounds.map(x=>({x,y:value})), borderColor:'#b54708', borderDash:[3,5],
+      borderWidth:1, pointRadius:0, pointHitRadius:0, threshold:true,
+    })
+  }
+  chart.data.datasets=datasets
+  if (reset || zoom.value<=1) {
+    chart.options.scales.x.min=props.bounds[0]
+    chart.options.scales.x.max=props.bounds[1]
+    zoom.value=1
+  }
+  previousBounds=props.bounds
+  chart.update('none')
+}
+function range(min,max) {
+  const width=Math.min(max-min,props.bounds[1]-props.bounds[0])
+  if (width<1000) return
+  const start=Math.max(props.bounds[0],Math.min(props.bounds[1]-width,min))
+  chart.options.scales.x.min=start
+  chart.options.scales.x.max=start+width
+  zoom.value=(props.bounds[1]-props.bounds[0])/width
+  chart.update('none')
+}
+function adjust(factor) {
+  const {min,max}=chart.scales.x
+  const center=(min+max)/2
+  range(center-(max-min)*factor/2,center+(max-min)*factor/2)
+}
+function pan(direction) {
+  const {min,max}=chart.scales.x
+  const shift=(max-min)*0.25*direction
+  range(min+shift,max+shift)
+}
+function start(event) {
+  if (event.pointerType!=='mouse' || event.button!==0) return
+  drag=event.offsetX
+}
+function finish(event) {
+  if (drag===undefined) return
+  const end=event.offsetX
+  const from=drag
+  drag=undefined
+  if (Math.abs(end-from)<15) return
+  const axis=chart.scales.x
+  range(axis.getValueForPixel(Math.min(from,end)),axis.getValueForPixel(Math.max(from,end)))
+}
+onMounted(()=>{
+  chart=new Chart(plot.value,{
+    type:'line',data:{datasets:[]},options:{
+      animation:false, responsive:true, maintainAspectRatio:false, parsing:false,
+      interaction:{mode:'nearest',intersect:false},
+      scales:{x:{type:'linear',ticks:{maxTicksLimit:7,callback:value=>tick.format(value)}},
+        y:{title:{display:!!props.unit,text:props.unit}}},
+      plugins:{legend:{position:'bottom',labels:{boxWidth:18}},
+        tooltip:{filter:item=>!item.dataset.threshold,callbacks:{
+          title:items=>items.length?tick.format(items[0].parsed.x):'',
+          label:item=>item.dataset.label+'  '+new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6}).format(item.parsed.y)+' '+props.unit,
+        }}},
+    },
+  })
+  render()
+})
+watch([()=>props.series,()=>props.bounds],render)
+onBeforeUnmount(()=>chart?.destroy())
+</script>
+
+<template>
+  <section class="monitor-panel telemetry-chart">
+    <div class="telemetry-chart-actions">
+      <el-button size="small" @click="adjust(0.5)">放大</el-button>
+      <el-button size="small" :disabled="zoom<=1" @click="adjust(2)">缩小</el-button>
+      <el-button size="small" :disabled="zoom<=1" @click="pan(-1)">向前平移</el-button>
+      <el-button size="small" :disabled="zoom<=1" @click="pan(1)">向后平移</el-button>
+      <el-button size="small" :disabled="zoom<=1" @click="range(...bounds)">重置视图</el-button>
+    </div>
+    <div class="telemetry-canvas">
+      <canvas ref="plot" role="img" :aria-label="label" @pointerdown="start" @pointerup="finish" @pointerleave="drag=undefined" />
+    </div>
+  </section>
+</template>

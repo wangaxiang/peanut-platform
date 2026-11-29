@@ -137,7 +137,7 @@ def main():
     field=call("POST","/fields",json={"name":PREFIX,"geometry":json.dumps({"type":"Polygon","coordinates":[COORDS]})})["id"]
     with database() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank")
-        assert [row[0] for row in cursor.fetchall()]==["1","2","3","4","5","6"]
+        assert [row[0] for row in cursor.fetchall()][:6]==["1","2","3","4","5","6"]
     assert call("GET","/iot/session")["role"]=="ADMIN"
     assert call("GET","/iot/session",token=None)["role"]=="VIEWER"
     call("GET","/iot/session",status=401,token="invalid-test-token")

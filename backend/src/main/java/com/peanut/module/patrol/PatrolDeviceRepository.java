@@ -168,6 +168,8 @@ class PatrolDeviceRepository {
     void update(long id, DeviceInput input) {
         jdbc.sql("""
                 UPDATE patrol_device SET device_name=:name,brand=:brand,model=:model,field_id=:field,
+                    latest_metrics=CASE WHEN field_id IS DISTINCT FROM CAST(:field AS bigint) THEN '{}'::jsonb ELSE latest_metrics END,
+                    last_telemetry_at=CASE WHEN field_id IS DISTINCT FROM CAST(:field AS bigint) THEN NULL ELSE last_telemetry_at END,
                     parent_device_id=:parent,capabilities=CAST(:cap AS jsonb),installed_at=:installed,
                     remark=:remark,updated_at=now() WHERE id=:id
                 """).param("id", id).params(metadata(input)).update();
@@ -240,22 +242,24 @@ class PatrolDeviceRepository {
                 .param("field", field).update() == 1;
     }
 
-    void expire(String type, Instant threshold) {
-        jdbc.sql("""
+    List<Long> expire(String type, Instant threshold) {
+        return jdbc.sql("""
                 UPDATE patrol_device SET online=false,updated_at=now()
                 WHERE device_type=:type AND access_mode='real' AND online AND last_seen_at<=:threshold
-                """).param("type",type).param("threshold",PatrolRepository.timestamp(threshold)).update();
+                RETURNING id
+                """).param("type",type).param("threshold",PatrolRepository.timestamp(threshold)).query(Long.class).list();
     }
 
-    void expireExtended() {
-        jdbc.sql("""
+    List<Long> expireExtended() {
+        return jdbc.sql("""
                 UPDATE patrol_device d SET online=false,updated_at=now()
                 FROM iot_device_type t WHERE t.code=d.device_type AND d.online AND d.last_seen_at IS NOT NULL
                   AND (d.access_mode='simulated' OR d.device_type NOT IN ('drone','dock','sensor'))
                   AND d.last_seen_at<=now()-make_interval(secs=>CASE
                     WHEN d.access_mode='simulated' THEN coalesce(d.sample_interval_seconds,60)*3
                     ELSE greatest(coalesce(d.sample_interval_seconds,0)*3,t.default_offline_timeout_seconds) END)
-                """).update();
+                RETURNING d.id
+                """).query(Long.class).list();
     }
 
     Page<Maintenance> maintenance(long id, Pageable page) {

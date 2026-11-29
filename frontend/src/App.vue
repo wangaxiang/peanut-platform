@@ -16,7 +16,8 @@ const patrolTabs = [
   { href: '#/patrol', title: '巡田任务', component: defineAsyncComponent(() => import('./views/PatrolTask.vue')) },
   { href: '#/patrol/flights', title: '飞行记录', component: FlightList },
   { href: '#/patrol/ndvi', title: 'NDVI 监测', component: FlightList, props: { ndviOnly: true } },
-  { href: '#/sensors', title: '传感器监测', component: SensorDashboard },
+  { href: '#/sensors', title: '传感器监测', component: defineAsyncComponent(() => import('./views/SensorMonitoring.vue')) },
+  { href: '#/patrol/sensors/legacy', title: '旧传感器趋势', component: SensorDashboard },
 ]
 
 const hash = ref(window.location.hash)
@@ -27,7 +28,7 @@ const deviceId = computed(() => /^#\/patrol\/devices\/(\d+)$/.exec(hash.value)?.
 const sensorSerial = computed(() => /^#\/sensors\/([A-Za-z0-9_-]{1,64})$/.exec(hash.value)?.[1])
 const patrolPage = computed(() => {
   const route = ndviFlight.value ? '#/patrol/ndvi' : deviceId.value ? '#/patrol/devices'
-    : sensorSerial.value ? '#/sensors' : hash.value
+    : sensorSerial.value ? '#/patrol/sensors/legacy' : hash.value
   return patrolTabs.find(tab => tab.href === route)
 })
 const current = computed(() => tabs.find(tab => tab.href === (patrolPage.value ? '#/patrol' : hash.value)) ?? tabs[0])
