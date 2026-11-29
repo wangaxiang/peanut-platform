@@ -3,8 +3,10 @@ import { computed, ref } from 'vue'
 
 const client = axios.create({ baseURL: '/api', timeout: 18000 })
 const role = ref('')
+const fields = ref(null)
 let accessToken = ''
 export const iotRole = computed(() => role.value)
+export const iotFields = computed(() => fields.value)
 export const isIotAdmin = computed(() => role.value === 'ADMIN')
 export const canEditIot = computed(() => ['ADMIN', 'OPERATOR'].includes(role.value))
 export function iotHeaders(config) {
@@ -19,6 +21,7 @@ export async function iotSession(token = accessToken) {
   try {
     const session = await client.get('/iot/session').then(data)
     role.value = session.role
+    fields.value = session.fields
     return session
   } catch (error) {
     accessToken = previous
@@ -55,3 +58,12 @@ export const compareTelemetry = params => client.get('/iot/telemetry/compare', {
 export const telemetryTable = params => client.get('/iot/telemetry/table', { params }).then(data)
 export const exportTelemetry = params => client.get('/iot/telemetry/export', { params, responseType: 'blob' })
 export const telemetryHeaders = () => accessToken ? { Authorization: 'Bearer ' + accessToken } : {}
+
+export const getAlerts = params => client.get('/iot/alerts',{params}).then(data)
+export const alertStats = params => client.get('/iot/alerts/stats',{params}).then(data)
+export const getAlert = id => client.get('/iot/alerts/'+id).then(data)
+export const actOnAlert = (id,action,note) => client.post('/iot/alerts/'+id+'/'+action,{note}).then(data)
+export const getAlertRules = () => client.get('/iot/alert-rules').then(data)
+export const saveAlertRule = (id,rule) => (id?client.put('/iot/alert-rules/'+id,rule):client.post('/iot/alert-rules',rule)).then(data)
+export const toggleAlertRule = (id,enabled) => client.post('/iot/alert-rules/'+id+(enabled?'/enable':'/disable')).then(data)
+export const previewAlertRule = body => client.post('/iot/alert-rules/preview',body).then(data)

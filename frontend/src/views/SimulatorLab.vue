@@ -177,6 +177,7 @@ async function act(action) {
           </div>
           <div class="iot-form-row"><label><input v-model="keepLast" type="checkbox">停止后保留最后在线状态，按阈值下线</label>
             <span class="monitor-muted">最近采样 {{ formatTime(selected.profile.lastGeneratedAt) }}</span>
+            <a :href="'#/patrol/alerts?deviceId='+selected.device.id" class="alert-lab-link">查看设备告警</a>
           </div>
           <details v-if="isIotAdmin" class="iot-profile">
             <summary>采样与场景配置</summary>

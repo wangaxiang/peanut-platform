@@ -224,3 +224,72 @@
     transition-duration: .01ms !important;
   }
 }
+.alert-page, .alert-drawer { color: #182230; }
+.alert-page .monitor-panel, .alert-drawer { background: #fff; }
+.alert-page .el-button--primary, .alert-drawer .el-button--primary {
+  --el-button-bg-color: #175cd3;
+  --el-button-border-color: #175cd3;
+}
+.alert-page .el-button, .alert-drawer .el-button, .alert-lab-link {
+  min-height: 28px;
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+.alert-page .el-button:active:not(:disabled), .alert-drawer .el-button:active:not(:disabled), .alert-lab-link:active {
+  transform: scale(.97);
+}
+.alert-stats { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; margin: 18px 0; }
+.alert-stats > div { padding: 16px; }
+.alert-stats dt, .alert-summary dt { color: #475467; }
+.alert-stats dd { margin: 7px 0 0; font-size: 1.65rem; font-weight: 700; }
+.alert-critical { color: #b42318; }
+.alert-board { padding: 16px; }
+.alert-heading, .alert-actions, .alert-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.alert-heading { justify-content: space-between; margin: 0 0 12px; }
+.alert-heading h2, .alert-detail h2 { margin: 0; font-size: 1.12rem; }
+.alert-actions .el-button + .el-button { margin-left: 0; }
+.alert-form-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,185px),1fr)); gap: 12px; }
+.alert-form-grid label, .alert-note { display: grid; gap: 5px; min-width: 0; font-weight: 600; font-size: .9rem; }
+.alert-form-grid select, .alert-form-grid input:not([type="checkbox"]), .alert-note textarea {
+  width: 100%; min-width: 0; min-height: 34px; padding: 6px 9px;
+  border: 1px solid #c8d2df; border-radius: 6px; background: #fff; color: inherit;
+}
+.alert-list { padding: 0; list-style: none; }
+.alert-row {
+  display: grid; grid-template-columns: minmax(90px,.75fr) repeat(4,minmax(105px,1fr)) auto;
+  gap: 12px; align-items: center;
+}
+.alert-rule-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.alert-row, .alert-rule-row { padding: 12px 0; border-bottom: 1px solid #d7e0eb; overflow-wrap: anywhere; }
+.alert-row p, .alert-rule-row p, .alert-detail p { margin: 5px 0; color: #475467; font-size: .88rem; }
+.alert-row time, .alert-history time { color: #475467; font-size: .84rem; }
+.alert-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,145px),1fr)); gap: 12px; }
+.alert-summary dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.alert-history { padding-inline-start: 24px; }
+.alert-history li { padding-block: 7px; }
+.alert-history time { display: block; }
+.alert-note, .alert-trial { margin-bottom: 12px; }
+.alert-check input { min-width: 24px; min-height: 24px; }
+.alert-trial { margin-top: 16px; padding: 12px; border: 1px solid #c8d2df; border-radius: 6px; }
+.alert-trial button { margin-top: 8px; }
+.alert-lab-link { display: inline-flex; align-items: center; }
+.alert-motion-enter-active, .alert-motion-leave-active { transition: transform 170ms ease, opacity 170ms ease; }
+.alert-motion-enter-from, .alert-motion-leave-to { transform: translateY(5px); opacity: 0; }
+@media (max-width: 1050px) {
+  .alert-row { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 760px) {
+  .alert-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .alert-page .el-button, .alert-drawer .el-button, .alert-lab-link, .alert-drawer .el-drawer__close-btn,
+  .alert-page .el-pagination button, .alert-page .el-pagination .el-pager li,
+  .alert-form-grid select, .alert-form-grid input, .alert-form-grid .el-select__wrapper,
+  .alert-note textarea { min-height: 44px; font-size: 16px; }
+  .alert-page .el-pagination button, .alert-page .el-pagination .el-pager li, .alert-check input,
+  .alert-drawer .el-drawer__close-btn { min-width: 44px; }
+  .alert-options .el-select-dropdown__item { min-height: 44px; line-height: 44px; font-size: 16px; }
+  .alert-drawer .el-drawer__body { padding: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .alert-page *, .alert-drawer *, .alert-lab-link {
+    animation-duration: .01ms !important; transition-duration: .01ms !important;
+  }
+}

@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.peanut.module.patrol.PatrolDevice;
 import com.peanut.module.patrol.PatrolDeviceService;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -43,10 +44,10 @@ class TelemetryIngestionService {
     @Transactional
     public boolean ingestSimulated(long id, Sample sample) {
         return ingest(id,"simulated",new Reading(sample.bootId()+":"+sample.sequence(),sample.bootId().toString(),
-                sample.sequence(),sample.time(),false,sample.metrics(),sample.quality(),Map.of()),null);
+                sample.sequence(),sample.time(),false,sample.metrics(),sample.quality(),Map.of()),null,json.createObjectNode());
     }
 
-    boolean ingest(long id,String source,Reading sample,Boolean reportedOnline) {
+    boolean ingest(long id,String source,Reading sample,Boolean reportedOnline,JsonNode status) {
         lockDevice(id);
         PatrolDevice device=devices.get(id);
         if (!"active".equals(device.status()) || !source.equals(device.accessMode()) || !catalog.type(device.deviceType()).enabled()) {
@@ -114,11 +115,16 @@ class TelemetryIngestionService {
                 UPDATE patrol_device SET latest_metrics=latest_metrics||CAST(:latest AS jsonb),
                      last_telemetry_at=greatest(last_telemetry_at,CAST(:time AS timestamptz)),
                      last_seen_at=now(),online=:online,updated_at=now(),
+                     last_status=last_status||jsonb_build_object('iotReportedOnline',CAST(:online AS boolean)),
+                     fault_code=CASE WHEN :hasFault THEN :fault ELSE fault_code END,
+                     fault_message=CASE WHEN :hasMessage THEN :message ELSE fault_message END,
                      battery_pct=coalesce(CAST(:battery AS numeric),battery_pct),
                      signal_strength_pct=coalesce(CAST(:signal AS numeric),signal_strength_pct)
                 WHERE id=:id
                 """).param("id",id).param("latest",latest.toString()).param("time",metrics.isEmpty()?null:sample.time().atOffset(ZoneOffset.UTC))
                 .param("online",!Boolean.FALSE.equals(reportedOnline))
+                .param("hasFault",status.has("faultCode")).param("fault",status.path("faultCode").textValue())
+                .param("hasMessage",status.has("faultMessage")).param("message",status.path("faultMessage").textValue())
                 .param("battery",latest.has("battery_pct")?metrics.get("battery_pct"):null)
                 .param("signal",latest.has("signal_strength_pct")?metrics.get("signal_strength_pct"):null).update();
         events.publishEvent(new PatrolDeviceService.StatusChanged(id));

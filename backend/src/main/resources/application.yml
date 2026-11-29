@@ -74,6 +74,8 @@ knowledge:
   admin-token: ${KNOWLEDGE_ADMIN_TOKEN:}
 
 iot:
+  alerts:
+    scan-ms: ${IOT_ALERTS_SCAN_MS:5000}
   access:
     anonymous-read: ${IOT_ANONYMOUS_READ:false}
     admin-token: ${IOT_ADMIN_TOKEN:}

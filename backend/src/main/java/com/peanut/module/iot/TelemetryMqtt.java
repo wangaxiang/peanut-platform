@@ -59,11 +59,14 @@ public class TelemetryMqtt {
                     throw IotCatalog.bad("设备凭证无效");
                 }
                 Boolean online=null;
+                var status=json.createObjectNode();
                 if ("status".equals(kind)) {
                     if (payload.has("online") && !payload.get("online").isBoolean()) throw IotCatalog.bad("在线状态必须为布尔值");
                     online=payload.path("online").asBoolean(true);
+                    copyStatus(payload,status,"faultCode",80);
+                    copyStatus(payload,status,"faultMessage",4000);
                 }
-                boolean stored=ingestion.ingest(id.get(),"real",parse(payload,legacy),online);
+                boolean stored=ingestion.ingest(id.get(),"real",parse(payload,legacy),online,status);
                 if (stored && !legacy) jdbc.sql("UPDATE iot_device_credential SET last_used_at=now() WHERE device_id=:id AND enabled")
                         .param("id",id.get()).update();
             });
@@ -78,6 +81,13 @@ public class TelemetryMqtt {
                         json.createObjectNode().put("deviceSn",sn).put("channel",legacy?"legacy":kind));
             }
         }
+    }
+
+    private static void copyStatus(JsonNode payload,com.fasterxml.jackson.databind.node.ObjectNode status,String key,int maximum) {
+        var value=payload.get(key);
+        if (value==null) return;
+        if (!value.isNull() && (!value.isTextual() || value.textValue().length()>maximum)) throw IotCatalog.bad("故障字段无效 "+key);
+        status.set(key,value);
     }
 
     private boolean authorized(long id,String credential) {

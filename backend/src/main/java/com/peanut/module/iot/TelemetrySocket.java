@@ -28,6 +28,7 @@ import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationListener<SessionDisconnectEvent> {
     private static final Pattern FIELD=Pattern.compile("/topic/iot/field/([0-9]{1,18})/telemetry");
     private static final Pattern DEVICE=Pattern.compile("/topic/iot/device/([0-9]{1,18})/status");
+    private static final Pattern FIELD_ALERTS=Pattern.compile("/topic/iot/field/([0-9]{1,18})/alerts");
     private final IotAccess access;
     private final PatrolDeviceService devices;
     private final Map<String,IotAccess.Actor> sessions=new ConcurrentHashMap<>();
@@ -77,8 +78,11 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
 
     private boolean permitted(IotAccess.Actor actor,String destination) {
         if (destination==null) return false;
+        if ("/topic/iot/alerts".equals(destination)) return actor.fields()==null;
         var field=FIELD.matcher(destination);
         if (field.matches()) return actor.fields()==null || actor.fields().contains(Long.valueOf(field.group(1)));
+        var alerts=FIELD_ALERTS.matcher(destination);
+        if (alerts.matches()) return actor.fields()==null || actor.fields().contains(Long.valueOf(alerts.group(1)));
         var device=DEVICE.matcher(destination);
         if (!device.matches()) return false;
         if (actor.fields()==null) return true;
@@ -108,5 +112,11 @@ class TelemetryBroadcast {
         var notice=new Notice(row.id(),row.fieldId(),row.online(),row.lastSeenAt(),row.lastTelemetryAt(),row.latestMetrics());
         messaging.convertAndSend("/topic/iot/device/"+row.id()+"/status",notice);
         if (row.fieldId()!=null) messaging.convertAndSend("/topic/iot/field/"+row.fieldId()+"/telemetry",notice);
+    }
+
+    @TransactionalEventListener
+    void publishAlert(AlertEngine.Changed change) {
+        messaging.convertAndSend("/topic/iot/alerts",change);
+        if (change.fieldId()!=null) messaging.convertAndSend("/topic/iot/field/"+change.fieldId()+"/alerts",change);
     }
 }

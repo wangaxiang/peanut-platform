@@ -217,7 +217,9 @@ public class PatrolDeviceService {
         if (sensor && (!"active".equals(device.status()) || !validSensorReport(data, device.fieldId()))) {
             return null;
         }
-        return devices.report(device.id(),type,device.fieldId(),data.toString(),sensor) ? device : null;
+        if (!devices.report(device.id(),type,device.fieldId(),data.toString(),sensor)) return null;
+        publishStatus(device.id());
+        return device;
     }
 
     @Scheduled(fixedDelayString = "${patrol.offline.scan-ms:5000}")

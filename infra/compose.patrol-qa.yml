@@ -16,6 +16,7 @@ services:
       PATROL_DOCK_OFFLINE_SECONDS: "18"
       PATROL_SENSOR_OFFLINE_SECONDS: "18"
       PATROL_OFFLINE_SCAN_MS: "500"
+      IOT_ALERTS_SCAN_MS: "500"
       GROWTH_REPORT_CRON: "-"
   ai-service:
     image: peanut-platform-ai-service:latest

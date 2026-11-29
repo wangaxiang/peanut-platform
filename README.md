@@ -57,6 +57,12 @@ docker compose exec ollama ollama pull qwen2:7b
 
 旧巡田传感器可继续发 `sensor/{device_sn}/data`，例如 `{"battery":92,"metrics":{"soil_temp":24.5,"soil_moisture":42.1,"soil_n":85,"soil_p":32,"soil_k":120}}`，可带毫秒时间戳。统一服务同时维护旧 `soil_sensor` 和新 `device_telemetry`。旧百分比在新指标中标为「土壤湿度（旧协议）」。升级前只存在于旧 measurement 的历史仍可经「旧传感器趋势」和原 API 查看。在旧接口、旧消费者及历史回填切换前，保留该兼容写入。
 
+## 告警中心
+
+管理员在「告警中心 → 规则管理」按全部设备、设备类型或指定设备新增规则。可配置触发条件、恢复阈值、持续时间、冷却时间及级别。数值规则只使用有效的连续样本，卡死规则至少需要三个连续相同读数。离线按设备类型超时和采样间隔判定，模拟设备使用三个采样间隔。单独的遥测异常规则用于质量码异常。真实设备的状态消息可上报 `faultCode`、`faultMessage`，显式传入 `null` 清除故障。
+
+「运行试算」可用最新读数或手填读数评估规则。规则保存启用后开始判定。同一设备与规则只保留一条未解决告警。恢复线用于自动解决并记录时间。管理员和有地块权限的操作员可确认、备注、解决和关闭。已处置记录仍可筛选查看。模拟器实验室内的「查看设备告警」直接打开该设备的匹配记录。
+
 历史任务的原序列号继续保留。管理员核实序列号对应的真实设备类型、登记合适的无人机并确认在线后，可向 `PUT /api/patrol/tasks/{id}/drone` 发送 `{"droneDeviceId":21}`，为待映射任务明确绑定无人机。已有飞行历史保持原有设备信息。
 
 ## 验证与停止
@@ -75,12 +81,15 @@ Get-Content -Raw -Encoding UTF8 ai-service/tests/patrol_device_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_b_acceptance.py |
   docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
+Get-Content -Raw -Encoding UTF8 ai-service/tests/iot_stage_c_acceptance.py |
+  docker compose @qa exec -T -e PEANUT_DISPOSABLE_PATROL_TEST=true -e PEANUT_PATROL_TEST_TOKEN=qa-stage-a-admin ai-service python -u -
 $env:PEANUT_DISPOSABLE_PATROL_TEST = 'true'
 $env:PEANUT_PATROL_TEST_URL = 'http://127.0.0.1:13000'
 $env:PEANUT_PATROL_TEST_AI_CONTAINER = 'peanut-device-qa-ai-service-1'
 $env:PEANUT_PATROL_TEST_TOKEN = 'qa-stage-a-admin'
 node frontend/tests/iot-stage-a.cjs
 node frontend/tests/iot-stage-b.cjs
+node frontend/tests/iot-stage-c.cjs
 node frontend/tests/patrol-device.cjs
 docker compose @qa stop
 ```
