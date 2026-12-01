@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { Bell, Box, CircleCheck, CircleClose, Tools } from '@element-plus/icons-vue'
 import { ElDrawer, ElEmpty, ElSkeleton } from 'element-plus'
 import StatCard from '../components/common/StatCard.vue'
 import DeviceStatusTag from '../components/common/DeviceStatusTag.vue'
@@ -21,11 +22,11 @@ let request=0,timer
 const positions=computed(()=>spatial.value?.devices.slice((mapPage.value-1)*8,mapPage.value*8)??[])
 const selectedRow=computed(()=>spatial.value?.devices.find(row=>row.id===selected.value))
 const cards=computed(()=>summary.value?[
-  {title:'设备总数',value:summary.value.total,url:link('devices')},
-  {title:'在线设备',value:summary.value.online,url:link('devices',{online:true})},
-  {title:'离线设备',value:summary.value.offline,url:link('devices',{online:false})},
-  {title:'活动告警',value:summary.value.activeAlerts,url:link('alerts',{status:'open'})},
-  {title:'维护中',value:summary.value.maintenance,url:link('devices',{status:'maintenance'})},
+  {title:'设备总数',icon:Box,tone:'blue',value:summary.value.total,url:link('devices')},
+  {title:'在线设备',icon:CircleCheck,tone:'green',value:summary.value.online,url:link('devices',{online:true})},
+  {title:'离线设备',icon:CircleClose,tone:'amber',value:summary.value.offline,url:link('devices',{online:false})},
+  {title:'活动告警',icon:Bell,tone:'rose',value:summary.value.activeAlerts,url:link('alerts',{status:'open'})},
+  {title:'维护中',icon:Tools,tone:'violet',value:summary.value.maintenance,url:link('devices',{status:'maintenance'})},
 ]:[])
 function parameters() {
   return Object.fromEntries(Object.entries(filters).filter(([,value])=>value!=null && value!==''))
@@ -66,22 +67,23 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
 
 <template>
   <main class="monitor-page iot-page ops-page">
-    <header class="iot-heading">
+    <header class="iot-heading ops-hero">
       <div><h1>农业物联网监测中心</h1><p>查看田间设备、环境数据和运维动态。</p></div>
       <div class="iot-actions"><a v-if="canEditIot" :href="link('devices',{add:'1'})">添加设备</a><IotAccessPanel /></div>
     </header>
     <section class="monitor-panel ops-filters" aria-label="总览筛选">
       <label>地块<PatrolFieldSelect v-model="filters.fieldId" label="总览地块" popper-class="ops-options" /></label>
-      <label>设备类型<select v-model="filters.deviceType" aria-label="总览设备类型"><option value="">全部类型</option><option v-for="item in types" :key="item.code" :value="item.code">{{ item.name }}</option></select></label>
-      <label>来源<select v-model="filters.source" aria-label="总览数据来源"><option value="">全部来源</option><option value="real">真实设备</option><option value="simulated">模拟数据</option></select></label>
-      <label>动态范围<select v-model.number="filters.hours" aria-label="动态时间范围"><option :value="6">6 小时</option><option :value="24">24 小时</option><option :value="168">7 天</option><option :value="720">30 天</option></select></label>
+      <label>设备类型<el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="总览设备类型" placeholder="全部类型"><el-option value="" label="全部类型" /><el-option v-for="item in types" :key="item.code" :value="item.code" :label="item.name" /></el-select></label>
+      <label>来源<el-select class="botanical-select" :persistent="false" v-model="filters.source" aria-label="总览数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select></label>
+      <label>动态范围<el-select class="botanical-select" :persistent="false" v-model="filters.hours" aria-label="动态时间范围"><el-option :value="6" label="6 小时" /><el-option :value="24" label="24 小时" /><el-option :value="168" label="7 天" /><el-option :value="720" label="30 天" /></el-select></label>
     </section>
     <p v-if="typeError" class="monitor-error" role="alert">{{ typeError }} <el-button @click="loadTypes">重试</el-button></p>
     <p v-if="summaryError" class="monitor-error" role="alert">{{ summaryError }} <el-button @click="refresh">重试</el-button></p>
     <ElSkeleton v-if="loading&&!summary" :rows="4" />
     <template v-if="summary">
       <nav class="ops-cards" aria-label="设备指标下钻">
-        <a v-for="card in cards" :key="card.title" :href="card.url" class="monitor-panel ops-card" :class="{'ops-critical':card.title==='活动告警'&&card.value}">
+        <a v-for="card in cards" :key="card.title" :href="card.url" class="monitor-panel ops-card" :class="[card.tone, {'ops-critical':card.title==='活动告警'&&card.value}]">
+          <span class="ops-kpi-icon"><component :is="card.icon" aria-hidden="true" /></span>
           <StatCard :label="card.title" :value="card.value" />
         </a>
       </nav>

@@ -136,10 +136,10 @@ async function createReport() {
       <div><h1>花生知识问答</h1><p>根据知识库资料查询种植与田间管理问题。</p></div>
       <div class="knowledge-field">
         <label for="knowledge-field">关联地块</label>
-        <select id="knowledge-field" v-model="fieldId" :disabled="pending || generating">
-          <option :value="null">不关联地块</option>
-          <option v-for="field in fields" :key="field.id" :value="field.id">{{ field.name }}</option>
-        </select>
+        <el-select class="botanical-select" :persistent="false" id="knowledge-field" aria-label="关联地块" v-model="fieldId" :disabled="pending || generating" placeholder="不关联地块">
+          <el-option :value="null" label="不关联地块" />
+          <el-option v-for="field in fields" :key="field.id" :value="field.id" :label="field.name" />
+        </el-select>
         <button v-if="fieldId" type="button" class="knowledge-secondary" :disabled="generating" @click="createReport">
           {{ generating ? '正在生成…' : '生成生长报告' }}
         </button>
@@ -174,8 +174,8 @@ async function createReport() {
           </article>
         </div>
         <form class="question-form" @submit.prevent="send">
-          <textarea v-model="question" aria-label="输入问题" placeholder="输入你的种植问题…" maxlength="2000"
-            rows="2" @keydown.enter="keyboardSend"></textarea>
+          <el-input type="textarea" v-model="question" aria-label="输入问题" placeholder="输入你的种植问题…" maxlength="2000"
+            :rows="2" @keydown.enter="keyboardSend" />
           <button class="knowledge-primary" type="submit" :disabled="!question.trim() || pending">发送</button>
         </form>
       </section>

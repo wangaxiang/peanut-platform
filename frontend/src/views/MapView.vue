@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Box, MapLocation, Moon, Plus, Sunny } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
@@ -13,7 +14,8 @@ import FieldForm from '../components/FieldForm.vue'
 import FieldList from '../components/FieldList.vue'
 import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMarkers'
 
-const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean })
+const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, dark: Boolean })
+const emit = defineEmits(['toggle-theme', 'field-change'])
 const fields = useFields()
 const mapElement = ref(null)
 const mapReady = ref(false)
@@ -111,6 +113,7 @@ onMounted(() => {
         if (row) selectField(row, false)
       })
       mapReady.value = true
+      if (selected.value) locate(selected.value)
     })
     map.on('draw.create', event => {
       draft = event.features[0]
@@ -256,7 +259,9 @@ function locate(field) {
   const ring = field.geometry.coordinates[0]
   const bounds = ring.reduce((box, point) => box.extend(point), new maplibregl.LngLatBounds(ring[0], ring[0]))
   const camera = map.cameraForBounds(bounds, {
-    padding: { top: 90, left: 45, bottom: 80, right: mapElement.value.clientWidth > 740 ? 375 : 45 },
+    padding: mapElement.value.clientWidth > 850
+      ? { top: 105, left: 285, bottom: 65, right: 345 }
+      : { top: 125, left: 28, bottom: 110, right: 28 },
     maxZoom: 17,
   })
   if (camera) map.flyTo({ ...camera, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320 })
@@ -265,13 +270,17 @@ function locate(field) {
 async function selectField(field, center = true) {
   if (drawing.value) cancelDrawing()
   selected.value = field
+  emit('field-change', field)
   if (center) locate(field)
   events.value = []
   eventTotal.value = 0
   loadEventPage(0)
   try {
     const detail = await getField(field.id)
-    if (selected.value?.id === field.id) selected.value = detail
+    if (selected.value?.id === field.id) {
+      selected.value = detail
+      emit('field-change', detail)
+    }
   } catch (error) {
     if (selected.value?.id === field.id) ElMessage.error(message(error, '无法读取地块详情。'))
   }
@@ -387,32 +396,26 @@ async function saveEvent(values) {
 </script>
 
 <template>
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"><i></i><b></b></span>
-        <div><strong>花生种植精准服务平台</strong><span>农田管理</span></div>
-      </div>
-      <div class="overview" aria-label="农田统计">
-        <div><span>地块总数</span><strong>{{ fields.stats?.totalCount ?? '—' }} <small>块</small></strong></div>
-        <div><span>种植面积</span><strong>{{ formattedArea }} <small>亩</small></strong></div>
-      </div>
-      <button class="draw-button" type="button" :disabled="!mapReady || drawing || fieldForm" @click="startDrawing">
-        <span aria-hidden="true">＋</span> 绘制地块
-      </button>
-    </header>
-
-    <main class="workspace">
-      <FieldList :fields="fields.rows" :selected-id="selected?.id" :loading="fields.loading"
-        :total="fields.total" :page="page" v-model:keyword="keyword"
-        @update:page="changePage" @select="selectField" />
-
-      <section class="map-workspace" :class="{ 'field-device-layer': deviceLayer }" aria-label="地块地图">
+  <div class="command-map" :class="{ 'is-dark': dark }">
+    <main class="map-workspace" :class="{ 'field-device-layer': deviceLayer }" aria-label="地块地图">
         <div ref="mapElement" class="map-canvas"></div>
-        <div class="map-caption"><span class="map-dot"></span>{{ basemapName }}</div>
-        <div class="field-device-tools">
+        <div class="command-map-tools" role="group" aria-label="地图工具">
+          <div class="command-map-stat"><MapLocation aria-hidden="true" /><span>地块总数 <strong>{{ fields.stats?.totalCount ?? '—' }}</strong> 块</span></div>
+          <div class="command-map-stat"><span>种植面积 <strong>{{ formattedArea }}</strong> 亩</span></div>
+          <button class="map-primary" type="button" :disabled="!mapReady || drawing || fieldForm" @click="startDrawing">
+            <Plus aria-hidden="true" /> 绘制地块
+          </button>
           <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
-            @click="deviceLayer = !deviceLayer">设备图层</button>
+            @click="deviceLayer = !deviceLayer"><Box aria-hidden="true" /> 设备图层</button>
+          <button type="button" :aria-pressed="dark" @click="emit('toggle-theme')">
+            <component :is="dark ? Sunny : Moon" aria-hidden="true" />{{ dark ? '浅色地图' : '暗绿指挥模式' }}
+          </button>
+        </div>
+        <FieldList :fields="fields.rows" :selected-id="selected?.id" :loading="fields.loading"
+          :total="fields.total" :page="page" v-model:keyword="keyword"
+          @update:page="changePage" @select="selectField" />
+        <div class="map-caption"><span class="map-dot"></span>{{ basemapName }}</div>
+        <div v-if="deviceLoading || deviceNotice || deviceError" class="field-device-tools">
           <span v-if="deviceLoading" role="status">正在读取设备…</span>
           <span v-else-if="deviceNotice" role="status">{{ deviceNotice }}</span>
           <span v-if="deviceError" role="alert">{{ deviceError }} <button type="button" @click="loadDevices">重试</button></span>
@@ -432,7 +435,6 @@ async function saveEvent(values) {
         <div class="map-key" aria-label="地图图例">
           <span><i></i> 已登记地块</span><span><i></i> 已选中</span>
         </div>
-      </section>
     </main>
     <FieldForm :model-value="fieldForm" :field="editing" :saving="fieldSaving" :error="fieldError"
       :preserve-values="redrawingBoundary" @update:model-value="setFieldForm" @submit="saveField" @redraw="redrawBoundary" />

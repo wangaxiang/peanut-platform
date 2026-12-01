@@ -1,11 +1,11 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bell, ChatDotRound, Close, DataBoard, Document, Expand, Fold, Location, Moon, Sunny, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowDown, Bell, ChatDotRound, Close, DataBoard, Document, Expand, Fold, Location, MapLocation, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
 import { alertStats } from './api/iot'
 import LoginView from './views/LoginView.vue'
-import PageHeader from './components/common/PageHeader.vue'
+import CopilotConversation from './components/CopilotConversation.vue'
 import EmptyState from './components/common/EmptyState.vue'
 import ErrorRetry from './components/common/ErrorRetry.vue'
 import MapView from './views/MapView.vue'
@@ -35,9 +35,11 @@ const auth = useAuthStore()
 const ready = ref(false)
 const bootError = ref('')
 const collapsed = ref(false)
+const patrolExpanded = ref(true)
 const dark = ref(false)
 const selectedField = ref('')
 const fieldChoices = ref([])
+const copilotField = computed(() => fieldChoices.value.find(field => field.id === selectedField.value))
 const weather = ref(null)
 const alertCount = ref(null)
 const drawer = ref(null)
@@ -89,6 +91,12 @@ watch(() => ready.value && (!auth.enabled || !!auth.user), value => {
   }
 })
 watch(selectedField, () => { if (ready.value && (!auth.enabled || auth.user)) loadHeader() })
+function selectMapField(field) {
+  const index = fieldChoices.value.findIndex(item => item.id === field.id)
+  if (index < 0) fieldChoices.value.push(field)
+  else fieldChoices.value[index] = field
+  selectedField.value = field.id
+}
 function chooseField() {
   if (!patrolPage.value && current.value.component === MapView) {
     window.location.hash = selectedField.value ? '#/fields?fieldId=' + selectedField.value : '#/fields'
@@ -154,6 +162,7 @@ function updateHash() {
   hash.value = window.location.hash
   const id = new URLSearchParams(hash.value.split('?')[1]).get('fieldId')
   if (id && /^[0-9]+$/.test(id)) selectedField.value = Number(id)
+  if (patrolPage.value) patrolExpanded.value = true
 }
 onMounted(() => {
   updateHash()
@@ -171,15 +180,37 @@ onBeforeUnmount(() => {
   <ErrorRetry v-if="bootError && !ready" :message="bootError" @retry="initialize" />
   <EmptyState v-else-if="!ready" message="正在检查会话" />
   <LoginView v-else-if="auth.enabled && !auth.user" />
-  <div v-else class="bp-shell" :class="{ compact: collapsed }">
-    <nav class="module-tabs bp-sidebar" aria-label="模块导航">
-      <button class="bp-control bp-brand" type="button" :aria-expanded="!collapsed" aria-label="折叠或展开导航" @click="collapsed = !collapsed">
-        <component :is="collapsed ? Expand : Fold" aria-hidden="true" /><span v-if="!collapsed" class="bp-nav-label">花生种植平台</span>
-      </button>
-      <a v-for="(tab, index) in tabs" :key="tab.href" :href="tab.href" :title="tab.title"
-         :aria-current="tab === current ? 'page' : undefined">
-        <component :is="icons[index]" aria-hidden="true" /><span class="bp-nav-label">{{ tab.title }}</span>
-      </a>
+  <div v-else class="bp-shell" :class="{ compact: collapsed, 'command-mode': dark && current.component === MapView }">
+    <nav class="bp-sidebar" aria-label="模块导航">
+      <div class="forest-brand">
+        <span class="forest-mark"><MapLocation aria-hidden="true" /></span>
+        <div class="bp-nav-label"><strong>花生种植</strong><small>精准服务平台</small></div>
+        <button class="forest-toggle" type="button" :aria-expanded="!collapsed" aria-label="折叠或展开导航" @click="collapsed = !collapsed">
+          <component :is="collapsed ? Expand : Fold" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="forest-links">
+        <template v-for="(tab, index) in tabs" :key="tab.href">
+          <div class="forest-link-group">
+            <div class="forest-primary" :class="{ active: tab === current }">
+              <a :href="tab.href" :title="tab.title" :aria-current="tab === current && !patrolPage ? 'page' : undefined">
+                <component :is="icons[index]" aria-hidden="true" /><span class="bp-nav-label">{{ index === 0 ? '农田一张图' : tab.title }}</span>
+              </a>
+              <button v-if="index === 1" class="forest-branch" type="button" aria-label="巡田与物联网子菜单"
+                      :aria-expanded="patrolExpanded && !collapsed" aria-controls="patrol-tree"
+                      @click="collapsed ? (collapsed = false, patrolExpanded = true) : (patrolExpanded = !patrolExpanded)">
+                <ArrowDown aria-hidden="true" />
+              </button>
+            </div>
+            <Transition name="forest-tree">
+              <div v-if="index === 1 && patrolExpanded && !collapsed" id="patrol-tree" class="forest-subnav" aria-label="智能巡田导航">
+                <a v-for="child in patrolTabs" :key="child.href" :href="child.href"
+                   :aria-current="child === patrolPage ? 'page' : undefined">{{ child.title }}</a>
+              </div>
+            </Transition>
+          </div>
+        </template>
+      </div>
     </nav>
     <div class="bp-content">
       <header class="bp-top">
@@ -205,34 +236,25 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
-      <div class="bp-grid">
-  <div v-if="patrolPage" class="iot-shell">
-    <nav class="patrol-tabs" aria-label="智能巡田导航">
-      <a v-for="tab in patrolTabs" :key="tab.href" :href="tab.href"
-        :aria-current="tab === patrolPage ? 'page' : undefined">{{ tab.title }}</a>
-    </nav>
-    <div class="iot-content">
-      <NdviMap v-if="ndviFlight" :key="ndviFlight" :flight-id="ndviFlight" />
-      <DeviceDetail v-else-if="deviceId" :key="hash" :device-id="deviceId" />
-      <SensorDashboard v-else-if="sensorSerial" :key="sensorSerial" :initial-serial="sensorSerial" />
-      <component v-else :is="patrolPage.component" :key="patrolPage.href" v-bind="patrolPage.props" />
-    </div>
-  </div>
-  <div v-else-if="current.component === MapView" class="bp-map-wrap" :class="{ 'is-dark': dark }">
-    <button type="button" class="bp-map-mode" :aria-pressed="dark" @click="dark = !dark">
-      <component :is="dark ? Sunny : Moon" aria-hidden="true" />{{ dark ? '浅色地图' : '暗绿指挥模式' }}
-    </button>
-    <MapView v-bind="fieldRoute" :key="hash" />
-  </div>
-  <component v-else :is="current.component" />
+      <div class="bp-grid" :class="{ 'is-map': current.component === MapView }">
+        <template v-if="patrolPage">
+          <NdviMap v-if="ndviFlight" :key="ndviFlight" :flight-id="ndviFlight" />
+          <DeviceDetail v-else-if="deviceId" :key="hash" :device-id="deviceId" />
+          <SensorDashboard v-else-if="sensorSerial" :key="sensorSerial" :initial-serial="sensorSerial" />
+          <component v-else :is="patrolPage.component" :key="patrolPage.href" v-bind="patrolPage.props" />
+        </template>
+        <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :key="hash" :dark="dark"
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" />
+        <component v-else :is="current.component" />
       </div>
     </div>
     <dialog ref="drawer" class="bp-drawer" aria-labelledby="copilot-title" @cancel.prevent="closeCopilot" @close="restoreFocus">
       <div class="bp-drawer-head">
-        <PageHeader id="copilot-title" title="Agri-Copilot" />
+        <div class="copilot-brand-icon"><ChatDotRound aria-hidden="true" /></div>
+        <div class="copilot-title"><h2 id="copilot-title">Agri-Copilot</h2><p>农艺问答模式 · 模块七将解锁自动执行</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Copilot" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <EmptyState message="农艺副驾驶将在模块七开放" />
+      <CopilotConversation :field="copilotField" />
     </dialog>
   </div>
 </template>

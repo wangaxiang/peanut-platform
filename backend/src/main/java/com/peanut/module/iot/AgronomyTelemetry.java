@@ -8,15 +8,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 @Component
 public class AgronomyTelemetry {
     private final IotInflux influx;
+    private final JdbcClient jdbc;
 
-    AgronomyTelemetry(IotInflux influx) {
+    AgronomyTelemetry(IotInflux influx, JdbcClient jdbc) {
         this.influx = influx;
+        this.jdbc = jdbc;
     }
 
     public record Reading(String metric, double value, String source, Instant time) {}
@@ -42,6 +45,11 @@ public class AgronomyTelemetry {
     }
 
     private List<IotInflux.Row> weather(long id, Instant from, Instant to, String interval) {
+        boolean registered = jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM patrol_device
+                WHERE field_id=:id AND device_type='weather_station' AND access_mode='real' AND status='active')
+                """).param("id", id).query(Boolean.class).single();
+        if (!registered) return List.of();
         try {
             return influx.weatherHistory(id, from, to, interval).stream().filter(row -> "good".equals(row.quality())).toList();
         } catch (ResponseStatusException error) {

@@ -99,9 +99,10 @@ async function save() {
     <form v-else class="dialog-form" @submit.prevent="step<4?next():save()">
       <template v-if="step===0">
         <label for="wizard-type">设备类型</label>
-        <select id="wizard-type" v-model="form.deviceType" :disabled="!!device" @change="chooseType">
-          <option v-for="type in types.filter(row=>row.enabled||row.code===form.deviceType)" :key="type.code" :value="type.code">{{ type.name }}</option>
-        </select>
+        <el-select class="botanical-select" :persistent="false" id="wizard-type" v-model="form.deviceType" :disabled="!!device" @change="chooseType">
+          <el-option v-for="type in types.filter(row => row.enabled || row.code === form.deviceType)"
+                     :key="type.code" :value="type.code" :label="type.name" />
+        </el-select>
         <small>{{ currentType?.description }}</small>
       </template>
       <template v-if="step===1">
@@ -118,25 +119,25 @@ async function save() {
       <template v-if="step===2">
         <div class="form-pair">
           <div><label for="wizard-mode">接入来源</label>
-            <select id="wizard-mode" v-model="form.accessMode" :disabled="!!device||!!initialMode" @change="chooseMode">
-              <option value="real">真实设备</option><option v-if="isIotAdmin" value="simulated">模拟设备</option>
-            </select>
+            <el-select class="botanical-select" :persistent="false" id="wizard-mode" v-model="form.accessMode" :disabled="!!device||!!initialMode" @change="chooseMode">
+              <el-option value="real" label="真实设备" /><el-option v-if="isIotAdmin" value="simulated" label="模拟设备" />
+            </el-select>
           </div>
           <div><label for="wizard-protocol">接入协议</label>
-            <select id="wizard-protocol" v-model="form.protocol" :disabled="form.accessMode==='simulated'">
-              <option v-if="form.accessMode==='simulated'" value="simulator">后端模拟器</option>
-              <template v-else><option v-for="(label,key) in protocols" :key="key" :value="key">{{ label }}</option></template>
-            </select>
+            <el-select class="botanical-select" :persistent="false" id="wizard-protocol" v-model="form.protocol" :disabled="form.accessMode==='simulated'">
+              <el-option v-if="form.accessMode==='simulated'" value="simulator" label="后端模拟器" />
+              <template v-else><el-option v-for="(label,key) in protocols" :key="key" :value="key" :label="label" /></template>
+            </el-select>
           </div>
         </div>
         <label>地块{{ fieldRequired?'（必选）':'' }}</label>
         <PatrolFieldSelect v-model="form.fieldId" label="选择所属地块" :clearable="!fieldRequired" />
         <div v-if="form.deviceType==='drone'" class="dialog-form">
           <label for="wizard-dock">关联机库</label>
-          <select id="wizard-dock" v-model="form.parentDeviceId">
-            <option :value="undefined">未绑定</option>
-            <option v-for="dock in compatibleDocks" :key="dock.id" :value="dock.id">{{ dock.deviceName }} · {{ dock.deviceSn }}</option>
-          </select>
+          <el-select class="botanical-select" :persistent="false" id="wizard-dock" v-model="form.parentDeviceId" placeholder="未绑定">
+            <el-option :value="undefined" label="未绑定" />
+            <el-option v-for="dock in compatibleDocks" :key="dock.id" :value="dock.id" :label="dock.deviceName + ' · ' + dock.deviceSn" />
+          </el-select>
         </div>
         <label for="wizard-location">安装位置</label><el-input id="wizard-location" v-model="form.installLocation" maxlength="200" />
         <div class="form-pair">

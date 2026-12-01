@@ -1,7 +1,7 @@
 import { client } from './client'
 const data = response => response.data.data
 
-export const askQuestion = body => client.post('/knowledge/qa', body, { timeout: 150000 }).then(data)
+export const askQuestion = (body, signal) => client.post('/knowledge/qa', body, { timeout: 150000, signal }).then(data)
 export const getQuestionHistory = fieldId =>
   client.get('/knowledge/qa/history', { params: { fieldId: fieldId || undefined, page: 0, size: 20 } }).then(data)
 const admin = token => token ? { 'X-Knowledge-Admin-Token': token } : {}

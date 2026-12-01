@@ -187,13 +187,13 @@ onBeforeUnmount(()=>{
       </div>
       <div class="alert-form-grid alert-filters" aria-label="筛选告警">
         <label>地块<PatrolFieldSelect v-model="filters.fieldId" label="筛选地块" popper-class="alert-options" /></label>
-        <label>设备<select v-model="filters.deviceId" aria-label="筛选设备"><option :value="null">全部设备</option><option v-for="device in availableDevices" :key="device.id" :value="device.id">{{ device.deviceName }}</option></select></label>
-        <label>告警类型<select v-model="filters.kind" aria-label="告警类型"><option value="">全部类型</option><option v-for="(name,key) in kinds" :key="key" :value="key">{{ name }}</option></select></label>
-        <label>严重级别<select v-model="filters.severity" aria-label="严重级别"><option value="">全部级别</option><option v-for="(name,key) in severities" :key="key" :value="key">{{ name }}</option></select></label>
-        <label>状态<select v-model="filters.status" aria-label="状态"><option value="">全部状态</option><option value="open">活动告警</option><option v-for="(name,key) in statuses" :key="key" :value="key">{{ name }}</option></select></label>
-        <label>数据来源<select v-model="filters.source" aria-label="数据来源"><option value="">全部来源</option><option v-for="(name,key) in sourceLabels" :key="key" :value="key">{{ name }}</option></select></label>
-        <label>开始时间（北京时间）<input v-model="filters.start" type="datetime-local"></label>
-        <label>结束时间（北京时间）<input v-model="filters.end" type="datetime-local"></label>
+        <label>设备<el-select class="botanical-select" :persistent="false" v-model="filters.deviceId" aria-label="筛选设备" placeholder="全部设备"><el-option :value="null" label="全部设备" /><el-option v-for="device in availableDevices" :key="device.id" :value="device.id" :label="device.deviceName" /></el-select></label>
+        <label>告警类型<el-select class="botanical-select" :persistent="false" v-model="filters.kind" aria-label="告警类型" placeholder="全部类型"><el-option value="" label="全部类型" /><el-option v-for="(name,key) in kinds" :key="key" :value="key" :label="name" /></el-select></label>
+        <label>严重级别<el-select class="botanical-select" :persistent="false" v-model="filters.severity" aria-label="严重级别" placeholder="全部级别"><el-option value="" label="全部级别" /><el-option v-for="(name,key) in severities" :key="key" :value="key" :label="name" /></el-select></label>
+        <label>状态<el-select class="botanical-select" :persistent="false" v-model="filters.status" aria-label="状态" placeholder="全部状态"><el-option value="" label="全部状态" /><el-option value="open" label="活动告警" /><el-option v-for="(name,key) in statuses" :key="key" :value="key" :label="name" /></el-select></label>
+        <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="filters.source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option v-for="(name,key) in sourceLabels" :key="key" :value="key" :label="name" /></el-select></label>
+        <label>开始时间（北京时间）<el-input v-model="filters.start" type="datetime-local" /></label>
+        <label>结束时间（北京时间）<el-input v-model="filters.end" type="datetime-local" /></label>
       </div>
       <div v-if="directoryError||listError" class="monitor-error" role="alert">{{ directoryError||listError }}
         <el-button @click="directoryError?directory():load()">重试</el-button>
@@ -255,7 +255,7 @@ onBeforeUnmount(()=>{
           </ol>
         </section>
         <section v-if="activeActions.length" aria-label="处置告警">
-          <label class="alert-note">处置备注<textarea v-model="note" rows="3" maxlength="1000" placeholder="记录现场情况或处理结果"></textarea></label>
+          <label class="alert-note">处置备注<el-input type="textarea" v-model="note" :rows="3" maxlength="1000" placeholder="记录现场情况或处理结果" /></label>
           <div class="alert-actions"><el-button v-for="action in activeActions" :key="action" :type="action==='acknowledge'?'primary':'default'"
             :disabled="actionBusy||(action==='note'&&!note.trim())" @click="act(action)">{{ operationLabels[action] }}</el-button></div>
         </section>

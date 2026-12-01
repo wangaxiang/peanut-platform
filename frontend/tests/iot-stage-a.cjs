@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const chooseOption = require('./element-select.cjs')
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core')
 
 const origin = process.env.PEANUT_PATROL_TEST_URL
@@ -53,13 +54,12 @@ async function main() {
 
     await page.getByRole('button',{name:'添加设备',exact:true}).click()
     let dialog=page.getByRole('dialog',{name:'添加设备'})
-    await dialog.locator('#wizard-type option[value="weather_station"]').waitFor({state:'attached'})
-    await dialog.locator('#wizard-type').selectOption('weather_station')
+    await chooseOption(page, dialog.locator('#wizard-type'), '农业气象站')
     await dialog.getByRole('button',{name:'下一步'}).click()
     await dialog.locator('#wizard-name').fill(name+' 气象站')
     await dialog.locator('#wizard-sn').fill(name+'-weather')
     await dialog.getByRole('button',{name:'下一步'}).click()
-    await dialog.locator('#wizard-mode').selectOption('simulated')
+    await chooseOption(page, dialog.locator('#wizard-mode'), '模拟设备')
     await field(dialog)
     await dialog.getByRole('button',{name:'下一步'}).click()
     assert(await dialog.getByRole('checkbox',{name:'空气温度',exact:false}).isChecked())
@@ -74,7 +74,7 @@ async function main() {
     await page.getByRole('heading',{name:'模拟设备实验室'}).waitFor()
     await page.getByRole('button',{name:'创建模拟设备',exact:true}).click()
     dialog=page.getByRole('dialog',{name:'创建模拟设备'})
-    await dialog.locator('#sim-template').selectOption('soil_multi_sensor')
+    await chooseOption(page, dialog.locator('#sim-template'), '土壤多参数传感器')
     await dialog.locator('#sim-name').fill(name+' 土壤站')
     await field(dialog)
     await dialog.locator('#sim-create-interval').fill('5')

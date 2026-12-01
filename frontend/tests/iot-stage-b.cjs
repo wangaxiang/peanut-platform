@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const chooseOption = require('./element-select.cjs')
 const { execFileSync } = require('node:child_process')
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core')
 
@@ -19,7 +20,7 @@ async function main() {
   try {
     await page.goto(origin+'/#/sensors')
     await page.getByRole('heading',{name:'传感器监测',exact:true}).waitFor()
-    await page.getByRole('combobox',{name:'数据来源'}).selectOption('simulated')
+    await chooseOption(page, page.getByRole('combobox',{name:'数据来源'}), '模拟数据')
     const selector=page.getByRole('combobox',{name:'选择设备',exact:true})
     await page.locator('.el-select').filter({has:selector}).click()
     await selector.fill(fixture.simulator.deviceName)
@@ -33,7 +34,7 @@ async function main() {
     await air.waitFor()
     if(await air.getAttribute('aria-selected')!=='true') await air.click()
     await page.getByRole('heading',{name:'历史遥测'}).click()
-    await page.getByRole('combobox',{name:'时间范围'}).selectOption('1h')
+    await chooseOption(page, page.getByRole('combobox',{name:'时间范围'}), '1 小时')
     const canvas=page.getByRole('img',{name:/传感器历史曲线/}).first()
     await canvas.waitFor({timeout:25000})
     await canvas.evaluate(async node=>{

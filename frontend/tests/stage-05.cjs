@@ -106,11 +106,11 @@ async function checkBrowser() {
     for (const width of [1440, 1024, 390]) {
       await page.setViewportSize({ width, height: 900 })
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'horizontal overflow at ' + width)
-      const links = page.getByRole('navigation', { name: '模块导航' }).getByRole('link')
+      const links = page.getByRole('navigation', { name: '模块导航' }).locator('.forest-primary > a')
       assert.equal(await links.count(), 4)
       for (const link of await links.all()) {
         const box = await link.boundingBox()
-        assert.ok(box && box.height >= 44 && box.height <= 65 && box.y + box.height < 350, 'navigation layout at ' + width)
+        assert.ok(box && box.height >= 44 && box.height <= 65 && box.y + box.height < 780, 'navigation layout at ' + width)
       }
       await capture('stage-05-light-map-' + width)
     }

@@ -189,8 +189,8 @@ async function act(action) {
                 <div><label>场景幅度</label><el-input-number v-model="profile.amplitude" :min="0" /></div>
               </div>
               <label for="sim-impact">受影响指标</label>
-              <select id="sim-impact" v-model="profile.impactMetric"><option value="">按场景默认</option>
-                <option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code">{{ metric.displayName }}</option></select>
+              <el-select class="botanical-select" :persistent="false" id="sim-impact" v-model="profile.impactMetric" placeholder="按场景默认"><el-option value="" label="按场景默认" />
+                <el-option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code" :label="metric.displayName" /></el-select>
               <label><input v-model="profile.recoverToNormal" type="checkbox">到时恢复正常场景</label>
               <div v-if="displayedMetric&&profile.metrics[activeMetric]" class="form-pair">
                 <div><label>{{ displayedMetric.displayName }}基线</label><el-input-number v-model="profile.metrics[activeMetric].baseline" /></div>
@@ -204,7 +204,7 @@ async function act(action) {
           <p v-if="previewError" class="monitor-error" role="alert">{{ previewError }} <button class="text-button" @click="refreshPreview">重试</button></p>
           <div class="iot-lab-section-heading iot-preview-heading">
             <h2>最近遥测</h2>
-            <select v-model="activeMetric" aria-label="预览指标"><option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code">{{ metric.displayName }}</option></select>
+            <el-select class="botanical-select" :persistent="false" v-model="activeMetric" aria-label="预览指标"><el-option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code" :label="metric.displayName" /></el-select>
           </div>
           <p v-if="!readings.length&&!previewError" class="monitor-empty">{{ previewLoading?'读取最近遥测…':'暂无采样。启动模拟后，数据写入 InfluxDB 才会显示。' }}</p>
           <SoilChart v-if="readings.some(row=>row[activeMetric]!=null)&&chartMetrics.length" :key="activeMetric"
@@ -217,7 +217,7 @@ async function act(action) {
             </div>
           </div>
           <form v-if="isIotAdmin" class="iot-form-row iot-injection" @submit.prevent="act('inject')">
-            <select v-model="inject.metricCode" aria-label="注入指标"><option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code">{{ metric.displayName }}</option></select>
+            <el-select class="botanical-select" :persistent="false" v-model="inject.metricCode" aria-label="注入指标"><el-option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code" :label="metric.displayName" /></el-select>
             <el-input-number v-model="inject.value" aria-label="异常值" />
             <el-button native-type="submit" :disabled="busy||!inject.metricCode||inject.value==null">注入异常</el-button>
           </form>
@@ -231,7 +231,7 @@ async function act(action) {
     <el-dialog v-model="creating" title="创建模拟设备" width="min(550px, 94vw)" top="6vh">
       <form class="dialog-form" @submit.prevent="add">
         <label for="sim-template">设备模板</label>
-        <select id="sim-template" v-model="draft.deviceType"><option v-for="type in meta.templates" :key="type.code" :value="type.code">{{ type.name }}</option></select>
+        <el-select class="botanical-select" :persistent="false" id="sim-template" v-model="draft.deviceType"><el-option v-for="type in meta.templates" :key="type.code" :value="type.code" :label="type.name" /></el-select>
         <label for="sim-name">设备名称</label><el-input id="sim-name" v-model="draft.deviceName" maxlength="100" />
         <label>所属地块{{ selectedTemplate?.capabilitySchema.fieldRequired?'（必选）':'' }}</label>
         <PatrolFieldSelect v-if="creating" v-model="draft.fieldId" label="选择所属地块" />

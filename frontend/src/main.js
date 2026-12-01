@@ -11,6 +11,7 @@ import '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css'
 import './styles.css'
 import './monitoring.css'
 import './styles/botanical.css'
+import './styles/command-center.css'
 import App from './App.vue'
 
 const app = createApp({

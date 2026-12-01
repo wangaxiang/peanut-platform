@@ -59,26 +59,26 @@ async function preview() {
 <template>
   <form class="alert-rule-form" @submit.prevent="save">
     <div class="alert-form-grid">
-      <label>规则名称<input v-model="draft.name" maxlength="120" required></label>
-      <label>告警级别<select v-model="draft.severity" aria-label="告警级别"><option v-for="(name,key) in severities" :key="key" :value="key">{{ name }}</option></select></label>
-      <label>生效范围<select v-model="draft.scope" aria-label="生效范围"><option value="global">全部设备</option><option value="device_type">设备类型</option><option value="device">指定设备</option></select></label>
-      <label v-if="draft.scope==='device'">指定设备<select v-model="draft.deviceId" aria-label="指定设备" required><option :value="null">选择设备</option><option v-for="device in devices" :key="device.id" :value="device.id">{{ device.deviceName }}</option></select></label>
-      <label v-if="draft.scope==='device_type'">设备类型<select v-model="draft.deviceType" aria-label="设备类型" required><option :value="null">选择类型</option><option v-for="type in types" :key="type.code" :value="type.code">{{ type.name }}</option></select></label>
-      <label>规则类型<select v-model="draft.kind" aria-label="规则类型"><option v-for="(name,key) in kinds" :key="key" :value="key">{{ name }}</option></select></label>
-      <label v-if="needsMetric">监测指标<select v-model="draft.metric" aria-label="监测指标" required><option :value="null">选择指标</option><option v-for="item in metricsForRule" :key="item.code" :value="item.code">{{ item.displayName }} · {{ item.canonicalUnit }}</option></select></label>
-      <label v-if="draft.kind==='metric_threshold'">比较条件<select v-model="draft.comparison" aria-label="比较条件"><option value="lt">低于</option><option value="lte">低于或等于</option><option value="gt">高于</option><option value="gte">高于或等于</option><option value="eq">等于</option></select></label>
-      <label v-if="numeric">触发阈值<input v-model="draft.threshold" type="number" step="any" required></label>
-      <label v-if="numeric&&draft.comparison!=='eq'">恢复阈值（可选）<input v-model="draft.recovery" type="number" step="any"></label>
-      <label v-if="draft.kind==='data_timeout'">超时秒数（可选）<input v-model="draft.threshold" type="number" min="1" max="604800" placeholder="使用设备默认值"></label>
-      <label>持续秒数<input v-model="draft.durationSeconds" type="number" min="0" max="604800" required></label>
-      <label>冷却秒数<input v-model="draft.cooldownSeconds" type="number" min="0" max="604800" required></label>
+      <label>规则名称<el-input v-model="draft.name" maxlength="120" required /></label>
+      <label>告警级别<el-select class="botanical-select" :persistent="false" v-model="draft.severity" aria-label="告警级别"><el-option v-for="(name,key) in severities" :key="key" :value="key" :label="name" /></el-select></label>
+      <label>生效范围<el-select class="botanical-select" :persistent="false" v-model="draft.scope" aria-label="生效范围"><el-option value="global" label="全部设备" /><el-option value="device_type" label="设备类型" /><el-option value="device" label="指定设备" /></el-select></label>
+      <label v-if="draft.scope==='device'">指定设备<el-select class="botanical-select" :persistent="false" v-model="draft.deviceId" aria-label="指定设备" required placeholder="选择设备"><el-option :value="null" label="选择设备" /><el-option v-for="device in devices" :key="device.id" :value="device.id" :label="device.deviceName" /></el-select></label>
+      <label v-if="draft.scope==='device_type'">设备类型<el-select class="botanical-select" :persistent="false" v-model="draft.deviceType" aria-label="设备类型" required placeholder="选择类型"><el-option :value="null" label="选择类型" /><el-option v-for="type in types" :key="type.code" :value="type.code" :label="type.name" /></el-select></label>
+      <label>规则类型<el-select class="botanical-select" :persistent="false" v-model="draft.kind" aria-label="规则类型"><el-option v-for="(name,key) in kinds" :key="key" :value="key" :label="name" /></el-select></label>
+      <label v-if="needsMetric">监测指标<el-select class="botanical-select" :persistent="false" v-model="draft.metric" aria-label="监测指标" required placeholder="选择指标"><el-option :value="null" label="选择指标" /><el-option v-for="item in metricsForRule" :key="item.code" :value="item.code" :label="item.displayName + ' · ' + item.canonicalUnit" /></el-select></label>
+      <label v-if="draft.kind==='metric_threshold'">比较条件<el-select class="botanical-select" :persistent="false" v-model="draft.comparison" aria-label="比较条件"><el-option value="lt" label="低于" /><el-option value="lte" label="低于或等于" /><el-option value="gt" label="高于" /><el-option value="gte" label="高于或等于" /><el-option value="eq" label="等于" /></el-select></label>
+      <label v-if="numeric">触发阈值<el-input v-model="draft.threshold" type="number" step="any" required /></label>
+      <label v-if="numeric&&draft.comparison!=='eq'">恢复阈值（可选）<el-input v-model="draft.recovery" type="number" step="any" /></label>
+      <label v-if="draft.kind==='data_timeout'">超时秒数（可选）<el-input v-model="draft.threshold" type="number" min="1" max="604800" placeholder="使用设备默认值" /></label>
+      <label>持续秒数<el-input v-model="draft.durationSeconds" type="number" min="0" max="604800" required /></label>
+      <label>冷却秒数<el-input v-model="draft.cooldownSeconds" type="number" min="0" max="604800" required /></label>
       <label class="alert-check"><input v-model="draft.enabled" type="checkbox">保存后启用</label>
     </div>
     <fieldset class="alert-trial">
       <legend>规则试算</legend>
       <div class="alert-form-grid">
-        <label>试算设备<select v-model="trialDevice" aria-label="试算设备"><option :value="null">选择设备</option><option v-for="device in candidates" :key="device.id" :value="device.id">{{ device.deviceName }}</option></select></label>
-        <label v-if="numeric">试算值（可选）<input v-model="trialValue" type="number" step="any" placeholder="使用最新设备读数"></label>
+        <label>试算设备<el-select class="botanical-select" :persistent="false" v-model="trialDevice" aria-label="试算设备" placeholder="选择设备"><el-option :value="null" label="选择设备" /><el-option v-for="device in candidates" :key="device.id" :value="device.id" :label="device.deviceName" /></el-select></label>
+        <label v-if="numeric">试算值（可选）<el-input v-model="trialValue" type="number" step="any" placeholder="使用最新设备读数" /></label>
       </div>
       <el-button native-type="button" :disabled="busy||!trialDevice||!draft.name.trim()" @click="preview">运行试算</el-button>
       <p v-if="trial" role="status">{{ trial.breached?'满足触发条件':'当前条件未触发' }} · {{ trial.explanation }}<template v-if="trial.durationSeconds"> · 持续 {{ trial.durationSeconds }} 秒</template></p>

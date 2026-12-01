@@ -1,5 +1,6 @@
 // The browser and MQTT simulator use a disposable Compose project.
 const assert = require('node:assert/strict')
+const chooseOption = require('./element-select.cjs')
 const { execFileSync } = require('node:child_process')
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core')
 
@@ -48,14 +49,14 @@ async function main() {
   async function add(type, suffix, dock) {
     await page.getByRole('button', { name: '添加设备' }).click()
     const dialog = page.getByRole('dialog')
-    await dialog.locator('#wizard-type option[value="'+type+'"]').waitFor({state:'attached'})
-    await dialog.locator('#wizard-type').selectOption(type)
+    const typeLabels = { drone: '无人机', dock: '无人机机库', sensor: '巡田传感器' }
+    await chooseOption(page, dialog.locator('#wizard-type'), typeLabels[type])
     await dialog.getByRole('button', { name: '下一步' }).click()
     await dialog.locator('#wizard-name').fill(prefix + suffix)
     await dialog.locator('#wizard-sn').fill(prefix + suffix)
     await dialog.getByRole('button', { name: '下一步' }).click()
     await choose(dialog, '选择所属地块', prefix)
-    if (dock) await dialog.locator('#wizard-dock').selectOption(String(dock.id))
+    if (dock) await chooseOption(page, dialog.locator('#wizard-dock'), dock.deviceName + ' · ' + dock.deviceSn)
     await dialog.getByRole('button', { name: '下一步' }).click()
     await dialog.getByRole('button', { name: '下一步' }).click()
     return save(dialog, '保存设备', '/api/patrol/devices')
@@ -119,7 +120,7 @@ async function main() {
     await page.getByRole('button', { name: '确认退役', exact: true }).click()
     await page.getByText('设备已退役', { exact: true }).waitFor()
     await page.getByRole('button', { name: '更多筛选', exact: true }).click()
-    await page.getByRole('combobox', { name: '业务状态' }).selectOption('retired')
+    await chooseOption(page, page.getByRole('combobox', { name: '业务状态' }), '已退役')
     await page.getByRole('textbox', { name: '搜索设备' }).fill(sensor.deviceName)
     await row.getByText(/退役/).waitFor()
     console.log('Edge: all three device types, binding, editing, enable/disable, maintenance, live status, task selection and retirement passed.')

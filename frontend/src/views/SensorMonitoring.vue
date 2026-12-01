@@ -252,12 +252,12 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
       <IotAccessPanel />
     </header>
     <section class="monitor-panel telemetry-filters" aria-label="监测筛选">
-      <label>对比方式<select v-model="mode" aria-label="对比方式"><option value="device">按设备</option><option value="field">按地块</option></select></label>
+      <label>对比方式<el-select class="botanical-select" :persistent="false" v-model="mode" aria-label="对比方式"><el-option value="device" label="按设备" /><el-option value="field" label="按地块" /></el-select></label>
       <label>{{ mode==='device'?'地块筛选':'添加对比地块' }}
         <PatrolFieldSelect :model-value="field" :label="mode==='device'?'全部地块':'添加对比地块'"
           popper-class="telemetry-options" @update:model-value="selectField" />
       </label>
-      <label>数据来源<select v-model="source" aria-label="数据来源"><option value="">全部来源</option><option value="real">真实设备</option><option value="simulated">模拟数据</option></select></label>
+      <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select></label>
       <label v-if="mode==='device'">设备
         <el-select v-model="selections" multiple filterable remote collapse-tags :remote-method="loadDirectory"
           :loading="directoryLoading" :multiple-limit="5" popper-class="telemetry-options"
@@ -275,11 +275,11 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
           <el-option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code" :label="metric.displayName" />
         </el-select>
       </label>
-      <label>时间范围<select v-model="preset" aria-label="时间范围"><option v-for="item in ranges" :key="item[0]" :value="item[0]">{{ item[1] }}</option><option value="custom">自定义</option></select></label>
+      <label>时间范围<el-select class="botanical-select" :persistent="false" v-model="preset" aria-label="时间范围"><el-option v-for="item in ranges" :key="item[0]" :value="item[0]" :label="item[1]" /><el-option value="custom" label="自定义" /></el-select></label>
       <template v-if="preset==='custom'">
-        <label>开始时间<input v-model="customStart" type="datetime-local" aria-label="开始时间（北京时间）"></label>
-        <label>结束时间<input v-model="customEnd" type="datetime-local" aria-label="结束时间（北京时间）"></label>
-        <label>聚合间隔<select v-model="interval" aria-label="聚合间隔"><option v-for="(_,key) in steps" :key="key" :value="key">{{ key }}</option></select></label>
+        <label>开始时间<el-input v-model="customStart" type="datetime-local" aria-label="开始时间（北京时间）" /></label>
+        <label>结束时间<el-input v-model="customEnd" type="datetime-local" aria-label="结束时间（北京时间）" /></label>
+        <label>聚合间隔<el-select class="botanical-select" :persistent="false" v-model="interval" aria-label="聚合间隔"><el-option v-for="(_,key) in steps" :key="key" :value="key" :label="key" /></el-select></label>
         <p>自定义时间使用北京时间</p>
       </template>
     </section>

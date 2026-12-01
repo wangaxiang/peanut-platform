@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const chooseOption = require('./element-select.cjs')
 const { execFileSync } = require('node:child_process')
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core')
 
@@ -56,7 +57,7 @@ async function main() {
     assert(frames.some(frame=>frame.includes('"alertId":'+fixture.battery.id)),'STOMP alert notification missing')
     await page.keyboard.press('Escape')
     await drawer.waitFor({state:'hidden'})
-    await page.getByLabel('状态',{exact:true}).selectOption('closed')
+    await chooseOption(page, page.getByRole('combobox',{name:'状态',exact:true}), '已关闭')
     await row().getByText('已关闭',{exact:true}).waitFor()
 
     await page.getByRole('button',{name:'规则管理',exact:true}).click()
@@ -64,8 +65,8 @@ async function main() {
     await rules.getByRole('button',{name:'新增规则',exact:true}).click()
     const name=fixture.prefix+' 浏览器温度规则'
     await rules.getByLabel('规则名称',{exact:true}).fill(name)
-    await rules.getByLabel('指定设备',{exact:true}).selectOption(String(fixture.device.id))
-    await rules.getByLabel('监测指标',{exact:true}).selectOption('soil_temp_c')
+    await chooseOption(page, rules.getByRole('combobox',{name:'指定设备',exact:true}), fixture.device.deviceName)
+    await chooseOption(page, rules.getByRole('combobox',{name:'监测指标',exact:true}), /土壤温度/)
     await rules.getByLabel('触发阈值',{exact:true}).fill('21')
     await rules.getByLabel('恢复阈值（可选）',{exact:true}).fill('25')
     await rules.getByLabel('试算值（可选）',{exact:true}).fill('18')

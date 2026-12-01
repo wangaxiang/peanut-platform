@@ -1,4 +1,5 @@
 <script setup>
+import { Search } from '@element-plus/icons-vue'
 defineProps({
   fields: { type: Array, required: true },
   selectedId: Number,
@@ -18,11 +19,8 @@ const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDig
       <h2>地块列表</h2>
       <span class="record-count">{{ total }} 块</span>
     </div>
-    <label class="search-box">
-      <span class="search-icon" aria-hidden="true"></span>
-      <input :value="keyword" type="search" placeholder="搜索地块或品种" aria-label="搜索地块或品种"
-        @input="$emit('update:keyword', $event.target.value)">
-    </label>
+    <el-input :model-value="keyword" :prefix-icon="Search" clearable
+      placeholder="搜索地块或品种" aria-label="搜索地块或品种" @update:model-value="$emit('update:keyword', $event)" />
     <div class="field-rows" :aria-busy="loading">
       <p v-if="loading && !fields.length" class="list-message" role="status">正在加载地块…</p>
       <div v-else-if="!fields.length" class="list-empty">

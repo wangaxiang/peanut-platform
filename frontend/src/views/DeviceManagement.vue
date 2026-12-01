@@ -139,29 +139,29 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
       </div>
       <div class="iot-filters">
         <el-input v-model="filters.keyword" aria-label="搜索设备" placeholder="按名称或序列号搜索" clearable />
-        <select v-model="filters.deviceType" aria-label="设备类型">
-          <option value="">全部类型</option><option v-for="type in types" :key="type.code" :value="type.code">{{ type.name }}</option>
-        </select>
+        <el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="设备类型" placeholder="全部类型">
+          <el-option value="" label="全部类型" /><el-option v-for="type in types" :key="type.code" :value="type.code" :label="type.name" />
+        </el-select>
         <PatrolFieldSelect v-model="filters.fieldId" />
         <button class="iot-filter-button" type="button" :aria-expanded="advanced" @click="advanced=!advanced">更多筛选</button>
         <label class="iot-column-toggle"><input v-model="showTelemetry" type="checkbox">电量与信号</label>
       </div>
       <div v-if="advanced" class="iot-filters iot-advanced">
-        <select v-model="filters.online" aria-label="在线状态"><option value="">全部在线状态</option><option :value="true">在线</option><option :value="false">离线</option></select>
-        <select v-model="filters.status" aria-label="业务状态"><option value="">全部业务状态</option>
-          <option v-for="(label,key) in deviceStatuses" :value="key" :key="key">{{ label }}</option>
-        </select>
-        <select v-model="filters.source" aria-label="数据来源"><option value="">全部来源</option><option value="real">真实设备</option><option value="simulated">模拟数据</option></select>
-        <select v-model="filters.groupId" aria-label="筛选分组"><option :value="undefined">全部分组</option>
-          <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.groupName }}</option></select>
-        <select v-model="filters.sort" aria-label="排序"><option value="createdAt,desc">最新登记</option>
-          <option value="deviceName,asc">设备名称</option><option value="lastSeenAt,desc">最近上报</option></select>
+        <el-select class="botanical-select" :persistent="false" v-model="filters.online" aria-label="在线状态" placeholder="全部在线状态"><el-option value="" label="全部在线状态" /><el-option :value="true" label="在线" /><el-option :value="false" label="离线" /></el-select>
+        <el-select class="botanical-select" :persistent="false" v-model="filters.status" aria-label="业务状态" placeholder="全部业务状态"><el-option value="" label="全部业务状态" />
+          <el-option v-for="(label,key) in deviceStatuses" :value="key" :key="key" :label="label" />
+        </el-select>
+        <el-select class="botanical-select" :persistent="false" v-model="filters.source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select>
+        <el-select class="botanical-select" :persistent="false" v-model="filters.groupId" aria-label="筛选分组" placeholder="全部分组"><el-option :value="undefined" label="全部分组" />
+          <el-option v-for="group in groups" :key="group.id" :value="group.id" :label="group.groupName" /></el-select>
+        <el-select class="botanical-select" :persistent="false" v-model="filters.sort" aria-label="排序"><el-option value="createdAt,desc" label="最新登记" />
+          <el-option value="deviceName,asc" label="设备名称" /><el-option value="lastSeenAt,desc" label="最近上报" /></el-select>
       </div>
       <div v-if="chosen.length" class="iot-filters">
         <span>已选 {{ chosen.length }} 台</span>
-        <select v-if="isIotAdmin" v-model="groupTarget" aria-label="目标分组"><option :value="undefined">选择目标分组</option>
-          <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.groupName }}</option>
-        </select>
+        <el-select class="botanical-select" :persistent="false" v-if="isIotAdmin" v-model="groupTarget" aria-label="目标分组" placeholder="选择目标分组"><el-option :value="undefined" label="选择目标分组" />
+          <el-option v-for="group in groups" :key="group.id" :value="group.id" :label="group.groupName" />
+        </el-select>
         <el-button v-if="isIotAdmin" :disabled="busy||!groupTarget" @click="batch(true)">加入分组</el-button>
         <el-input v-model="batchTags" aria-label="批量标签" placeholder="标签用逗号分隔" />
         <el-button :disabled="busy" @click="batch(false)">替换所选标签</el-button>
