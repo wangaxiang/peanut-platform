@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { getChunks, importChunks, importKnowledgeFile, insertChunk } from '../api/knowledge'
+import { ElMessageBox } from 'element-plus'
+import { deleteChunk, getChunks, importChunks, importKnowledgeFile, insertChunk, updateChunk } from '../api/knowledge'
 
 const chunks = ref([])
 const total = ref(0)
@@ -18,6 +19,10 @@ const notice = ref('')
 const csvInput = ref(null)
 const documentInput = ref(null)
 const form = reactive({ sourceTitle: '', content: '', category: '', variety: '', growthStage: '' })
+const filters = reactive({ keyword: '', category: '', variety: '', growthStage: '' })
+const metadataKeys = ['category', 'variety', 'growthStage']
+const editing = ref(null)
+const deleting = ref(false)
 let loadRequest = 0
 
 onMounted(() => load(0))
@@ -26,7 +31,7 @@ async function load(value) {
   const request = ++loadRequest
   loading.value = true
   try {
-    const result = await getChunks(value, adminToken.value)
+    const result = await getChunks(value, adminToken.value, filters)
     if (request === loadRequest) {
       needsKey.value = false
       error.value = ''
@@ -44,8 +49,11 @@ async function load(value) {
   }
 }
 
-function showEditor() {
-  Object.assign(form, { sourceTitle: '', content: '', category: '', variety: '', growthStage: '' })
+function showEditor(chunk = null) {
+  editing.value = chunk
+  form.sourceTitle = chunk?.sourceTitle || ''
+  form.content = chunk?.content || ''
+  for (const key of metadataKeys) form[key] = chunk?.metadata?.[key] || ''
   formError.value = ''
   editor.value = true
 }
@@ -55,20 +63,41 @@ async function save() {
   saving.value = true
   formError.value = ''
   try {
-    await insertChunk({
-      sourceTitle: form.sourceTitle.trim(),
-      content: form.content.trim(),
-      metadata: Object.fromEntries(['category', 'variety', 'growthStage']
-        .filter(name => form[name].trim()).map(name => [name, form[name].trim()])),
-    }, adminToken.value)
+    const chunk = editing.value
+    const metadata = { ...chunk?.metadata }
+    for (const key of metadataKeys) {
+      if (form[key].trim()) metadata[key] = form[key].trim()
+      else delete metadata[key]
+    }
+    const payload = { sourceTitle: form.sourceTitle.trim(), content: form.content.trim(), metadata }
+    if (chunk) await updateChunk(chunk.id, payload, adminToken.value)
+    else await insertChunk(payload, adminToken.value)
     editor.value = false
     error.value = ''
-    notice.value = '知识片段已录入'
+    notice.value = chunk ? '知识片段已更新' : '知识片段已录入'
     await load(0)
   } catch (failure) {
-    formError.value = failure.response?.data?.msg || '知识片段录入失败。'
+    formError.value = failure.response?.data?.msg || '知识片段保存失败。'
   } finally {
     saving.value = false
+  }
+}
+
+async function remove(chunk) {
+  if (deleting.value) return
+  deleting.value = true
+  const confirmed = await ElMessageBox.confirm(`删除「${chunk.sourceTitle || '未命名资料'}」？`, '确认删除', {
+    type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消',
+  }).then(() => true, () => false)
+  try {
+    if (!confirmed) return
+    await deleteChunk(chunk.id, adminToken.value)
+    notice.value = '知识片段已删除'
+    await load(chunks.value.length === 1 && page.value > 0 ? page.value - 1 : page.value)
+  } catch (failure) {
+    error.value = failure.response?.data?.msg || '无法删除知识片段。'
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -114,7 +143,7 @@ const csvTemplate = 'data:text/csv;charset=utf-8,' + encodeURIComponent('\ufeffs
         </button>
         <input ref="documentInput" type="file" accept=".pdf,.docx,.txt,.md,.csv,.zip"
           aria-label="导入知识文件" hidden @change="upload($event, 'file')">
-        <button type="button" class="knowledge-primary" :disabled="needsKey || uploading" @click="showEditor">录入知识</button>
+        <button type="button" class="knowledge-primary" :disabled="needsKey || uploading" @click="showEditor()">录入知识</button>
       </div>
     </header>
     <p>文件导入支持 PDF、Word（.docx）、TXT、Markdown、CSV 和 ZIP，单次最多 20 MB。</p>
@@ -133,18 +162,29 @@ const csvTemplate = 'data:text/csv;charset=utf-8,' + encodeURIComponent('\ufeffs
         {{ result.name }} · 已写入 {{ result.imported }} 个片段<span v-if="result.message"> · {{ result.message }}</span>
       </li>
     </ul>
+    <form v-if="!needsKey" class="chunk-filters" @submit.prevent="load(0)">
+      <el-input v-model="filters.keyword" clearable aria-label="关键词" placeholder="标题或正文" />
+      <el-input v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类" />
+      <el-input v-model="filters.variety" clearable aria-label="品种筛选" placeholder="品种" />
+      <el-input v-model="filters.growthStage" clearable aria-label="生育期筛选" placeholder="生育期" />
+      <el-button native-type="submit" type="primary" :loading="loading">搜索</el-button>
+    </form>
     <section class="chunk-panel" aria-label="知识片段列表">
       <div class="chunk-table-wrap">
         <table class="chunk-table">
           <caption>知识片段 <span>{{ total }} 条</span></caption>
-          <thead><tr><th>来源标题</th><th>分类</th><th>品种</th><th>生育期</th></tr></thead>
+          <thead><tr><th>来源标题</th><th>分类</th><th>品种</th><th>生育期</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-if="!chunks.length"><td colspan="4">{{ loading ? '正在加载…' : '暂无知识片段' }}</td></tr>
+            <tr v-if="!chunks.length"><td colspan="5">{{ loading ? '正在加载…' : '暂无知识片段' }}</td></tr>
             <tr v-for="chunk in chunks" :key="chunk.id">
               <td><strong>{{ chunk.sourceTitle || '未命名资料' }}</strong><p>{{ chunk.content }}</p></td>
               <td>{{ chunk.metadata?.category || '—' }}</td>
               <td>{{ chunk.metadata?.variety || '—' }}</td>
               <td>{{ chunk.metadata?.growthStage || '—' }}</td>
+              <td>
+                <el-button link type="primary" @click="showEditor(chunk)">编辑</el-button>
+                <el-button link type="danger" :disabled="deleting" @click="remove(chunk)">删除</el-button>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -152,7 +192,7 @@ const csvTemplate = 'data:text/csv;charset=utf-8,' + encodeURIComponent('\ufeffs
       <el-pagination v-if="total > 20" small layout="prev, pager, next" :page-size="20"
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
-    <el-dialog v-model="editor" title="录入知识" width="min(560px, calc(100vw - 32px))"
+    <el-dialog v-model="editor" :title="editing ? '编辑知识片段' : '录入知识'" width="min(560px, calc(100vw - 32px))"
       append-to-body :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
       <form class="dialog-form" @submit.prevent="save">
         <label for="chunk-title">来源标题 <span class="required">*</span></label>
@@ -176,6 +216,8 @@ const csvTemplate = 'data:text/csv;charset=utf-8,' + encodeURIComponent('\ufeffs
   </main>
 </template>
 <style scoped>
+.chunk-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 8px; }
+@media (max-width: 700px) { .chunk-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .file-import-results { margin: 0; padding: 5px 22px; color: var(--pine); font-size: .9rem; }
 .file-import-results li + li { margin-top: 5px; }
 .file-import-results .warning { color: #87372e; }

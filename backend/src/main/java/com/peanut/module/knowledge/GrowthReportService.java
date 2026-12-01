@@ -72,8 +72,10 @@ class GrowthReportService {
         byte[] bytes = renderer.render(Map.ofEntries(
                 Map.entry("field", field), Map.entry("start", start), Map.entry("end", date.minusDays(1)),
                 Map.entry("generated", date), Map.entry("events", events), Map.entry("alerts", alerts),
-                Map.entry("temp", sensorValue(averages.get("soil_temp"), "℃")),
-                Map.entry("moisture", sensorValue(averages.get("soil_moisture"), "%"))));
+                Map.entry("temp", sensorValue(averages.getOrDefault("soil_temp_c", averages.get("soil_temp")), "℃")),
+                Map.entry("moisture", averages.containsKey("soil_moisture_vwc_pct")
+                        ? sensorValue(averages.get("soil_moisture_vwc_pct"), "%VWC")
+                        : sensorValue(averages.get("soil_moisture"), "%"))));
         storage.save(key, bytes);
         jdbc.update("""
                 INSERT INTO growth_report (field_id, report_date, storage_key, pdf_url)

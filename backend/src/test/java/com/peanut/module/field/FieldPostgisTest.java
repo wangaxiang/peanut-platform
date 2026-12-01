@@ -197,6 +197,38 @@ class FieldPostgisTest {
         http.perform(get("/actuator/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
     }
 
+    @Test
+    void backfillsSowingDateAndRestrictsEventEditsToTheOwningField() throws Exception {
+        long field = createField("播种回填", "花育", 100);
+        long other = createField("另一地块", "花育", 100);
+        String request = "{\"eventType\":\"sow\",\"eventDate\":\"2026-05-03\"}";
+        var created = http.perform(post("/api/fields/{id}/events", field)
+                        .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk()).andReturn();
+        long event = json.readTree(created.getResponse().getContentAsString()).path("data").path("id").asLong();
+        http.perform(get("/api/fields/{id}", field)).andExpect(jsonPath("$.data.sowDate").value("2026-05-03"));
+        http.perform(put("/api/fields/{id}/events/{eventId}", other, event)
+                .contentType(MediaType.APPLICATION_JSON).content(request)).andExpect(status().isNotFound());
+        http.perform(put("/api/fields/{id}/events/{eventId}", field, event)
+                .contentType(MediaType.APPLICATION_JSON).content(request.replace("sow", "fertilize")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.eventType").value("fertilize"));
+        http.perform(delete("/api/fields/{id}/events/{eventId}", other, event)).andExpect(status().isNotFound());
+        http.perform(delete("/api/fields/{id}/events/{eventId}", field, event)).andExpect(status().isOk());
+        http.perform(get("/api/fields/{id}/events", field)).andExpect(jsonPath("$.data.totalElements").value(0));
+    }
+
+    @Test
+    void refusesToDeleteAFieldWithDevicesFromBothRegistries() throws Exception {
+        long id = createField("有绑定设备的测试地块", "花育25号", 100);
+        jdbc.update("INSERT INTO patrol_device(device_type, device_sn, device_name, field_id) VALUES ('sensor', ?, '试验探头', ?)",
+                "test-patrol-" + id, id);
+        jdbc.update("INSERT INTO irrigation_device(field_id, device_sn) VALUES (?, ?)", id, "test-irrigation-" + id);
+
+        http.perform(delete("/api/fields/{id}", id)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.msg").value("该地块已绑定 2 台设备，请先解绑或迁移后再删除"));
+        http.perform(get("/api/fields/{id}", id)).andExpect(status().isOk());
+    }
+
     private long createField(String name, String variety, int widthMeters) throws Exception {
         String body = http.perform(post("/api/fields").contentType(MediaType.APPLICATION_JSON)
                         .content(fieldRequest(name, variety, widthMeters).toString()))

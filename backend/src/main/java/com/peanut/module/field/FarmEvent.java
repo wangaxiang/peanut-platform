@@ -46,6 +46,10 @@ public class FarmEvent {
 
     FarmEvent(long fieldId, FarmEventRequest request) {
         this.fieldId = fieldId;
+        update(request);
+    }
+
+    void update(FarmEventRequest request) {
         this.eventType = request.eventType();
         this.eventDate = request.eventDate();
         this.operator = request.operator();

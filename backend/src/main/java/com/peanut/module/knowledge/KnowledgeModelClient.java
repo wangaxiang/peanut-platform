@@ -24,19 +24,36 @@ class KnowledgeModelClient {
     KnowledgeModelClient(@Value("${ai-service.base-url}") String url, ObjectMapper json) {
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
-        factory.setReadTimeout(Duration.ofSeconds(140));
+        factory.setReadTimeout(Duration.ofSeconds(285));
         this.client = RestClient.builder().baseUrl(url).requestFactory(factory).build();
         this.json = json;
     }
 
     long embed(ChunkRequest chunk) {
-        Map<String, Object> body = Map.of("source_title", chunk.sourceTitle().strip(), "content", chunk.content().strip(),
-                "metadata", chunk.metadata() == null ? json.createObjectNode() : chunk.metadata());
-        EmbedResponse response = post("/embed", body, EmbedResponse.class);
+        EmbedResponse response = post("/embed", chunkBody(chunk), EmbedResponse.class);
         if (response == null || response.chunkId() == null || response.chunkId() <= 0) {
             throw unavailable("向量服务没有返回片段编号");
         }
         return response.chunkId();
+    }
+
+    void update(long id, ChunkRequest chunk) {
+        try {
+            EmbedResponse response = client.put().uri("/embed/{id}", id).body(chunkBody(chunk))
+                    .retrieve().body(EmbedResponse.class);
+            if (response == null || !Long.valueOf(id).equals(response.chunkId())) {
+                throw unavailable("向量服务没有返回正确的片段编号");
+            }
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound error) {
+            throw KnowledgeService.chunkNotFound();
+        } catch (RestClientException error) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "本地知识模型暂不可用，请稍后重试", error);
+        }
+    }
+
+    private Map<String, Object> chunkBody(ChunkRequest chunk) {
+        return Map.of("source_title", chunk.sourceTitle().strip(), "content", chunk.content().strip(),
+                "metadata", chunk.metadata() == null ? json.createObjectNode() : chunk.metadata());
     }
 
     ModelAnswer answer(Question request, Map<String,Object> context) {

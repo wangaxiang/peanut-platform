@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, watch } from 'vue'
 
-const props = defineProps({ modelValue: Boolean, saving: Boolean, error: String })
+const props = defineProps({ modelValue: Boolean, event: Object, saving: Boolean, error: String })
 const emit = defineEmits(['update:modelValue', 'submit'])
 const types = [
   { value: 'sow', label: '播种', unit: 'kg' },
@@ -10,13 +10,18 @@ const types = [
   { value: 'harvest', label: '收获', unit: 'kg' },
   { value: 'irrigate', label: '灌溉', unit: 'm³' },
 ]
-const values = reactive({ eventType: '', eventDate: '', amount: null, unit: '', remark: '' })
+const values = reactive({ eventType: '', eventDate: '', amount: null, unit: '', operator: '', remark: '' })
 const hasAmount = computed(() => values.amount !== undefined && values.amount !== null)
 watch(() => props.modelValue, open => {
   if (!open) return
   const now = new Date()
   const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
-  Object.assign(values, { eventType: '', eventDate: date, amount: null, unit: '', remark: '' })
+  Object.assign(values, { eventType: '', eventDate: date, amount: null, unit: '', operator: '', remark: '' })
+  if (props.event) {
+    for (const key of Object.keys(values)) {
+      if (props.event[key] != null) values[key] = props.event[key]
+    }
+  }
 })
 
 function selectType(type) {
@@ -30,13 +35,14 @@ function submit() {
     eventDate: values.eventDate,
     amount: hasAmount.value ? values.amount : null,
     unit: hasAmount.value ? values.unit.trim() : null,
+    operator: values.operator.trim() || null,
     remark: values.remark.trim() || null,
   })
 }
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" title="记录农事" width="min(480px, calc(100vw - 32px))"
+  <el-dialog :model-value="modelValue" :title="event ? '编辑农事' : '记录农事'" width="min(480px, calc(100vw - 32px))"
     :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" append-to-body
     @update:model-value="emit('update:modelValue', $event)">
     <form class="dialog-form" @submit.prevent="submit">
@@ -58,6 +64,8 @@ function submit() {
           <el-input id="event-unit" v-model="values.unit" maxlength="20" placeholder="例如：kg" />
         </div>
       </div>
+      <label for="event-operator">操作人</label>
+      <el-input id="event-operator" v-model="values.operator" maxlength="50" />
       <label for="event-remark">备注</label>
       <el-input id="event-remark" v-model="values.remark" type="textarea" :rows="2" />
       <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon />

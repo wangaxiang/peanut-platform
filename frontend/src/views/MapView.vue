@@ -1,12 +1,13 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Box, MapLocation, Moon, Plus, Sunny } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
 import { basemapName, imagery } from '../api/basemap'
-import { createEvent, createField, getEvents, getField, updateField } from '../api/fields'
+import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, updateEvent, updateField } from '../api/fields'
 import { getDeviceMap } from '../api/iot'
+import { useAuthStore } from '../stores/auth'
 import { useFields } from '../stores/fields'
 import FarmEventForm from '../components/FarmEventForm.vue'
 import FieldDetail from '../components/FieldDetail.vue'
@@ -15,8 +16,11 @@ import FieldList from '../components/FieldList.vue'
 import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMarkers'
 
 const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, dark: Boolean })
-const emit = defineEmits(['toggle-theme', 'field-change'])
+const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted'])
 const fields = useFields()
+const auth = useAuthStore()
+const canWrite = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
+const canDelete = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
 const mapElement = ref(null)
 const mapReady = ref(false)
 const mapFailure = ref('')
@@ -35,6 +39,7 @@ const fieldSaving = ref(false)
 const fieldError = ref('')
 const redrawingBoundary = ref(false)
 const eventForm = ref(false)
+const editingEvent = ref(null)
 const eventSaving = ref(false)
 const eventError = ref('')
 const deviceLayer = ref(props.initialDeviceLayer)
@@ -116,16 +121,17 @@ onMounted(() => {
       if (selected.value) locate(selected.value)
     })
     map.on('draw.create', event => {
+      discardDraft()
       draft = event.features[0]
       drawing.value = false
-      editing.value = null
+      if (!redrawingBoundary.value) editing.value = null
       fieldError.value = ''
       fieldForm.value = true
     })
     map.on('draw.modechange', event => {
       if (event.mode !== 'draw_polygon') {
         drawing.value = false
-        if (!draft) redrawingBoundary.value = false
+        resumeAfterCancelledRedraw()
       }
     })
   } catch {
@@ -232,14 +238,17 @@ function changePage(value) {
 
 function startDrawing() {
   if (!mapReady.value || fieldForm.value) return
-  closeDetails()
+  if (!redrawingBoundary.value) {
+    closeDetails()
+    editing.value = null
+  }
   draw.changeMode('draw_polygon')
   drawing.value = true
   map.getCanvas().focus()
 }
 
 function finishDrawing() {
-  const ring = draw.getAll().features[0]?.geometry.coordinates[0]
+  const ring = draw.getAll().features.find(feature => feature.id !== draft?.id)?.geometry.coordinates[0]
   if (!ring || ring.length < 5) {
     ElMessage.warning('请至少标记三个边界点。')
     return
@@ -251,7 +260,13 @@ function finishDrawing() {
 function cancelDrawing() {
   draw.trash()
   drawing.value = false
-  redrawingBoundary.value = false
+  resumeAfterCancelledRedraw()
+}
+
+function resumeAfterCancelledRedraw() {
+  if (!redrawingBoundary.value) return
+  if (editing.value || draft) fieldForm.value = true
+  else redrawingBoundary.value = false
 }
 
 function locate(field) {
@@ -334,7 +349,6 @@ function setFieldForm(open) {
 
 function redrawBoundary() {
   fieldForm.value = false
-  discardDraft()
   redrawingBoundary.value = true
   startDrawing()
 }
@@ -346,9 +360,7 @@ async function saveField(values) {
     const previous = editing.value
     const body = {
       ...values,
-      geometry: JSON.stringify(previous?.geometry ?? draft.geometry),
-      ownerName: previous?.ownerName ?? null,
-      remark: previous?.remark ?? null,
+      geometry: JSON.stringify(draft?.geometry ?? previous.geometry),
     }
     const saved = previous ? await updateField(previous.id, body) : await createField(body)
     fields.mapRows = [saved, ...fields.mapRows.filter(field => field.id !== saved.id)]
@@ -366,7 +378,43 @@ async function saveField(values) {
   }
 }
 
-function openEventForm() {
+async function removeField() {
+  const field = selected.value
+  if (!field) return
+  if (!await confirmRemoval(`删除「${field.name}」及其农事记录？`)) return
+  try {
+    await deleteField(field.id)
+    if (selected.value?.id === field.id) closeDetails()
+    emit('field-deleted', field.id)
+    await refreshFields()
+    ElMessage.success('地块已删除')
+  } catch (error) {
+    ElMessage.error(message(error, '无法删除地块。'))
+  }
+}
+
+async function confirmRemoval(text) {
+  return ElMessageBox.confirm(text, '确认删除', {
+    type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消',
+  }).then(() => true, () => false)
+}
+
+async function removeEvent(event) {
+  const id = selected.value?.id
+  if (!id || !await confirmRemoval(`删除 ${event.eventDate} 的农事记录？`)) return
+  try {
+    await deleteEvent(id, event.id)
+    if (selected.value?.id === id) {
+      await loadEventPage(events.value.length === 1 && eventPage.value > 0 ? eventPage.value - 1 : eventPage.value)
+    }
+    ElMessage.success('农事记录已删除')
+  } catch (error) {
+    ElMessage.error(message(error, '无法删除农事记录。'))
+  }
+}
+
+function openEventForm(event = null) {
+  editingEvent.value = event
   eventError.value = ''
   eventForm.value = true
 }
@@ -377,10 +425,19 @@ async function saveEvent(values) {
   eventSaving.value = true
   eventError.value = ''
   try {
-    const record = await createEvent(id, values)
+    const event = editingEvent.value
+    const record = event ? await updateEvent(id, event.id, values) : await createEvent(id, values)
     eventForm.value = false
     if (selected.value?.id === id) {
-      await loadEventPage(0)
+      if (!event && values.eventType === 'sow' && !selected.value.sowDate) {
+        const detail = await getField(id)
+        if (selected.value?.id === id) {
+          selected.value = detail
+          emit('field-change', detail)
+        }
+      }
+      if (selected.value?.id !== id) return
+      await loadEventPage(event ? eventPage.value : 0)
       if (events.value.every(event => event.id !== record.id)) {
         ElMessage.success('农事记录已保存，可按日期翻页查看')
         return
@@ -402,7 +459,7 @@ async function saveEvent(values) {
         <div class="command-map-tools" role="group" aria-label="地图工具">
           <div class="command-map-stat"><MapLocation aria-hidden="true" /><span>地块总数 <strong>{{ fields.stats?.totalCount ?? '—' }}</strong> 块</span></div>
           <div class="command-map-stat"><span>种植面积 <strong>{{ formattedArea }}</strong> 亩</span></div>
-          <button class="map-primary" type="button" :disabled="!mapReady || drawing || fieldForm" @click="startDrawing">
+          <button class="map-primary" type="button" :disabled="!mapReady || drawing || fieldForm" v-if="!auth.enabled || auth.user?.role === 'ADMIN'" @click="startDrawing">
             <Plus aria-hidden="true" /> 绘制地块
           </button>
           <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
@@ -431,13 +488,14 @@ async function saveEvent(values) {
         </div>
         <FieldDetail :field="selected" :events="events" :total="eventTotal" :page="eventPage"
           :loading="eventsLoading" :error="eventLoadError" @close="closeDetails" @edit="editField"
-          @add-event="openEventForm" @change-page="loadEventPage" />
+          @add-event="openEventForm()" @edit-event="openEventForm" @delete-event="removeEvent" @delete="removeField"
+          :can-write="canWrite" :can-delete="canDelete" @change-page="loadEventPage" />
         <div class="map-key" aria-label="地图图例">
           <span><i></i> 已登记地块</span><span><i></i> 已选中</span>
         </div>
     </main>
     <FieldForm :model-value="fieldForm" :field="editing" :saving="fieldSaving" :error="fieldError"
       :preserve-values="redrawingBoundary" @update:model-value="setFieldForm" @submit="saveField" @redraw="redrawBoundary" />
-    <FarmEventForm v-model="eventForm" :saving="eventSaving" :error="eventError" @submit="saveEvent" />
+    <FarmEventForm v-model="eventForm" :event="editingEvent" :saving="eventSaving" :error="eventError" @submit="saveEvent" />
   </div>
 </template>

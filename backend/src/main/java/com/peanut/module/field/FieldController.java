@@ -32,7 +32,9 @@ public class FieldController {
     }
 
     @GetMapping("/{id}/weather")
-    public ApiResult<com.peanut.module.iot.AgronomyTelemetry.Reading> weather(@PathVariable long id) {
+    public ApiResult<com.peanut.module.iot.AgronomyTelemetry.Reading> weather(@PathVariable long id, HttpServletRequest request) {
+        AuthHttp.requireField(request, id, false);
+        if (!fields.exists(id)) throw FieldService.fieldNotFound(id);
         return ApiResult.ok(telemetry.latestWeather(id, clock.instant()));
     }
 
@@ -48,17 +50,20 @@ public class FieldController {
     }
 
     @GetMapping("/{id}")
-    public ApiResult<FieldVO> get(@PathVariable long id) {
+    public ApiResult<FieldVO> get(@PathVariable long id, HttpServletRequest request) {
+        AuthHttp.requireField(request, id, false);
         return ApiResult.ok(fields.get(id));
     }
 
     @PutMapping("/{id}")
-    public ApiResult<FieldVO> update(@PathVariable long id, @Valid @RequestBody FieldCreateRequest request) {
+    public ApiResult<FieldVO> update(@PathVariable long id, @Valid @RequestBody FieldCreateRequest request, HttpServletRequest http) {
+        AuthHttp.requireField(http, id, true);
         return ApiResult.ok(fields.update(id, request));
     }
 
     @DeleteMapping("/{id}")
-    public ApiResult<Void> delete(@PathVariable long id) {
+    public ApiResult<Void> delete(@PathVariable long id, HttpServletRequest request) {
+        AuthHttp.requireField(request, id, true);
         fields.delete(id);
         return ApiResult.ok(null);
     }

@@ -2,9 +2,6 @@ package com.peanut.module.knowledge;
 
 import static com.peanut.module.knowledge.KnowledgeModels.*;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.peanut.common.ApiResult;
 import jakarta.validation.Valid;
@@ -16,9 +13,11 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -41,35 +40,60 @@ class KnowledgeController {
     }
 
     @GetMapping("/chunks")
-    ApiResult<Page<Chunk>> chunks(Pageable page, @RequestHeader(name = "X-Knowledge-Admin-Token", defaultValue = "") String token) {
-        requireAdmin(token);
-        return ApiResult.ok(knowledge.chunks(page));
+    ApiResult<Page<Chunk>> chunks(Pageable page, HttpServletRequest request,
+            @RequestParam(defaultValue = "") String keyword, @RequestParam(defaultValue = "") String category,
+            @RequestParam(defaultValue = "") String variety, @RequestParam(defaultValue = "") String growthStage) {
+        requireAdmin(request);
+        return ApiResult.ok(knowledge.chunks(page, keyword, category, variety, growthStage));
     }
 
     @PostMapping("/chunks")
     ApiResult<Object> chunks(@RequestBody JsonNode body,
-                            @RequestHeader(name = "X-Knowledge-Admin-Token", defaultValue = "") String token) {
-        requireAdmin(token);
+                            HttpServletRequest request) {
+        requireAdmin(request);
         return ApiResult.ok(knowledge.insert(body));
     }
 
     @PostMapping(value = "/chunks/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ApiResult<ImportResult> importCsv(@RequestParam MultipartFile file,
-                                      @RequestHeader(name = "X-Knowledge-Admin-Token", defaultValue = "") String token) {
-        requireAdmin(token);
+                                      HttpServletRequest request) {
+        requireAdmin(request);
         return ApiResult.ok(knowledge.csv(file));
     }
 
     @PostMapping(value = "/chunks/import/file", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ApiResult<KnowledgeFileImportService.ImportSummary> importFile(@RequestParam MultipartFile file,
-            @RequestHeader(name = "X-Knowledge-Admin-Token", defaultValue = "") String token) {
-        requireAdmin(token);
+            HttpServletRequest request) {
+        requireAdmin(request);
         return ApiResult.ok(fileImport.importFile(file));
     }
 
-    private void requireAdmin(String token) {
-        if (!adminToken.isBlank() && !MessageDigest.isEqual(adminToken.getBytes(StandardCharsets.UTF_8),
-                token.getBytes(StandardCharsets.UTF_8))) {
+    @GetMapping("/citations/{id}")
+    ApiResult<Chunk> citation(@PathVariable long id) {
+        return ApiResult.ok(knowledge.citation(id));
+    }
+
+    @PutMapping("/chunks/{id}")
+    ApiResult<Chunk> update(@PathVariable long id, @RequestBody JsonNode body, HttpServletRequest request) {
+        requireAdmin(request);
+        return ApiResult.ok(knowledge.update(id, body));
+    }
+
+    @DeleteMapping("/chunks/{id}")
+    ApiResult<Void> delete(@PathVariable long id, HttpServletRequest request) {
+        requireAdmin(request);
+        knowledge.delete(id);
+        return ApiResult.ok(null);
+    }
+
+    private void requireAdmin(HttpServletRequest request) {
+        var user = AuthHttp.user(request);
+        if (user != null) {
+            if ("ADMIN".equals(user.role())) return;
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "需要知识库管理员权限");
+        }
+        if (!adminToken.isBlank() && !AuthHttp.matchesKnowledgeToken(adminToken,
+                request.getHeader("X-Knowledge-Admin-Token"))) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请输入知识库管理密钥");
         }
     }

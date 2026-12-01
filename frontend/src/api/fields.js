@@ -9,4 +9,7 @@ export const createField = body => client.post('/fields', body).then(data)
 export const updateField = (id, body) => client.put(`/fields/${id}`, body).then(data)
 export const getEvents = (id, page = 0) =>
   client.get(`/fields/${id}/events`, { params: { page, size: 20 } }).then(data)
+export const deleteField = id => client.delete(`/fields/${id}`).then(data)
+export const updateEvent = (id, eventId, body) => client.put(`/fields/${id}/events/${eventId}`, body).then(data)
+export const deleteEvent = (id, eventId) => client.delete(`/fields/${id}/events/${eventId}`).then(data)
 export const createEvent = (id, body) => client.post(`/fields/${id}/events`, body).then(data)

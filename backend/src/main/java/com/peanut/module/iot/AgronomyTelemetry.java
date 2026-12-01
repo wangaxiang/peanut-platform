@@ -5,6 +5,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
@@ -35,6 +36,35 @@ public class AgronomyTelemetry {
                         Collectors.averagingDouble(IotInflux.Row::value)));
         if (days.isEmpty() || days.size() != ChronoUnit.DAYS.between(sow, today)) return null;
         return days.values().stream().mapToDouble(temperature -> Math.max(0, temperature - 12)).sum();
+    }
+
+    public Map<Long, Double> gddBatch(Map<Long, LocalDate> sowDates, LocalDate today, ZoneId zone) {
+        if (sowDates.isEmpty()) return Map.of();
+        var registered = jdbc.sql("""
+                SELECT DISTINCT field_id FROM patrol_device
+                WHERE field_id IN (:ids) AND device_type='weather_station' AND access_mode='real' AND status='active'
+                """).param("ids", sowDates.keySet()).query(Long.class).list();
+        if (registered.isEmpty()) return Map.of();
+        var earliest = registered.stream().map(sowDates::get).min(LocalDate::compareTo).orElseThrow();
+        try {
+            var daily = influx.weatherHistory(registered, earliest.atStartOfDay(zone).toInstant(),
+                            today.atStartOfDay(zone).toInstant()).stream()
+                    .filter(row -> "good".equals(row.quality())
+                            && !row.time().atZone(zone).toLocalDate().isBefore(sowDates.get(row.fieldId())))
+                    .collect(Collectors.groupingBy(IotInflux.Row::fieldId,
+                            Collectors.groupingBy(row -> row.time().atZone(zone).toLocalDate(),
+                                    Collectors.averagingDouble(IotInflux.Row::value))));
+            Map<Long, Double> result = new HashMap<>();
+            daily.forEach((id, days) -> {
+                if (days.size() == ChronoUnit.DAYS.between(sowDates.get(id), today)) {
+                    result.put(id, days.values().stream().mapToDouble(temp -> Math.max(0, temp - 12)).sum());
+                }
+            });
+            return result;
+        } catch (ResponseStatusException error) {
+            if (error.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE) throw error;
+            return Map.of();
+        }
     }
 
     public Reading latestWeather(long id, Instant now) {

@@ -1,18 +1,21 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { getFields } from '../api/fields'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import AnswerContent from '../components/AnswerContent.vue'
 import { askQuestion, generateGrowthReport, getQuestionHistory, getReportPdf } from '../api/knowledge'
 
 const question = ref('')
-const fieldId = ref(null)
-const fields = ref([])
+const props = defineProps({ fieldId: Number, fields: Array })
+const emit = defineEmits(['update:fieldId'])
+const fieldId = computed({
+  get: () => props.fieldId || null,
+  set: value => emit('update:fieldId', value),
+})
 const history = ref([])
 const turns = ref([])
 const pending = ref(false)
 const messages = ref(null)
 const loadingHistory = ref(false)
 const historyError = ref('')
-const fieldError = ref('')
 const reportError = ref('')
 const report = ref(null)
 const generating = ref(false)
@@ -25,28 +28,13 @@ function releasePdf() {
 onBeforeUnmount(releasePdf)
 const date = value => new Date(value).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
-onMounted(async () => {
-  loadHistory()
-  try {
-    let page = 0
-    let result
-    do {
-      result = await getFields({ page, size: 100 })
-      fields.value.push(...result.content)
-      page++
-    } while (page < result.totalPages)
-  } catch (error) {
-    fieldError.value = error.response?.data?.msg || '无法读取地块列表。'
-  }
-})
-
 watch(fieldId, () => {
   turns.value = []
   releasePdf()
   report.value = null
   reportError.value = ''
   loadHistory()
-})
+}, { immediate: true })
 
 async function loadHistory() {
   const request = ++historyRequest
@@ -75,18 +63,24 @@ async function send() {
   if (!prompt || pending.value) return
   const context = turns.value.filter(turn => turn.answer).slice(-3)
     .map(turn => ({ question: turn.question, answer: turn.answer }))
-  const index = turns.value.length
+  const field = fieldId.value
+  const conversation = turns.value
+  const index = conversation.length
   turns.value.push({ question: prompt, pending: true })
   question.value = ''
   pending.value = true
   scrollConversation()
   try {
-    const result = await askQuestion({ question: prompt, fieldId: fieldId.value || null, history: context })
-    turns.value[index] = result
-    loadHistory()
+    const result = await askQuestion({ question: prompt, fieldId: field, history: context })
+    if (turns.value === conversation) {
+      conversation[index] = result
+      loadHistory()
+    }
   } catch (error) {
-    turns.value[index] = { question: prompt, error: error.response?.data?.msg || '请求失败，请稍后重试。' }
-    question.value = prompt
+    if (turns.value === conversation) {
+      conversation[index] = { question: prompt, error: error.response?.data?.msg || '请求失败，请稍后重试。' }
+      question.value = prompt
+    }
   } finally {
     pending.value = false
     scrollConversation()
@@ -146,7 +140,7 @@ async function createReport() {
         <a v-if="report" class="report-link" :href="report.pdfUrl" target="_blank" rel="noopener">查看 PDF</a>
       </div>
     </header>
-    <p v-if="fieldError || reportError" class="knowledge-error" role="alert">{{ fieldError || reportError }}</p>
+    <p v-if="reportError" class="knowledge-error" role="alert">{{ reportError }}</p>
     <div class="knowledge-columns">
       <section class="chat-panel" aria-label="对话">
         <div ref="messages" class="chat-answers" aria-live="polite">
@@ -163,13 +157,7 @@ async function createReport() {
             <div class="answer-bubble">
               <p v-if="turn.pending" role="status">思考中…</p>
               <p v-else-if="turn.error" class="knowledge-error" role="alert">{{ turn.error }}</p>
-              <template v-else>
-                <p>{{ turn.answer }}</p>
-                <div v-if="turn.sources?.length" class="citation-list">
-                  <span>引用资料</span>
-                  <ul><li v-for="source in turn.sources" :key="source.chunkId">{{ source.sourceTitle }}</li></ul>
-                </div>
-              </template>
+              <AnswerContent v-else :answer="turn.answer" :sources="turn.sources" />
             </div>
           </article>
         </div>

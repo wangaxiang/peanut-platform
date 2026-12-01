@@ -114,6 +114,24 @@ class KnowledgePostgisTest {
     }
 
     @Test
+    void filtersChunksAndResolvesCompleteCitationText() throws Exception {
+        long id = jdbc.queryForObject("""
+                INSERT INTO knowledge_chunk(source_title,content,metadata)
+                VALUES ('检索样例','完整的花针管理原文。','{"category":"专项栽培","variety":"试验花育","growthStage":"花针期"}')
+                RETURNING id
+                """, Long.class);
+        http.perform(get("/api/knowledge/chunks").header(ADMIN, TOKEN).param("keyword", "管理")
+                        .param("category", "专项栽培").param("variety", "试验花育").param("growthStage", "花针"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].id").value(id));
+        http.perform(get("/api/knowledge/citations/{id}", id))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").value("完整的花针管理原文。"));
+        http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/knowledge/chunks/{id}", id)
+                        .header(ADMIN, TOKEN)).andExpect(status().isOk());
+        http.perform(get("/api/knowledge/citations/{id}", id)).andExpect(status().isNotFound());
+    }
+
+    @Test
     void scheduledReportUsesExistingDataAndProducesPdf() throws Exception {
         LocalDate date = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         long fieldId = addField(date.minusDays(35));

@@ -20,8 +20,14 @@ public interface FieldRepository extends JpaRepository<Field, Long> {
             """)
     Page<Field> search(@Param("pattern") String pattern, Pageable pageable);
 
-    @Query(value = "SELECT id FROM field WHERE id = :id FOR KEY SHARE", nativeQuery = true)
-    List<Long> lockForEvent(@Param("id") long id);
+    @Query(value = "SELECT id FROM field WHERE id = :id FOR UPDATE", nativeQuery = true)
+    List<Long> lockForWrite(@Param("id") long id);
+
+    @Query(value = """
+            SELECT (SELECT count(*) FROM patrol_device WHERE field_id = :id)
+                 + (SELECT count(*) FROM irrigation_device WHERE field_id = :id)
+            """, nativeQuery = true)
+    long countBoundDevices(@Param("id") long id);
 
     @Query(value = """
             SELECT NULLIF(BTRIM(variety), '') AS variety, count(*) AS count, sum(area_mu) AS "areaMu"

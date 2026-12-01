@@ -42,7 +42,23 @@ class AnswerTest(TestCase):
             self.assertIn("%VWC", prompt)
             self.assertIn("模拟数据", prompt)
             self.assertIn("田间手册", prompt)
+            self.assertLess(prompt.index("田间手册"), prompt.index("地块观测数据"))
             self.assertEqual(response.sources, [3])
+
+    def test_field_context_can_answer_without_vector_matches(self):
+        with patch.object(main, "retrieve", return_value=[]), patch.object(main, "ollama") as model:
+            no_field = main.answer(main.QARequest(question="田间实测墒情多少？"))
+            self.assertEqual(no_field.sources, [])
+            model.return_value.chat.assert_not_called()
+            model.return_value.chat.return_value = SimpleNamespace(
+                done_reason="stop", message=SimpleNamespace(content="实测相对田间持水量为 65%FC。"))
+            with_field = main.answer(main.QARequest(
+                question="田间实测墒情多少？", field_id=7,
+                field_context={"相对田间持水量": {"均值": 65, "单位": "%FC", "来源": "真实遥测"}}))
+            self.assertIn("65%FC", with_field.answer)
+            self.assertIn("未检索到可引用", with_field.answer)
+            self.assertEqual(with_field.sources, [])
+            model.return_value.chat.assert_called_once()
 
     def test_length_limit_never_returns_an_unfinished_sowing_date(self):
         cases = [
@@ -82,6 +98,13 @@ class PgvectorTest(TestCase):
                     cursor.execute("SELECT vector_dims(embedding) FROM knowledge_chunk WHERE id = %s",
                                    (first["chunk_id"],))
                     self.assertEqual(cursor.fetchone()[0], 1536)
+                edited = client.put(f"/embed/{first['chunk_id']}", json={
+                    "source_title": title_prefix + "-edited", "content": "成熟期管理", "metadata": {"category": "栽培"},
+                })
+                self.assertEqual(edited.status_code, 200)
+                self.assertNotIn(first["chunk_id"], [row[0] for row in main.retrieve("花针期")])
+                self.assertIn(first["chunk_id"], [row[0] for row in main.retrieve("成熟期")])
+                self.assertEqual(client.put("/embed/9223372036854775807", json={"content": "成熟期管理"}).status_code, 404)
             finally:
                 with closing(main.database()) as connection, connection, connection.cursor() as cursor:
                     cursor.execute("DELETE FROM knowledge_chunk WHERE source_title LIKE %s", (title_prefix + "%",))

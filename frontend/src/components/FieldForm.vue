@@ -11,23 +11,28 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'submit', 'redraw'])
 const soils = ['沙壤土', '壤土', '黏壤土', '砂土']
 const stages = ['苗期', '花针期', '结荚期', '饱果期', '收获期']
-const values = reactive({ name: '', soilType: '', variety: '', sowDate: '', fieldCapacityVwc: '',
+const values = reactive({ name: '', soilType: '', variety: '', sowDate: '', ownerName: '', remark: '', fieldCapacityVwc: null,
   varietyCycleDays: '', calibratedGrowthStage: '', calibratedStageAt: '' })
 
 watch(() => props.modelValue, open => {
   if (!open || props.preserveValues) return
-  for (const key of Object.keys(values)) values[key] = props.field?.[key] ?? ''
+  for (const key of Object.keys(values)) {
+    const numeric = key === 'fieldCapacityVwc' || key === 'varietyCycleDays'
+    values[key] = props.field?.[key] ?? (numeric ? null : '')
+  }
 })
 
 function submit() {
-  if (!values.name.trim()) return
+  if (!values.name.trim() || (values.calibratedGrowthStage && !values.calibratedStageAt)) return
   emit('submit', {
     name: values.name.trim(),
     soilType: values.soilType || null,
     variety: values.variety.trim() || null,
     sowDate: values.sowDate || null,
-    fieldCapacityVwc: values.fieldCapacityVwc === '' ? null : Number(values.fieldCapacityVwc),
-    varietyCycleDays: values.varietyCycleDays === '' ? null : Number(values.varietyCycleDays),
+    ownerName: values.ownerName.trim() || null,
+    remark: values.remark.trim() || null,
+    fieldCapacityVwc: values.fieldCapacityVwc ?? null,
+    varietyCycleDays: values.varietyCycleDays ?? null,
     calibratedGrowthStage: values.calibratedGrowthStage,
     calibratedStageAt: values.calibratedGrowthStage ? values.calibratedStageAt : null,
   })
@@ -53,26 +58,31 @@ function submit() {
       <label for="field-sow-date">播种日期</label>
       <el-date-picker id="field-sow-date" v-model="values.sowDate" type="date" editable clearable
         value-format="YYYY-MM-DD" format="YYYY-MM-DD" placeholder="选择播种日期" />
+      <label for="field-owner">负责人</label>
+      <el-input id="field-owner" v-model="values.ownerName" maxlength="50" />
+      <label for="field-remark">备注</label>
+      <el-input id="field-remark" v-model="values.remark" type="textarea" :rows="2" />
       <details class="agronomy-options">
         <summary>农艺参数</summary>
         <div class="dialog-form">
           <label for="field-capacity">田间持水量（%VWC）</label>
-          <input id="field-capacity" v-model="values.fieldCapacityVwc" type="number" min="10" max="60" step="0.01" placeholder="30.00">
+          <el-input-number id="field-capacity" v-model="values.fieldCapacityVwc" :min="10" :max="60" :precision="2" :controls="false" placeholder="30.00" />
           <label for="field-cycle">品种周期（天）</label>
-          <input id="field-cycle" v-model="values.varietyCycleDays" type="number" min="90" max="365" placeholder="125">
+          <el-input-number id="field-cycle" v-model="values.varietyCycleDays" :min="90" :max="365" :controls="false" placeholder="125" />
           <label for="field-calibrated-stage">人工校正生育期</label>
-          <select id="field-calibrated-stage" v-model="values.calibratedGrowthStage">
-            <option value="">未校正</option><option v-for="stage in stages" :key="stage">{{ stage }}</option>
-          </select>
+          <el-select id="field-calibrated-stage" v-model="values.calibratedGrowthStage" placeholder="未校正" clearable>
+            <el-option v-for="stage in stages" :key="stage" :value="stage" />
+          </el-select>
           <label v-if="values.calibratedGrowthStage" for="field-calibrated-date">校正日期</label>
-          <input v-if="values.calibratedGrowthStage" id="field-calibrated-date" v-model="values.calibratedStageAt" type="date" required>
+          <el-date-picker v-if="values.calibratedGrowthStage" id="field-calibrated-date"
+            v-model="values.calibratedStageAt" type="date" value-format="YYYY-MM-DD" />
         </div>
       </details>
       <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon />
       <div class="dialog-actions">
-        <el-button v-if="!field" :disabled="saving" @click="emit('redraw')">重画边界</el-button>
+        <el-button :disabled="saving" @click="emit('redraw')">重画边界</el-button>
         <el-button :disabled="saving" @click="emit('update:modelValue', false)">取消</el-button>
-        <el-button native-type="submit" type="primary" :loading="saving" :disabled="!values.name.trim()">保存地块</el-button>
+        <el-button native-type="submit" type="primary" :loading="saving" :disabled="!values.name.trim() || (!!values.calibratedGrowthStage && !values.calibratedStageAt)">保存地块</el-button>
       </div>
     </form>
   </el-dialog>

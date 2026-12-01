@@ -68,6 +68,8 @@ public class FieldService {
         return response(field, LocalDate.now(clock));
     }
 
+    public boolean exists(long id) { return fields.existsById(id); }
+
     public FieldVO get(long id) {
         return response(requireField(id), LocalDate.now(clock));
     }
@@ -89,12 +91,24 @@ public class FieldService {
         LocalDate today = LocalDate.now(clock);
         String pattern = "%" + escaped + "%";
         if (ids != null && ids.isEmpty()) return Page.empty(sorted);
-        return (ids == null ? fields.search(pattern, sorted) : fields.searchScoped(pattern, ids, sorted))
-                .map(field -> response(field, today));
+        var page = ids == null ? fields.search(pattern, sorted) : fields.searchScoped(pattern, ids, sorted);
+        var sowDates = new java.util.HashMap<Long, LocalDate>();
+        for (Field field : page) {
+            if (needsGdd(field, today)) sowDates.put(field.id, field.sowDate);
+        }
+        var gdd = telemetry == null ? java.util.Map.<Long, Double>of()
+                : telemetry.gddBatch(sowDates, today, clock.getZone());
+        return page.map(field -> response(field, today, gdd.get(field.id)));
     }
 
     @Transactional
     public void delete(long id) {
+        if (fields.lockForWrite(id).isEmpty()) throw fieldNotFound(id);
+        long devices = fields.countBoundDevices(id);
+        if (devices > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "该地块已绑定 " + devices + " 台设备，请先解绑或迁移后再删除");
+        }
         fields.delete(requireField(id));
         fields.flush();
     }
@@ -147,6 +161,12 @@ public class FieldService {
     }
 
     private FieldVO response(Field field, LocalDate today) {
+        Double gdd = telemetry != null && needsGdd(field, today)
+                ? telemetry.gdd(field.id, field.sowDate, today, clock.getZone()) : null;
+        return response(field, today, gdd);
+    }
+
+    private FieldVO response(Field field, LocalDate today, Double gdd) {
         GeoJsonWriter writer = new GeoJsonWriter(15);
         writer.setEncodeCRS(false);
         JsonNode geometry;
@@ -159,7 +179,7 @@ public class FieldService {
         return new FieldVO(field.id, field.name, geometry, field.areaMu, field.soilType,
                 field.variety, field.sowDate, field.ownerName, field.remark, field.createdAt,
                 field.updatedAt, Agronomy.stage(field.sowDate, today, field.varietyCycleDays,
-                        gdd(field, today, days), field.calibratedGrowthStage, field.calibratedStageAt), days,
+                        gdd, field.calibratedGrowthStage, field.calibratedStageAt), days,
                 field.fieldCapacityVwc, field.varietyCycleDays, field.calibratedGrowthStage, field.calibratedStageAt);
     }
 
@@ -167,10 +187,9 @@ public class FieldService {
         return sowDate == null ? null : ChronoUnit.DAYS.between(sowDate, today);
     }
 
-    private Double gdd(Field field, LocalDate today, Long days) {
-        if (telemetry == null || field.id == null || days == null || days <= 0
-                || Agronomy.recent(field.calibratedStageAt, today)) return null;
-        return telemetry.gdd(field.id, field.sowDate, today, clock.getZone());
+    private boolean needsGdd(Field field, LocalDate today) {
+        return field.id != null && field.sowDate != null && field.sowDate.isBefore(today)
+                && !Agronomy.recent(field.calibratedStageAt, today);
     }
 
     private Polygon parsePolygon(String input) {

@@ -45,6 +45,7 @@ const alertCount = ref(null)
 const drawer = ref(null)
 const copilotButton = ref(null)
 let returnFocus
+let drawerCloseTimer
 let headerRequest = 0
 
 const icons = [Location, DataBoard, ChatDotRound, Document]
@@ -97,6 +98,10 @@ function selectMapField(field) {
   else fieldChoices.value[index] = field
   selectedField.value = field.id
 }
+function fieldDeleted(id) {
+  fieldChoices.value = fieldChoices.value.filter(field => field.id !== id)
+  if (selectedField.value === id) selectedField.value = ''
+}
 function chooseField() {
   if (!patrolPage.value && current.value.component === MapView) {
     window.location.hash = selectedField.value ? '#/fields?fieldId=' + selectedField.value : '#/fields'
@@ -119,12 +124,14 @@ function closeCopilot() {
     return
   }
   panel.classList.add('leaving')
-  panel.addEventListener('animationend', () => {
-    panel.classList.remove('leaving')
-    panel.close()
-  }, { once: true })
+  // Closing the native dialog releases the page even if CSS animations are interrupted.
+  drawerCloseTimer = setTimeout(() => {
+    if (panel.open) panel.close()
+  }, 160)
 }
 function restoreFocus() {
+  clearTimeout(drawerCloseTimer)
+  drawer.value?.classList.remove('leaving')
   const target = returnFocus?.isConnected && returnFocus !== document.body ? returnFocus : copilotButton.value
   target?.focus()
 }
@@ -171,6 +178,7 @@ onMounted(() => {
   window.addEventListener('keydown', shortcuts)
 })
 onBeforeUnmount(() => {
+  clearTimeout(drawerCloseTimer)
   window.removeEventListener('hashchange', updateHash)
   window.removeEventListener('keydown', shortcuts)
 })
@@ -244,7 +252,9 @@ onBeforeUnmount(() => {
           <component v-else :is="patrolPage.component" :key="patrolPage.href" v-bind="patrolPage.props" />
         </template>
         <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :key="hash" :dark="dark"
-                 @toggle-theme="dark = !dark" @field-change="selectMapField" />
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" />
+        <component v-else-if="current.href === '#/knowledge'" :is="current.component"
+                   :field-id="selectedField || undefined" :fields="fieldChoices" @update:field-id="selectedField = $event" />
         <component v-else :is="current.component" />
       </div>
     </div>

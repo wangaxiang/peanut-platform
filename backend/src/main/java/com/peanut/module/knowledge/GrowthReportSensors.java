@@ -44,20 +44,22 @@ class GrowthReportSensors {
             return Map.of();
         }
         String query = """
-                from(bucket: params.bucket)
-                  |> range(start: time(v: params.from), stop: time(v: params.to))
-                  |> filter(fn: (r) => r._measurement == "soil_sensor" and r.field_id == params.fieldId)
-                  |> filter(fn: (r) => r._field == "soil_temp" or r._field == "soil_moisture")
+                from(bucket: %s)
+                  |> range(start: time(v: "%s"), stop: time(v: "%s"))
+                  |> filter(fn: (r) => exists r.field_id and r.field_id == "%d")
+                  |> filter(fn: (r) =>
+                    (r._measurement == "device_telemetry" and
+                      (r._field == "soil_temp_c" or r._field == "soil_moisture_vwc_pct")) or
+                    (r._measurement == "soil_sensor" and
+                      (r._field == "soil_temp" or r._field == "soil_moisture")))
                   |> group(columns: ["_field"])
                   |> mean()
-                """;
+                """.formatted(fluxString(bucket), from, to, fieldId);
         try {
             String body = influx.post().uri(uri -> uri.path("/api/v2/query").queryParam("org", org).build())
                     .contentType(MediaType.APPLICATION_JSON)
                     .accept(MediaType.valueOf("text/csv"))
-                    .body(Map.of("query", query, "dialect", Map.of("annotations", java.util.List.of()),
-                            "params", Map.of("bucket", bucket, "from", from.toString(),
-                                    "to", to.toString(), "fieldId", Long.toString(fieldId))))
+                    .body(Map.of("query", query, "dialect", Map.of("annotations", java.util.List.of(), "header", true)))
                     .retrieve().body(String.class);
             if (body == null || body.isBlank()) {
                 return Map.of();
@@ -68,9 +70,7 @@ class GrowthReportSensors {
             try (var records = CSVParser.parse(body, format)) {
                 for (var record : records) {
                     String field = record.get("_field");
-                    if ("soil_temp".equals(field) || "soil_moisture".equals(field)) {
-                        result.put(field, Double.valueOf(record.get("_value")));
-                    }
+                    result.put(field, Double.valueOf(record.get("_value")));
                 }
             }
             return result;
@@ -78,6 +78,11 @@ class GrowthReportSensors {
             LOG.warn("Could not read sensor averages for field {}", fieldId, error);
             return Map.of();
         }
+    }
+
+    private static String fluxString(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+                .replace("$" + "{", "\\$" + "{") + "\"";
     }
 
     @Value("${influxdb.bucket}")

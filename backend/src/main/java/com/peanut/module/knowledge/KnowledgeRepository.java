@@ -32,16 +32,41 @@ class KnowledgeRepository {
         this.json = json;
     }
 
-    Page<Chunk> chunks(Pageable page) {
-        Map<String, Object> parameters = Map.of("limit", page.getPageSize(), "offset", page.getOffset());
+    Page<Chunk> chunks(Pageable page, String keyword, String category, String variety, String growthStage) {
+        String condition = """
+                 WHERE (coalesce(source_title, '') ILIKE :keyword ESCAPE '!' OR content ILIKE :keyword ESCAPE '!')
+                   AND coalesce(metadata->>'category', '') ILIKE :category ESCAPE '!'
+                   AND coalesce(metadata->>'variety', '') ILIKE :variety ESCAPE '!'
+                   AND coalesce(metadata->>'growthStage', '') ILIKE :stage ESCAPE '!'
+                """;
+        Map<String, Object> parameters = Map.of("limit", page.getPageSize(), "offset", page.getOffset(),
+                "keyword", pattern(keyword), "category", pattern(category),
+                "variety", pattern(variety), "stage", pattern(growthStage));
         List<Chunk> chunks = jdbc.query("""
                 SELECT id, source_title, content, metadata, created_at FROM knowledge_chunk
+                """ + condition + """
                 ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset
-                """, parameters, (row, index) -> new Chunk(row.getLong("id"), row.getString("source_title"),
-                row.getString("content"), readMetadata(row.getString("metadata")),
-                row.getObject("created_at", OffsetDateTime.class)));
-        long count = jdbc.queryForObject("SELECT count(*) FROM knowledge_chunk", Map.of(), Long.class);
+                """, parameters, this::mapChunk);
+        long count = jdbc.queryForObject("SELECT count(*) FROM knowledge_chunk" + condition, parameters, Long.class);
         return new PageImpl<>(chunks, page, count);
+    }
+
+    java.util.Optional<Chunk> chunk(long id) {
+        return jdbc.query("SELECT id, source_title, content, metadata, created_at FROM knowledge_chunk WHERE id=:id",
+                Map.of("id", id), this::mapChunk).stream().findFirst();
+    }
+
+    boolean delete(long id) {
+        return jdbc.update("DELETE FROM knowledge_chunk WHERE id=:id", Map.of("id", id)) == 1;
+    }
+
+    private Chunk mapChunk(ResultSet row, int index) throws SQLException {
+        return new Chunk(row.getLong("id"), row.getString("source_title"), row.getString("content"),
+                readMetadata(row.getString("metadata")), row.getObject("created_at", OffsetDateTime.class));
+    }
+
+    private static String pattern(String value) {
+        return "%" + value.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
     }
 
     boolean fieldExists(long fieldId) {

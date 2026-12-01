@@ -29,9 +29,30 @@ public class FarmEventService {
 
     @Transactional
     public FarmEvent create(long fieldId, FarmEventRequest event) {
-        if (fields.lockForEvent(fieldId).isEmpty()) {
-            throw FieldService.fieldNotFound(fieldId);
+        if (fields.lockForWrite(fieldId).isEmpty()) throw FieldService.fieldNotFound(fieldId);
+        Field field = fields.findById(fieldId).orElseThrow(() -> FieldService.fieldNotFound(fieldId));
+        if (field.sowDate == null && event.eventType() == FarmEventType.SOW) {
+            field.sowDate = event.eventDate();
         }
         return events.save(new FarmEvent(fieldId, event));
+    }
+
+    @Transactional
+    public FarmEvent update(long fieldId, long eventId, FarmEventRequest request) {
+        FarmEvent event = requireEvent(fieldId, eventId);
+        event.update(request);
+        return event;
+    }
+
+    @Transactional
+    public void delete(long fieldId, long eventId) {
+        events.delete(requireEvent(fieldId, eventId));
+    }
+
+    private FarmEvent requireEvent(long fieldId, long eventId) {
+        if (fields.lockForWrite(fieldId).isEmpty()) throw FieldService.fieldNotFound(fieldId);
+        return events.findByFieldIdAndId(fieldId, eventId).orElseThrow(() ->
+                new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.NOT_FOUND, "该地块下没有此农事记录"));
     }
 }

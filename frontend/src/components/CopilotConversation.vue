@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowRight, ChatDotRound, Collection, Location, Position } from '@element-plus/icons-vue'
+import { ArrowRight, ChatDotRound, Location, Position } from '@element-plus/icons-vue'
+import AnswerContent from './AnswerContent.vue'
 import { askQuestion } from '../api/knowledge'
 
 const props = defineProps({ field: Object })
@@ -17,16 +18,13 @@ const timeline = ref(null)
 const context = computed(() => props.field ? props.field.name + ' · ' + props.field.currentGrowthStage : '未选择地块')
 let request
 
-function answerParts(answer) {
-  return answer.replace(/(?:^|\n)\s*\d+[.、]\s*$/, '').split(/(\*\*[^*\n]+\*\*)/)
-}
-
 function reset() {
   request?.abort()
   request = undefined
   pending.value = ''
   error.value = ''
   turns.value = []
+  question.value = ''
 }
 watch(() => props.field?.id, reset)
 onBeforeUnmount(reset)
@@ -65,7 +63,7 @@ async function send(text = question.value) {
 </script>
 
 <template>
-  <div class="copilot-context"><Location aria-hidden="true" /><span>当前上下文</span><strong>{{ context }}</strong></div>
+  <div class="copilot-context"><Location aria-hidden="true" /><span>当前上下文</span><strong>{{ context }}</strong><el-button v-if="turns.length || pending" link @click="reset">清空对话</el-button></div>
   <div ref="timeline" class="copilot-timeline" aria-live="polite">
     <section class="copilot-welcome">
       <div class="copilot-welcome-icon"><ChatDotRound aria-hidden="true" /></div>
@@ -81,10 +79,7 @@ async function send(text = question.value) {
       <p class="copilot-user-message">{{ turn.question }}</p>
       <div class="copilot-answer">
         <strong>农艺建议</strong>
-        <p><template v-for="(part, index) in answerParts(turn.answer)" :key="index"><strong v-if="index % 2">{{ part.slice(2, -2) }}</strong><template v-else>{{ part }}</template></template></p>
-        <ul v-if="turn.sources.length" class="copilot-citations" aria-label="引用来源">
-          <li v-for="source in turn.sources" :key="source.chunkId"><Collection aria-hidden="true" />{{ source.sourceTitle }}</li>
-        </ul>
+        <AnswerContent :answer="turn.answer" :sources="turn.sources" />
       </div>
     </article>
     <article v-if="pending" class="copilot-turn">

@@ -51,8 +51,25 @@ class KnowledgeService {
         this.context = context;
     }
 
-    Page<Chunk> chunks(Pageable page) {
-        return records.chunks(newest(page));
+    Page<Chunk> chunks(Pageable page, String keyword, String category, String variety, String growthStage) {
+        return records.chunks(newest(page), keyword, category, variety, growthStage);
+    }
+
+    Chunk citation(long id) {
+        return records.chunk(id).orElseThrow(KnowledgeService::chunkNotFound);
+    }
+
+    Chunk update(long id, JsonNode body) {
+        model.update(id, readChunk(body));
+        return citation(id);
+    }
+
+    void delete(long id) {
+        if (!records.delete(id)) throw chunkNotFound();
+    }
+
+    static ResponseStatusException chunkNotFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "知识片段不存在");
     }
 
     Object insert(JsonNode body) {

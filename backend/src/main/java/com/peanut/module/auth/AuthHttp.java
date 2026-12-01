@@ -14,7 +14,17 @@ import org.springframework.web.server.ResponseStatusException;
 public class AuthHttp implements WebMvcConfigurer {
     private static final String USER = AuthHttp.class.getName() + ".user";
     private final AuthService auth;
-    AuthHttp(AuthService auth) { this.auth = auth; }
+    private final String knowledgeToken;
+    AuthHttp(AuthService auth, @org.springframework.beans.factory.annotation.Value("${knowledge.admin-token:}") String knowledgeToken) {
+        this.auth = auth;
+        this.knowledgeToken = knowledgeToken;
+    }
+
+    public static boolean matchesKnowledgeToken(String configured, String supplied) {
+        return !configured.isBlank() && supplied != null && java.security.MessageDigest.isEqual(
+                configured.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
 
     public static AuthService.User user(HttpServletRequest request) {
         return (AuthService.User) request.getAttribute(USER);
@@ -25,6 +35,15 @@ public class AuthHttp implements WebMvcConfigurer {
         return user != null && user.scoped() ? user.fieldIds() : null;
     }
 
+    public static void requireField(HttpServletRequest request, long id, boolean write) {
+        var user = user(request);
+        if (user == null) return;
+        user.checkField(id);
+        if (write && "VIEWER".equals(user.role())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前账户只有地块读取权限");
+        }
+    }
+
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new HandlerInterceptor() {
@@ -32,6 +51,9 @@ public class AuthHttp implements WebMvcConfigurer {
             public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
                 if (!auth.enabled()) return true;
                 var user = auth.bearer(request.getHeader("Authorization"));
+                String uri = request.getRequestURI().substring(request.getContextPath().length());
+                if (user == null && uri.matches("/api/knowledge/chunks(?:/[0-9]+|/import(?:/file)?)?")
+                        && matchesKnowledgeToken(knowledgeToken, request.getHeader("X-Knowledge-Admin-Token"))) return true;
                 if (user == null) throw AuthService.unauthorized();
                 request.setAttribute(USER, user);
                 if (!user.scoped()) return true;
@@ -41,15 +63,16 @@ public class AuthHttp implements WebMvcConfigurer {
                 }
                 if (path.startsWith("/api/iot/") && !path.matches("/api/iot/sensors(?:/.*)?")
                         || path.matches("/api/patrol/(?:devices|device-types|device-groups|maintenance)(?:/.*)?")
-                        || path.matches("/api/knowledge/qa(?:/history)?")) return true;
+                        || path.matches("/api/knowledge/qa(?:/history)?")
+                        || ("GET".equals(request.getMethod()) && path.matches("/api/knowledge/citations/[0-9]+"))) return true;
                 if (path.matches("/api/reports/growth/[0-9]{1,18}(?:/pdf)?") && "GET".equals(request.getMethod())) {
                     user.checkField(Long.parseLong(path.split("/")[4]));
                     return true;
                 }
                 if (path.matches("/api/fields(?:/stats)?") && "GET".equals(request.getMethod())) return true;
-                if (path.matches("/api/fields/[0-9]{1,18}(?:/events|/weather)?")) {
+                if (path.matches("/api/fields/[0-9]{1,18}(?:/events(?:/[0-9]{1,18})?|/weather)?")) {
                     user.checkField(Long.parseLong(path.split("/")[3]));
-                    if ("GET".equals(request.getMethod()) || ("OPERATOR".equals(user.role()) && !"DELETE".equals(request.getMethod()))) return true;
+                    if ("GET".equals(request.getMethod()) || ("OPERATOR".equals(user.role()) && (!"DELETE".equals(request.getMethod()) || path.contains("/events/")))) return true;
                 }
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前账户无权执行此操作");
             }
