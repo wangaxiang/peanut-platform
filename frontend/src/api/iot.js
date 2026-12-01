@@ -1,7 +1,7 @@
-import axios from 'axios'
+import { client } from './client'
+import { useAuthStore } from '../stores/auth'
 import { computed, ref } from 'vue'
 
-const client = axios.create({ baseURL: '/api', timeout: 18000 })
 const role = ref('')
 const fields = ref(null)
 let accessToken = ''
@@ -9,17 +9,13 @@ export const iotRole = computed(() => role.value)
 export const iotFields = computed(() => fields.value)
 export const isIotAdmin = computed(() => role.value === 'ADMIN')
 export const canEditIot = computed(() => ['ADMIN', 'OPERATOR'].includes(role.value))
-export function iotHeaders(config) {
-  if (accessToken) config.headers.Authorization = 'Bearer ' + accessToken
-  return config
-}
-client.interceptors.request.use(iotHeaders)
+export const iotConfig = () => ({ headers: telemetryHeaders() })
 const data = response => response.data.data
 export async function iotSession(token = accessToken) {
   const previous = accessToken
   accessToken = token.trim()
   try {
-    const session = await client.get('/iot/session').then(data)
+    const session = await client.get('/iot/session', iotConfig()).then(data)
     role.value = session.role
     fields.value = session.fields
     return session
@@ -57,7 +53,16 @@ export const latestTelemetry = params => client.get('/iot/telemetry/latest', { p
 export const compareTelemetry = params => client.get('/iot/telemetry/compare', { params }).then(data)
 export const telemetryTable = params => client.get('/iot/telemetry/table', { params }).then(data)
 export const exportTelemetry = params => client.get('/iot/telemetry/export', { params, responseType: 'blob' })
-export const telemetryHeaders = () => accessToken ? { Authorization: 'Bearer ' + accessToken } : {}
+export const telemetryHeaders = () => {
+  const token = useAuthStore().accessToken || accessToken
+  return token ? { Authorization: 'Bearer ' + token } : {}
+}
+client.interceptors.request.use(config => {
+  if (!config.sessionRequest && new RegExp('^/(iot(/|$)|patrol/(devices|device-types|device-groups|maintenance)(/|$)|patrol/tasks/(legacy-bindings|[0-9]+/drone)$)').test(config.url)) {
+    Object.assign(config.headers, telemetryHeaders())
+  }
+  return config
+})
 
 export const getAlerts = params => client.get('/iot/alerts',{params}).then(data)
 export const alertStats = params => client.get('/iot/alerts/stats',{params}).then(data)

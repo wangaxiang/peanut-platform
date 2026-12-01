@@ -259,7 +259,7 @@ function locate(field) {
     padding: { top: 90, left: 45, bottom: 80, right: mapElement.value.clientWidth > 740 ? 375 : 45 },
     maxZoom: 17,
   })
-  if (camera) map.flyTo({ ...camera, duration: 750 })
+  if (camera) map.flyTo({ ...camera, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320 })
 }
 
 async function selectField(field, center = true) {

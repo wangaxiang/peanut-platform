@@ -73,7 +73,7 @@ class KnowledgePostgisTest {
         LocalDate date = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         long fieldId = addField(date.minusDays(35));
         long chunkId = exampleChunk("花针期管理手册");
-        when(model.answer(any())).thenReturn(new KnowledgeModels.ModelAnswer("关注土壤水分。", List.of(chunkId)));
+        when(model.answer(any(), any())).thenReturn(new KnowledgeModels.ModelAnswer("关注土壤水分。", List.of(chunkId)));
 
         http.perform(post("/api/knowledge/qa").contentType(MediaType.APPLICATION_JSON)
                         .content(json.createObjectNode().put("question", "花针期需要注意什么？")

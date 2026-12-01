@@ -2,6 +2,8 @@ package com.peanut.module.field;
 
 import com.peanut.common.ApiResult;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
+import com.peanut.module.auth.AuthHttp;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -20,9 +22,18 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/fields")
 public class FieldController {
     private final FieldService fields;
+    private final com.peanut.module.iot.AgronomyTelemetry telemetry;
+    private final java.time.Clock clock;
 
-    public FieldController(FieldService fields) {
+    public FieldController(FieldService fields, com.peanut.module.iot.AgronomyTelemetry telemetry, java.time.Clock clock) {
         this.fields = fields;
+        this.telemetry = telemetry;
+        this.clock = clock;
+    }
+
+    @GetMapping("/{id}/weather")
+    public ApiResult<com.peanut.module.iot.AgronomyTelemetry.Reading> weather(@PathVariable long id) {
+        return ApiResult.ok(telemetry.latestWeather(id, clock.instant()));
     }
 
     @PostMapping
@@ -32,8 +43,8 @@ public class FieldController {
 
     @GetMapping
     public ApiResult<Page<FieldVO>> list(@RequestParam(defaultValue = "") String keyword,
-            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        return ApiResult.ok(fields.list(keyword, pageable));
+            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable, HttpServletRequest request) {
+        return ApiResult.ok(fields.list(keyword, pageable, AuthHttp.fields(request)));
     }
 
     @GetMapping("/{id}")
@@ -53,7 +64,7 @@ public class FieldController {
     }
 
     @GetMapping("/stats")
-    public ApiResult<FieldStats> stats() {
-        return ApiResult.ok(fields.stats());
+    public ApiResult<FieldStats> stats(HttpServletRequest request) {
+        return ApiResult.ok(fields.stats(AuthHttp.fields(request)));
     }
 }

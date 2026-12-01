@@ -76,8 +76,20 @@ class FieldPostgisTest {
         http.perform(get("/api/fields/stats"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalCount").value(3))
-                .andExpect(jsonPath("$.data.totalAreaMu").value(60.0))
-                .andExpect(jsonPath("$.data.varietyStats[0].count").value(1));
+                .andExpect(jsonPath("$.data.totalAreaMu", closeTo(60.0, 0.1)))
+                .andExpect(jsonPath("$.data.varietyStats[?(@.variety == '花育22号')].count", org.hamcrest.Matchers.contains(1)))
+                .andExpect(jsonPath("$.data.varietyStats[?(@.variety == '花育25号')].count", org.hamcrest.Matchers.contains(2)));
+    }
+
+    @Test
+    void computesGeographicAreaOutsideUtmZone50() throws Exception {
+        var body = json.createObjectNode().put("name", "西部面积校验").put("geometry", """
+                {"type":"Polygon","coordinates":[[[87.6,43.8],[87.604,43.8],[87.604,43.803],
+                [87.6,43.803],[87.6,43.8]]]}
+                """);
+        http.perform(post("/api/fields").contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.areaMu", closeTo(160.94, 0.01)));
     }
 
     @Test

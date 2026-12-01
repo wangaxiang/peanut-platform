@@ -41,12 +41,14 @@ class KnowledgeService {
     private final KnowledgeModelClient model;
     private final ObjectMapper json;
     private final Validator validator;
+    private final FieldQuestionContext context;
 
-    KnowledgeService(KnowledgeRepository records, KnowledgeModelClient model, ObjectMapper json, Validator validator) {
+    KnowledgeService(KnowledgeRepository records, KnowledgeModelClient model, ObjectMapper json, Validator validator, FieldQuestionContext context) {
         this.records = records;
         this.model = model;
         this.json = json;
         this.validator = validator;
+        this.context = context;
     }
 
     Page<Chunk> chunks(Pageable page) {
@@ -106,7 +108,7 @@ class KnowledgeService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "所选地块不存在");
         }
         Question question = new Question(request.question().strip(), request.fieldId(), request.history());
-        ModelAnswer reply = model.answer(question);
+        ModelAnswer reply = model.answer(question, request.fieldId() == null ? null : context.load(request.fieldId()));
         Set<Long> distinctIds = new java.util.LinkedHashSet<>(reply.sources());
         Map<Long, String> titles = records.titles(distinctIds);
         List<Long> sources = distinctIds.stream().filter(titles::containsKey).toList();

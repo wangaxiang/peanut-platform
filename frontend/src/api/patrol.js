@@ -1,14 +1,9 @@
-import axios from 'axios'
-import { iotHeaders } from './iot'
-
-const client = axios.create({ baseURL: '/api', timeout: 20000 })
+import { client } from './client'
 const data = response => response.data.data
 
 export const getTasks = params => client.get('/patrol/tasks', { params }).then(data)
-const registry = axios.create({ baseURL: '/api/patrol', timeout: 20000 })
-registry.interceptors.request.use(iotHeaders)
-export const getLegacyBindings = params => registry.get('/tasks/legacy-bindings', { params }).then(data)
-export const mapLegacyTask = (id, droneDeviceId) => registry.put(`/tasks/${id}/drone`, { droneDeviceId }).then(data)
+export const getLegacyBindings = params => client.get('/patrol/tasks/legacy-bindings', { params }).then(data)
+export const mapLegacyTask = (id, droneDeviceId) => client.put(`/patrol/tasks/${id}/drone`, { droneDeviceId }).then(data)
 export const createTask = body => client.post('/patrol/tasks', body).then(data)
 export const setTaskStatus = (id, status) => client.put(`/patrol/tasks/${id}/status`, { status }).then(data)
 export const getFlights = params => client.get('/patrol/flights', { params }).then(data)

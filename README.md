@@ -2,6 +2,12 @@
 
 当前提供农田管理、智能巡田、NDVI 影像分析、土壤监测、知识库管理、智能问答和生长周报。
 
+## 阶段 0.5 登录和迁移
+
+现有部署从 Flyway V9 升级至 V10。验证升级及账号引导时请使用隔离实例。将 `JWT_SECRET` 设置为至少 32 字节的高熵随机值，并通过受保护的部署环境注入。首次引导可设置 `AUTH_BOOTSTRAP_ADMIN_USERNAME`（默认 `admin`）及 12–72 UTF-8 字节的 `AUTH_BOOTSTRAP_ADMIN_PASSWORD`。引导完成后移除该密码环境变量。代理终止 HTTPS 的部署设置 `AUTH_SECURE_COOKIE=true`。
+
+无签名密钥时仍可使用本机兼容预览。`IOT_LEGACY_TOKENS=false` 关闭静态 IoT 令牌。范围受限的账户可以访问许可地块的农田、问答、周报与 IoT 数据；未迁移到地块级授权的传统巡田写入和影像入口由管理员使用。现有 A–E 回归使用隔离环境和静态 IoT 测试令牌。
+
 ## 本地启动
 
 需要 Docker Engine 24+、Docker Compose v2、至少 8 GB 内存，以及用于容器镜像和模型的可用磁盘空间。首次构建需要联网。

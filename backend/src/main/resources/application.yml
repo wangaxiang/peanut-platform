@@ -51,9 +51,12 @@ patrol:
   image-directory: ${PATROL_IMAGE_DIRECTORY:../.local/patrol-images}
 
 jwt:
-  secret: ${JWT_SECRET:change-me-in-production}
-  access-expire-ms: 7200000
-  refresh-expire-ms: 604800000
+  secret: ${JWT_SECRET:}
+
+auth:
+  bootstrap-admin-username: ${AUTH_BOOTSTRAP_ADMIN_USERNAME:admin}
+  bootstrap-admin-password: ${AUTH_BOOTSTRAP_ADMIN_PASSWORD:}
+  secure-cookie: ${AUTH_SECURE_COOKIE:false}
 
 growth-report:
   cron: ${GROWTH_REPORT_CRON:0 0 2 * * MON}
@@ -78,6 +81,7 @@ iot:
     scan-ms: ${IOT_ALERTS_SCAN_MS:5000}
   access:
     anonymous-read: ${IOT_ANONYMOUS_READ:false}
+    legacy-tokens: ${IOT_LEGACY_TOKENS:true}
     admin-token: ${IOT_ADMIN_TOKEN:}
     operator-token: ${IOT_OPERATOR_TOKEN:}
     viewer-token: ${IOT_VIEWER_TOKEN:}

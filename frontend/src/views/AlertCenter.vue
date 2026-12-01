@@ -1,10 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElDrawer, ElEmpty, ElMessage, ElMessageBox, ElSkeleton, ElTag } from 'element-plus'
-import { Client } from '@stomp/stompjs'
+import { useStompClient } from '../composables/useStompClient'
 import { getDevices } from '../api/devices'
 import { actOnAlert, alertStats, canEditIot, getAlert, getAlertRules, getAlerts, getDeviceTypes,
-  getMetricDefinitions, iotFields, iotRole, isIotAdmin, telemetryHeaders, toggleAlertRule } from '../api/iot'
+  getMetricDefinitions, iotFields, iotRole, isIotAdmin, toggleAlertRule } from '../api/iot'
 import { requestMessage } from '../api/patrol'
 import IotAccessPanel from '../components/IotAccessPanel.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
@@ -142,15 +142,11 @@ function connect() {
   if(!iotRole.value) return
   const topics=iotFields.value===null?['/topic/iot/alerts']:iotFields.value.map(field=>'/topic/iot/field/'+field+'/alerts')
   if(!topics.length) return
-  const client=new Client({
-    brokerURL:(location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/iot',
-    connectHeaders:telemetryHeaders(),reconnectDelay:5000,heartbeatIncoming:0,heartbeatOutgoing:0,
-    onConnect:()=>topics.forEach(topic=>client.subscribe(topic,frame=>{
-      if(socket!==client) return
-      const event=JSON.parse(frame.body)
-      if(detailOpen.value&&event.alertId===detailId.value&&!actionBusy.value) show(event.alertId,true)
-      clearTimeout(notificationTimer); notificationTimer=setTimeout(()=>load(true),250)
-    })),
+  const client=useStompClient(topics, frame=>{
+    if(socket!==client) return
+    const event=JSON.parse(frame.body)
+    if(detailOpen.value&&event.alertId===detailId.value&&!actionBusy.value) show(event.alertId,true)
+    clearTimeout(notificationTimer); notificationTimer=setTimeout(()=>load(true),250)
   })
   socket=client;client.activate()
 }

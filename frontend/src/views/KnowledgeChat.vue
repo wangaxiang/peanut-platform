@@ -1,7 +1,7 @@
 <script setup>
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getFields } from '../api/fields'
-import { askQuestion, generateGrowthReport, getQuestionHistory } from '../api/knowledge'
+import { askQuestion, generateGrowthReport, getQuestionHistory, getReportPdf } from '../api/knowledge'
 
 const question = ref('')
 const fieldId = ref(null)
@@ -17,6 +17,12 @@ const reportError = ref('')
 const report = ref(null)
 const generating = ref(false)
 let historyRequest = 0
+let localPdf
+function releasePdf() {
+  if (localPdf) URL.revokeObjectURL(localPdf)
+  localPdf = undefined
+}
+onBeforeUnmount(releasePdf)
 const date = value => new Date(value).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
 onMounted(async () => {
@@ -36,6 +42,7 @@ onMounted(async () => {
 
 watch(fieldId, () => {
   turns.value = []
+  releasePdf()
   report.value = null
   reportError.value = ''
   loadHistory()
@@ -106,7 +113,15 @@ async function createReport() {
   reportError.value = ''
   try {
     const result = await generateGrowthReport(target)
-    if (fieldId.value === target) report.value = result
+    if (fieldId.value !== target) return
+    releasePdf()
+    const url = new URL(result.pdfUrl, location.href)
+    if (url.origin === location.origin && url.pathname.startsWith('/api/reports/growth/') && url.pathname.endsWith('/pdf')) {
+      const pdf = await getReportPdf(url.pathname + url.search)
+      if (fieldId.value !== target) return
+      localPdf = URL.createObjectURL(pdf)
+      report.value = { ...result, pdfUrl: localPdf }
+    } else report.value = result
   } catch (error) {
     if (fieldId.value === target) reportError.value = error.response?.data?.msg || '无法生成生长报告。'
   } finally {

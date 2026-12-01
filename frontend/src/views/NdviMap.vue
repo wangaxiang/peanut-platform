@@ -1,9 +1,12 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import maplibregl from 'maplibre-gl'
+import { client } from '../api/client'
+import { useAuthStore } from '../stores/auth'
 import { imagery } from '../api/basemap'
 import { formatTime, getFlight, requestMessage } from '../api/patrol'
 
+const auth = useAuthStore()
 const props = defineProps({ flightId: { type: String, required: true } })
 const grades = [
   { key: 'red_pct', label: '胁迫', range: '< 0.3', color: '#dc3a35' },
@@ -25,9 +28,9 @@ async function load() {
       error.value = '该飞行的 NDVI 影像尚未生成。'
       return
     }
-    const response = await fetch(record.ndviTileUrl)
-    if (!response.ok) throw new Error('TileJSON unavailable')
-    const tilejson = await response.json()
+    const url = new URL(record.ndviTileUrl, location.origin)
+    if (url.origin !== location.origin || !url.pathname.startsWith('/api/patrol/flights/')) throw new Error('Invalid TileJSON URL')
+    const tilejson = (await client.get(url.pathname.slice(4))).data
     flight.value = record
     await nextTick()
     if (disposed) return
@@ -37,6 +40,13 @@ async function load() {
       bounds: [[west, south], [east, north]],
       fitBoundsOptions: { padding: 34, maxZoom: 21 },
       attributionControl: { compact: true },
+      transformRequest: requestUrl => {
+        const target = new URL(requestUrl, location.origin)
+        if (auth.accessToken && target.origin === location.origin && target.pathname.startsWith('/api/patrol/flights/')) {
+          return { url: requestUrl, headers: { Authorization: 'Bearer ' + auth.accessToken } }
+        }
+        return { url: requestUrl }
+      },
       style: {
         version: 8,
         sources: {

@@ -1,9 +1,8 @@
-import axios from 'axios'
-
-const client = axios.create({ baseURL: '/api', timeout: 12000 })
+import { client } from './client'
 const data = response => response.data.data
 
 export const getFields = params => client.get('/fields', { params }).then(data)
+export const getWeather = id => client.get(`/fields/${id}/weather`).then(data)
 export const getStats = () => client.get('/fields/stats').then(data)
 export const getField = id => client.get(`/fields/${id}`).then(data)
 export const createField = body => client.post('/fields', body).then(data)

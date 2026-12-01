@@ -101,6 +101,10 @@ class IotInflux {
         return history("true",field,metrics,source,start,end,interval,true);
     }
 
+    List<Row> weatherHistory(long field, Instant start, Instant end, String interval) {
+        return history("r.device_type == \"weather_station\"", field, List.of("air_temp_c"), "real", start, end, interval, true);
+    }
+
     long pointCount(Instant since, String type, String source, List<Long> fields) {
         if (fields!=null && fields.isEmpty()) return 0;
         var where=new StringBuilder();

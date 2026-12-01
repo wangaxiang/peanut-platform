@@ -1,6 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElDrawer, ElEmpty, ElSkeleton, ElTag } from 'element-plus'
+import { ElDrawer, ElEmpty, ElSkeleton } from 'element-plus'
+import StatCard from '../components/common/StatCard.vue'
+import DeviceStatusTag from '../components/common/DeviceStatusTag.vue'
+import SimulationBadge from '../components/common/SimulationBadge.vue'
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
 import IotAccessPanel from '../components/IotAccessPanel.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
@@ -79,7 +82,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
     <template v-if="summary">
       <nav class="ops-cards" aria-label="设备指标下钻">
         <a v-for="card in cards" :key="card.title" :href="card.url" class="monitor-panel ops-card" :class="{'ops-critical':card.title==='活动告警'&&card.value}">
-          <span>{{ card.title }}</span><strong>{{ card.value }}</strong>
+          <StatCard :label="card.title" :value="card.value" />
         </a>
       </nav>
       <dl class="monitor-panel ops-secondary">
@@ -104,7 +107,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
           <ul class="ops-list" aria-label="地图设备列表">
             <li v-for="row in positions" :key="row.id">
               <button type="button" class="ops-row-button" :aria-pressed="selected===row.id" @click="choose(row.id)">
-                <strong>{{ row.name }}</strong><span>{{ row.fieldName ?? '未绑定地块' }} · {{ row.online?'在线':'离线' }}</span>
+                <strong>{{ row.name }}</strong><span>{{ row.fieldName ?? '未绑定地块' }}</span><DeviceStatusTag :online="row.online" />
               </button>
             </li>
           </ul>
@@ -119,7 +122,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
             <a :href="'#/patrol/devices/'+metric.deviceId+'?tab=live'">{{ metric.label }}</a>
             <strong>{{ metric.reading.value }} {{ metric.reading.unit }}</strong>
             <span>{{ metric.deviceName }} · {{ freshness[metric.freshness] }}</span>
-            <ElTag v-if="metric.reading.source==='simulated'" type="warning">模拟数据</ElTag>
+            <SimulationBadge v-if="metric.reading.source==='simulated'" />
           </li>
         </ul>
       </section>
@@ -130,7 +133,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
         <ul class="ops-list"><li v-for="row in summary.alerts" :key="row.id">
           <a :href="link('alerts',{alertId:row.id})">{{ row.title }}</a>
           <span>{{ severity[row.severity] }} · {{ formatTime(row.time) }}</span>
-          <ElTag v-if="row.source==='simulated'" type="warning">模拟数据</ElTag></li></ul>
+          <SimulationBadge v-if="row.source==='simulated'" /></li></ul>
       </section>
       <section class="monitor-panel ops-section">
         <h2>最近设备事件</h2><p v-if="!summary.events.length" class="ops-muted">所选时段暂无事件。</p>
@@ -151,7 +154,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
         <p>{{ selectedRow.fieldName ?? '未绑定地块' }} · {{ selectedRow.locationSource==='device'?'设备坐标':selectedRow.locationSource==='field'?'地块参考位置':'暂无位置' }}</p>
         <p>{{ deviceStatuses[selectedRow.status] }} · {{ selectedRow.online?'在线':'离线' }} · {{ freshness[selectedRow.freshness] }}</p>
         <p>最后上报 {{ formatTime(selectedRow.lastSeenAt) }}</p>
-        <ElTag v-if="selectedRow.source==='simulated'" type="warning">模拟数据</ElTag>
+        <SimulationBadge v-if="selectedRow.source==='simulated'" />
         <p><a :href="'#/patrol/devices/'+selectedRow.id">打开设备详情</a></p>
       </template>
     </ElDrawer>

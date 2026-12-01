@@ -15,7 +15,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.Polygon;
 import org.locationtech.jts.io.ParseException;
-import org.locationtech.jts.io.WKBWriter;
+import com.peanut.module.iot.AgronomyTelemetry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.locationtech.jts.io.geojson.GeoJsonReader;
 import org.locationtech.jts.io.geojson.GeoJsonWriter;
 import org.locationtech.jts.operation.valid.IsValidOp;
@@ -39,10 +40,18 @@ public class FieldService {
     private final Clock clock;
     private final ObjectMapper json;
 
-    public FieldService(FieldRepository fields, Clock clock, ObjectMapper json) {
+    private final AgronomyTelemetry telemetry;
+
+    FieldService(FieldRepository fields, Clock clock, ObjectMapper json) {
+        this(fields, clock, json, null);
+    }
+
+    @Autowired
+    public FieldService(FieldRepository fields, Clock clock, ObjectMapper json, AgronomyTelemetry telemetry) {
         this.fields = fields;
         this.clock = clock;
         this.json = json;
+        this.telemetry = telemetry;
     }
 
     @Transactional
@@ -63,7 +72,9 @@ public class FieldService {
         return response(requireField(id), LocalDate.now(clock));
     }
 
-    public Page<FieldVO> list(String keyword, Pageable pageable) {
+    public Page<FieldVO> list(String keyword, Pageable pageable) { return list(keyword, pageable, null); }
+
+    public Page<FieldVO> list(String keyword, Pageable pageable, List<Long> ids) {
         for (Sort.Order order : pageable.getSort()) {
             if (!SORT_PROPERTIES.contains(order.getProperty())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported sort field: " + order.getProperty());
@@ -76,7 +87,10 @@ public class FieldService {
         }
         Pageable sorted = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sort);
         LocalDate today = LocalDate.now(clock);
-        return fields.search("%" + escaped + "%", sorted).map(field -> response(field, today));
+        String pattern = "%" + escaped + "%";
+        if (ids != null && ids.isEmpty()) return Page.empty(sorted);
+        return (ids == null ? fields.search(pattern, sorted) : fields.searchScoped(pattern, ids, sorted))
+                .map(field -> response(field, today));
     }
 
     @Transactional
@@ -86,7 +100,13 @@ public class FieldService {
     }
 
     public FieldStats stats() {
-        List<FieldStats.VarietyStats> varieties = fields.summarizeByVariety().stream()
+        return stats(null);
+    }
+
+    public FieldStats stats(List<Long> ids) {
+        if (ids != null && ids.isEmpty()) return new FieldStats(0, BigDecimal.ZERO, List.of());
+        var totals = ids == null ? fields.summarizeByVariety() : fields.summarizeScoped(ids);
+        List<FieldStats.VarietyStats> varieties = totals.stream()
                 .map(row -> new FieldStats.VarietyStats(row.getVariety(), row.getCount(), row.getAreaMu()))
                 .toList();
         long count = varieties.stream().mapToLong(FieldStats.VarietyStats::count).sum();
@@ -96,7 +116,7 @@ public class FieldService {
     }
 
     public String calcGrowthStage(LocalDate sowDate) {
-        return growthStage(calcDaysAfterSow(sowDate));
+        return Agronomy.stage(sowDate, LocalDate.now(clock), 125, null, null, null);
     }
 
     public Long calcDaysAfterSow(LocalDate sowDate) {
@@ -113,7 +133,12 @@ public class FieldService {
 
     private void apply(Field field, FieldCreateRequest request) {
         Polygon polygon = parsePolygon(request.geometry());
-        BigDecimal area = fields.calculateAreaMu(new WKBWriter(2, true).write(polygon))
+        boolean calibrated = request.calibratedGrowthStage() != null && !request.calibratedGrowthStage().isBlank();
+        if (calibrated != (request.calibratedStageAt() != null)
+                || (calibrated && request.calibratedStageAt().isAfter(LocalDate.now(clock)))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供有效的生育期和校正日期");
+        }
+        BigDecimal area = fields.calculateAreaMu(request.geometry())
                 .setScale(2, RoundingMode.HALF_UP);
         if (area.precision() > 10) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Field area exceeds the supported range");
@@ -133,30 +158,19 @@ public class FieldService {
         Long days = daysAfterSow(field.sowDate, today);
         return new FieldVO(field.id, field.name, geometry, field.areaMu, field.soilType,
                 field.variety, field.sowDate, field.ownerName, field.remark, field.createdAt,
-                field.updatedAt, growthStage(days), days);
+                field.updatedAt, Agronomy.stage(field.sowDate, today, field.varietyCycleDays,
+                        gdd(field, today, days), field.calibratedGrowthStage, field.calibratedStageAt), days,
+                field.fieldCapacityVwc, field.varietyCycleDays, field.calibratedGrowthStage, field.calibratedStageAt);
     }
 
     private Long daysAfterSow(LocalDate sowDate, LocalDate today) {
         return sowDate == null ? null : ChronoUnit.DAYS.between(sowDate, today);
     }
 
-    private String growthStage(Long days) {
-        if (days == null || days < 0) {
-            return "未播种";
-        }
-        if (days < 25) {
-            return "苗期";
-        }
-        if (days < 55) {
-            return "花针期";
-        }
-        if (days < 85) {
-            return "结荚期";
-        }
-        if (days < 120) {
-            return "饱果期";
-        }
-        return "收获期";
+    private Double gdd(Field field, LocalDate today, Long days) {
+        if (telemetry == null || field.id == null || days == null || days <= 0
+                || Agronomy.recent(field.calibratedStageAt, today)) return null;
+        return telemetry.gdd(field.id, field.sowDate, today, clock.getZone());
     }
 
     private Polygon parsePolygon(String input) {

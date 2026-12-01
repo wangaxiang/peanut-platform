@@ -1,9 +1,7 @@
-import axios from 'axios'
-
-const client = axios.create({ baseURL: '/api', timeout: 150000 })
+import { client } from './client'
 const data = response => response.data.data
 
-export const askQuestion = body => client.post('/knowledge/qa', body).then(data)
+export const askQuestion = body => client.post('/knowledge/qa', body, { timeout: 150000 }).then(data)
 export const getQuestionHistory = fieldId =>
   client.get('/knowledge/qa/history', { params: { fieldId: fieldId || undefined, page: 0, size: 20 } }).then(data)
 const admin = token => token ? { 'X-Knowledge-Admin-Token': token } : {}
@@ -19,4 +17,5 @@ export const importChunks = (file, token) =>
   uploadKnowledge('/knowledge/chunks/import', file, token, 150000)
 export const importKnowledgeFile = (file, token) =>
   uploadKnowledge('/knowledge/chunks/import/file', file, token, 300000)
+export const getReportPdf = url => client.get(url, { baseURL: '', responseType: 'blob' }).then(response => response.data)
 export const generateGrowthReport = fieldId => client.get(`/reports/growth/${fieldId}`).then(data)

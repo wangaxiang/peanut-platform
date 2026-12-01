@@ -8,6 +8,8 @@ import java.security.MessageDigest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.peanut.common.ApiResult;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
+import com.peanut.module.auth.AuthHttp;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -73,12 +75,17 @@ class KnowledgeController {
     }
 
     @PostMapping("/qa")
-    ApiResult<Answer> answer(@Valid @RequestBody Question question) {
+    ApiResult<Answer> answer(@Valid @RequestBody Question question, HttpServletRequest request) {
+        var user = AuthHttp.user(request);
+        if (user != null && question.fieldId() != null) user.checkField(question.fieldId());
         return ApiResult.ok(knowledge.answer(question));
     }
 
     @GetMapping("/qa/history")
-    ApiResult<Page<Answer>> history(@RequestParam(required = false) Long fieldId, Pageable page) {
+    ApiResult<Page<Answer>> history(@RequestParam(required = false) Long fieldId, Pageable page, HttpServletRequest request) {
+        var user = AuthHttp.user(request);
+        if (user != null && user.scoped() && fieldId == null) return ApiResult.ok(Page.empty(page));
+        if (user != null && fieldId != null) user.checkField(fieldId);
         return ApiResult.ok(knowledge.history(fieldId, page));
     }
 }

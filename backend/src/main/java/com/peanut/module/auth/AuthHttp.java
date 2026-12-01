@@ -1,0 +1,58 @@
+package com.peanut.module.auth;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.List;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import org.springframework.web.server.ResponseStatusException;
+
+@Configuration
+public class AuthHttp implements WebMvcConfigurer {
+    private static final String USER = AuthHttp.class.getName() + ".user";
+    private final AuthService auth;
+    AuthHttp(AuthService auth) { this.auth = auth; }
+
+    public static AuthService.User user(HttpServletRequest request) {
+        return (AuthService.User) request.getAttribute(USER);
+    }
+
+    public static List<Long> fields(HttpServletRequest request) {
+        var user = user(request);
+        return user != null && user.scoped() ? user.fieldIds() : null;
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new HandlerInterceptor() {
+            @Override
+            public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+                if (!auth.enabled()) return true;
+                var user = auth.bearer(request.getHeader("Authorization"));
+                if (user == null) throw AuthService.unauthorized();
+                request.setAttribute(USER, user);
+                if (!user.scoped()) return true;
+                String path = request.getRequestURI().substring(request.getContextPath().length());
+                if (path.indexOf(';') >= 0 || path.indexOf('%') >= 0) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无效的资源路径");
+                }
+                if (path.startsWith("/api/iot/") && !path.matches("/api/iot/sensors(?:/.*)?")
+                        || path.matches("/api/patrol/(?:devices|device-types|device-groups|maintenance)(?:/.*)?")
+                        || path.matches("/api/knowledge/qa(?:/history)?")) return true;
+                if (path.matches("/api/reports/growth/[0-9]{1,18}(?:/pdf)?") && "GET".equals(request.getMethod())) {
+                    user.checkField(Long.parseLong(path.split("/")[4]));
+                    return true;
+                }
+                if (path.matches("/api/fields(?:/stats)?") && "GET".equals(request.getMethod())) return true;
+                if (path.matches("/api/fields/[0-9]{1,18}(?:/events|/weather)?")) {
+                    user.checkField(Long.parseLong(path.split("/")[3]));
+                    if ("GET".equals(request.getMethod()) || ("OPERATOR".equals(user.role()) && !"DELETE".equals(request.getMethod()))) return true;
+                }
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前账户无权执行此操作");
+            }
+        }).addPathPatterns("/api/**").excludePathPatterns("/api/auth/**");
+    }
+}

@@ -2,8 +2,10 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { iotRole, iotSession } from '../api/iot'
+import { useAuthStore } from '../stores/auth'
 import { requestMessage } from '../api/patrol'
 
+const auth=useAuthStore()
 const open=ref(false)
 const token=ref('')
 const error=ref('')
@@ -26,7 +28,7 @@ async function apply() {
 <template>
   <div class="iot-access">
     <span>{{ roleLabels[iotRole] || '需要访问权限' }}</span>
-    <el-button size="small" @click="error=''; open=true">访问权限</el-button>
+    <el-button v-if="!auth.enabled" size="small" @click="error=''; open=true">访问权限</el-button>
     <el-dialog v-model="open" title="设备访问权限" width="min(430px, 92vw)">
       <form class="dialog-form" @submit.prevent="apply">
         <label for="iot-token">访问令牌</label>

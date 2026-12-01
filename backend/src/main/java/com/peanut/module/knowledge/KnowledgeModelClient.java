@@ -39,7 +39,7 @@ class KnowledgeModelClient {
         return response.chunkId();
     }
 
-    ModelAnswer answer(Question request) {
+    ModelAnswer answer(Question request, Map<String,Object> context) {
         ObjectNode body = json.createObjectNode().put("question", request.question());
         if (request.fieldId() != null) {
             body.put("field_id", request.fieldId());
@@ -47,6 +47,7 @@ class KnowledgeModelClient {
         if (request.history() != null && !request.history().isEmpty()) {
             body.set("history", json.valueToTree(request.history()));
         }
+        if (context != null) body.set("field_context", json.valueToTree(context));
         ModelAnswer response = post("/qa", body, ModelAnswer.class);
         if (response == null || response.answer() == null || response.answer().isBlank() || response.sources() == null) {
             throw unavailable("问答服务没有返回有效内容");

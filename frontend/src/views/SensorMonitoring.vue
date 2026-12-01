@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Client } from '@stomp/stompjs'
+import { useStompClient } from '../composables/useStompClient'
 import { ElEmpty, ElMessage, ElSkeleton, ElTable, ElTableColumn, ElTag } from 'element-plus'
 import { getField } from '../api/fields'
 import { requestMessage } from '../api/patrol'
 import { compareTelemetry, exportTelemetry, getMetricDefinitions, iotRole, latestTelemetry,
-  telemetryHeaders, telemetryTable } from '../api/iot'
+  telemetryTable } from '../api/iot'
 import IotAccessPanel from '../components/IotAccessPanel.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import TelemetryChart from '../components/TelemetryChart.vue'
@@ -154,16 +154,8 @@ function connect() {
     :selections.value.map(id=>'/topic/iot/device/'+id+'/status')
   if(!topics.length) return
   connection.value='connecting'
-  const current=new Client({
-    brokerURL:(location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/iot',
-    connectHeaders:telemetryHeaders(), reconnectDelay:5000, heartbeatIncoming:0, heartbeatOutgoing:0,
-    onConnect:()=>{
-      if(socket!==current) return
-      connection.value='live'
-      topics.forEach(topic=>current.subscribe(topic,updateNotice))
-    },
-    onWebSocketClose:()=>{if(socket===current) connection.value='fallback'},
-    onStompError:()=>{if(socket===current){connection.value='fallback';current.deactivate()}},
+  const current=useStompClient(topics, updateNotice, state => {
+    if (socket === current) connection.value=state
   })
   socket=current
   current.activate()

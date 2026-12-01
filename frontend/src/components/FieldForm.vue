@@ -10,7 +10,9 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue', 'submit', 'redraw'])
 const soils = ['沙壤土', '壤土', '黏壤土', '砂土']
-const values = reactive({ name: '', soilType: '', variety: '', sowDate: '' })
+const stages = ['苗期', '花针期', '结荚期', '饱果期', '收获期']
+const values = reactive({ name: '', soilType: '', variety: '', sowDate: '', fieldCapacityVwc: '',
+  varietyCycleDays: '', calibratedGrowthStage: '', calibratedStageAt: '' })
 
 watch(() => props.modelValue, open => {
   if (!open || props.preserveValues) return
@@ -24,6 +26,10 @@ function submit() {
     soilType: values.soilType || null,
     variety: values.variety.trim() || null,
     sowDate: values.sowDate || null,
+    fieldCapacityVwc: values.fieldCapacityVwc === '' ? null : Number(values.fieldCapacityVwc),
+    varietyCycleDays: values.varietyCycleDays === '' ? null : Number(values.varietyCycleDays),
+    calibratedGrowthStage: values.calibratedGrowthStage,
+    calibratedStageAt: values.calibratedGrowthStage ? values.calibratedStageAt : null,
   })
 }
 </script>
@@ -47,6 +53,21 @@ function submit() {
       <label for="field-sow-date">播种日期</label>
       <el-date-picker id="field-sow-date" v-model="values.sowDate" type="date" editable clearable
         value-format="YYYY-MM-DD" format="YYYY-MM-DD" placeholder="选择播种日期" />
+      <details class="agronomy-options">
+        <summary>农艺参数</summary>
+        <div class="dialog-form">
+          <label for="field-capacity">田间持水量（%VWC）</label>
+          <input id="field-capacity" v-model="values.fieldCapacityVwc" type="number" min="10" max="60" step="0.01" placeholder="30.00">
+          <label for="field-cycle">品种周期（天）</label>
+          <input id="field-cycle" v-model="values.varietyCycleDays" type="number" min="90" max="365" placeholder="125">
+          <label for="field-calibrated-stage">人工校正生育期</label>
+          <select id="field-calibrated-stage" v-model="values.calibratedGrowthStage">
+            <option value="">未校正</option><option v-for="stage in stages" :key="stage">{{ stage }}</option>
+          </select>
+          <label v-if="values.calibratedGrowthStage" for="field-calibrated-date">校正日期</label>
+          <input v-if="values.calibratedGrowthStage" id="field-calibrated-date" v-model="values.calibratedStageAt" type="date" required>
+        </div>
+      </details>
       <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon />
       <div class="dialog-actions">
         <el-button v-if="!field" :disabled="saving" @click="emit('redraw')">重画边界</el-button>

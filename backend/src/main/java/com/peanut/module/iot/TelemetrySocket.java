@@ -31,7 +31,8 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
     private static final Pattern FIELD_ALERTS=Pattern.compile("/topic/iot/field/([0-9]{1,18})/alerts");
     private final IotAccess access;
     private final PatrolDeviceService devices;
-    private final Map<String,IotAccess.Actor> sessions=new ConcurrentHashMap<>();
+    private record Session(String authorization) {}
+    private final Map<String,Session> sessions=new ConcurrentHashMap<>();
 
     TelemetrySocket(IotAccess access,PatrolDeviceService devices) {
         this.access=access;
@@ -53,9 +54,11 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
                 if (headers==null || headers.getCommand()==null) return message;
                 String session=headers.getSessionId();
                 if (headers.getCommand()==StompCommand.CONNECT || headers.getCommand()==StompCommand.STOMP) {
-                    sessions.put(session,access.actor(headers.getFirstNativeHeader("Authorization")));
+                    String authorization=headers.getFirstNativeHeader("Authorization");
+                    access.actor(authorization);
+                    sessions.put(session,new Session(authorization));
                 } else if (headers.getCommand()==StompCommand.SUBSCRIBE) {
-                    var actor=sessions.get(session);
+                    var actor=sessionActor(session);
                     if (actor==null || !permitted(actor,headers.getDestination())) throw IotCatalog.bad("无权订阅此遥测主题");
                 } else if (headers.getCommand()==StompCommand.SEND) {
                     throw IotCatalog.bad("遥测 WebSocket 只允许订阅");
@@ -70,10 +73,22 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
             @Override public Message<?> preSend(Message<?> message,MessageChannel channel) {
                 var headers=message.getHeaders();
                 if (headers.get("simpMessageType")!=SimpMessageType.MESSAGE) return message;
-                var actor=sessions.get((String)headers.get("simpSessionId"));
+                var actor=sessionActor((String)headers.get("simpSessionId"));
                 return actor!=null && permitted(actor,(String)headers.get("simpDestination"))?message:null;
             }
         });
+    }
+
+    private IotAccess.Actor sessionActor(String id) {
+        var session=id==null?null:sessions.get(id);
+        if (session==null) return null;
+        try {
+            return access.actor(session.authorization());
+        } catch (org.springframework.web.server.ResponseStatusException error) {
+            if (error.getStatusCode()!=org.springframework.http.HttpStatus.UNAUTHORIZED) throw error;
+            sessions.remove(id,session);
+            return null;
+        }
     }
 
     private boolean permitted(IotAccess.Actor actor,String destination) {

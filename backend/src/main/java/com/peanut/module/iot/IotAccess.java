@@ -5,6 +5,8 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.List;
 import jakarta.servlet.http.HttpServletRequest;
+import com.peanut.module.auth.AuthService;
+import com.peanut.module.auth.AuthHttp;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -28,6 +30,8 @@ public class IotAccess {
         }
     }
 
+    private final AuthService auth;
+    private final boolean legacy;
     private final String admin;
     private final String operator;
     private final String viewer;
@@ -35,11 +39,13 @@ public class IotAccess {
     private final List<Long> operatorFields;
     private final List<Long> viewerFields;
 
-    IotAccess(@Value("${iot.access.admin-token:}") String admin,
+    IotAccess(AuthService auth, @Value("${iot.access.legacy-tokens:false}") boolean legacy, @Value("${iot.access.admin-token:}") String admin,
             @Value("${iot.access.operator-token:}") String operator, @Value("${iot.access.viewer-token:}") String viewer,
             @Value("${iot.access.anonymous-read:false}") boolean localRead,
             @Value("${iot.access.operator-fields:}") String operatorFields,
             @Value("${iot.access.viewer-fields:}") String viewerFields) {
+        this.auth = auth;
+        this.legacy = legacy;
         this.admin = admin;
         this.operator = operator;
         this.viewer = viewer;
@@ -49,18 +55,25 @@ public class IotAccess {
     }
 
     public Actor actor(HttpServletRequest request) {
-        return actor(request.getHeader("Authorization"));
+        var user = AuthHttp.user(request);
+        return user == null ? actor(request.getHeader("Authorization")) : actor(user);
     }
 
     Actor actor(String header) {
-        if (header == null && localRead) return new Actor("本机只读",Role.VIEWER,null);
-        if (header != null && header.startsWith("Bearer ")) {
+        var user = auth.bearer(header);
+        if (user != null) return actor(user);
+        if (header == null && localRead && !auth.enabled()) return new Actor("本机只读",Role.VIEWER,null);
+        if (legacy && !auth.enabled() && header != null && header.startsWith("Bearer ")) {
             String token = header.substring(7);
             if (matches(admin,token)) return new Actor("设备管理员",Role.ADMIN,null);
             if (matches(operator,token)) return new Actor("设备运维",Role.OPERATOR,operatorFields);
             if (matches(viewer,token)) return new Actor("设备查看者",Role.VIEWER,viewerFields);
         }
         throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请输入有效的设备访问令牌");
+    }
+
+    private static Actor actor(AuthService.User user) {
+        return new Actor(user.username(), Role.valueOf(user.role()), user.scoped() ? user.fieldIds() : null);
     }
 
     private static boolean matches(String expected, String token) {

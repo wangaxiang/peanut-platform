@@ -27,6 +27,10 @@ public class Field {
     LocalDate sowDate;
     String ownerName;
     String remark;
+    BigDecimal fieldCapacityVwc = new BigDecimal("30.00");
+    int varietyCycleDays = 125;
+    String calibratedGrowthStage;
+    LocalDate calibratedStageAt;
     OffsetDateTime createdAt;
     OffsetDateTime updatedAt;
 
@@ -42,6 +46,12 @@ public class Field {
         sowDate = request.sowDate();
         ownerName = request.ownerName();
         remark = request.remark();
+        if (request.fieldCapacityVwc() != null) fieldCapacityVwc = request.fieldCapacityVwc();
+        if (request.varietyCycleDays() != null) varietyCycleDays = request.varietyCycleDays();
+        if (request.calibratedGrowthStage() != null) {
+            calibratedGrowthStage = request.calibratedGrowthStage().isBlank() ? null : request.calibratedGrowthStage();
+            calibratedStageAt = request.calibratedStageAt();
+        }
         if (createdAt == null) {
             createdAt = now;
         }

@@ -10,9 +10,9 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface FieldRepository extends JpaRepository<Field, Long> {
-    @Query(value = "SELECT CAST(ST_Area(ST_Transform(ST_GeomFromEWKB(:geometry), 32650)) / 666.67 AS numeric)",
+    @Query(value = "SELECT CAST(ST_Area(CAST(ST_GeomFromGeoJSON(:geojson) AS geography)) / 666.6667 AS numeric)",
             nativeQuery = true)
-    BigDecimal calculateAreaMu(@Param("geometry") byte[] geometry);
+    BigDecimal calculateAreaMu(@Param("geojson") String geojson);
 
     @Query("""
             SELECT field FROM Field field
@@ -30,6 +30,19 @@ public interface FieldRepository extends JpaRepository<Field, Long> {
             ORDER BY sum(area_mu) DESC, variety
             """, nativeQuery = true)
     List<VarietyTotals> summarizeByVariety();
+
+    @Query("""
+            SELECT field FROM Field field WHERE field.id IN :ids
+            AND (field.name ILIKE :pattern ESCAPE '!' OR field.variety ILIKE :pattern ESCAPE '!')
+            """)
+    Page<Field> searchScoped(@Param("pattern") String pattern, @Param("ids") List<Long> ids, Pageable pageable);
+
+    @Query(value = """
+            SELECT NULLIF(BTRIM(variety), '') AS variety, count(*) AS count, sum(area_mu) AS "areaMu"
+            FROM field WHERE id IN (:ids) GROUP BY NULLIF(BTRIM(variety), '')
+            ORDER BY sum(area_mu) DESC, variety
+            """, nativeQuery = true)
+    List<VarietyTotals> summarizeScoped(@Param("ids") List<Long> ids);
 
     interface VarietyTotals {
         String getVariety();

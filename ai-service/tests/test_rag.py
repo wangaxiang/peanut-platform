@@ -29,6 +29,21 @@ class EmbeddingTest(TestCase):
 
 
 class AnswerTest(TestCase):
+    def test_field_context_is_included_with_sources_and_history(self):
+        with patch.object(main, "retrieve", return_value=[(3, "田间手册", "结合实际墒情判断。")]), \
+                patch.object(main, "ollama") as model:
+            model.return_value.chat.return_value = SimpleNamespace(
+                done_reason="stop", message=SimpleNamespace(content="请观察近期墒情。"))
+            request = main.QARequest(question="墒情如何？", field_id=7,
+                                     field_context={"墒情": {"单位": "%VWC", "来源": "模拟数据"}})
+            response = main.answer(request)
+            prompt = model.return_value.chat.call_args.kwargs["messages"][-1]["content"]
+            self.assertIn("地块观测数据", prompt)
+            self.assertIn("%VWC", prompt)
+            self.assertIn("模拟数据", prompt)
+            self.assertIn("田间手册", prompt)
+            self.assertEqual(response.sources, [3])
+
     def test_length_limit_never_returns_an_unfinished_sowing_date(self):
         cases = [
             ("length", "播种前先看地温。建议在5月1", "播种前先看地温。", [1]),
