@@ -35,6 +35,10 @@ class DeviceOperationsController {
     private final IotCatalog catalog;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Value("${IOT_MQTT_PUBLIC_PORT:1884}")
+    private int mqttPort;
+    @org.springframework.beans.factory.annotation.Value("${IOT_MQTT_PUBLIC_HOST:}")
+    private String mqttHost;
 
     DeviceOperationsController(DeviceCsv csv,IotAccess access,PatrolDeviceService devices,IotCatalog catalog,JdbcClient jdbc,ObjectMapper json) {
         this.csv=csv;
@@ -115,6 +119,7 @@ class DeviceOperationsController {
         var actor=access.actor(request);
         actor.require(IotAccess.Role.ADMIN);
         var device=devices.get(id);
+        actor.checkField(device.fieldId());
         if (!"real".equals(device.accessMode()) || "retired".equals(device.status())) throw IotCatalog.bad("凭证仅适用于未退役的真实设备");
         jdbc.sql("SELECT id FROM patrol_device WHERE id=:id FOR UPDATE").param("id",id).query(Long.class).single();
         byte[] password=new byte[32],salt=new byte[16];
@@ -138,6 +143,34 @@ class DeviceOperationsController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResult.ok(Map.of("deviceSn",device.deviceSn(),"secret",secret,"state","pending_broker_provisioning")));
     }
+
+    @Transactional
+    @PostMapping("/{id}/connection")
+    public ResponseEntity<ApiResult<Connection>> connection(HttpServletRequest request,@PathVariable long id)
+            throws java.security.GeneralSecurityException {
+        var device=devices.get(id);
+        if (!"active".equals(device.status()) || !"mqtt".equals(device.protocol())) {
+            throw IotCatalog.bad("请选择已启用的 MQTT 设备");
+        }
+        var rotated=rotate(request,id).getBody().data();
+        String sn=device.deviceSn();
+        var metrics=new java.util.LinkedHashMap<String,Double>();
+        var units=new java.util.LinkedHashMap<String,String>();
+        for (var metric:catalog.capabilities(id)) {
+            double sample=metric.recommendedMin()!=null && metric.recommendedMax()!=null
+                    ? (metric.recommendedMin()+metric.recommendedMax())/2 : 1;
+            metrics.put(metric.code(),sample);
+            units.put(metric.code(),metric.canonicalUnit());
+        }
+        Map<String,Object> payload=Map.of("deviceSn",sn,"credential",rotated.get("secret"),
+                "messageId",UUID.randomUUID().toString(),"metrics",metrics,"units",units);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(new Connection(
+                mqttHost.isBlank()?request.getServerName():mqttHost,mqttPort,"peanut-device-"+sn,sn,rotated.get("secret"),
+                "iot/"+sn+"/telemetry","iot/"+sn+"/status",payload)));
+    }
+
+    record Connection(String host,int port,String clientId,String username,String secret,
+            String telemetryTopic,String statusTopic,Map<String,Object> example) {}
 
     private IotAccess.Actor operator(HttpServletRequest request) {
         var actor=access.actor(request);

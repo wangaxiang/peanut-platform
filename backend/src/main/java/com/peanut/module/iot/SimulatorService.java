@@ -84,6 +84,32 @@ class SimulatorService {
     }
 
     @Transactional
+    public List<Entry> deploy(long fieldId,IotAccess.Actor actor) {
+        actor.require(IotAccess.Role.ADMIN);
+        actor.checkField(fieldId);
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('iot-sim-kit-' || CAST(:id AS text), 0))")
+                .param("id",fieldId).query((rs,n)->true).single();
+        var name=jdbc.sql("SELECT name FROM field WHERE id=:id")
+                .param("id",fieldId).query(String.class).optional()
+                .orElseThrow(() -> IotCatalog.bad("地块不存在"));
+        return List.of(Map.entry("soil_multi_sensor","土壤监测"),Map.entry("weather_station","田间气象"),
+                Map.entry("drone","巡田无人机")).stream().map(template -> {
+            String serial="SIM-KIT-"+fieldId+"-"+template.getKey();
+            var existing=jdbc.sql("SELECT id FROM patrol_device WHERE device_sn=:sn AND access_mode='simulated'")
+                    .param("sn",serial).query(Long.class).optional();
+            long id=existing.orElseGet(() -> devices.create(new DeviceInput(template.getKey(),serial,
+                    name.substring(0,Math.min(75,name.length()))+" · "+template.getValue(),null,null,
+                    fieldId,null,null,null,null,"simulated","simulator",null,null,5,null,null,null,null),
+                    actor.name()).id());
+            var device=devices.get(id);
+            actor.checkField(device.fieldId());
+            if (!java.util.Objects.equals(device.fieldId(),fieldId)) throw IotCatalog.bad("套件设备已迁移，请先恢复地块绑定");
+            if ("inactive".equals(device.status())) devices.setStatus(id,"active",actor.name());
+            return control(id,"start",new Control("normal",null,null,null),actor);
+        }).toList();
+    }
+
+    @Transactional
     public Entry create(NewSimulator input, IotAccess.Actor actor) {
         actor.require(IotAccess.Role.ADMIN);
         actor.checkField(input.fieldId());

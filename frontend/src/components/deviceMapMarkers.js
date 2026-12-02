@@ -17,6 +17,7 @@ export function addDeviceMarkers(map, devices, activate) {
     button.dataset.deviceId = row.id
     button.dataset.online = row.online
     button.dataset.source = row.locationSource
+    button.dataset.access = row.source ?? row.accessMode ?? 'real'
     button.title = row.name
     button.setAttribute('aria-label', row.name + ' · ' + (row.online ? '在线' : '离线'))
     button.addEventListener('click', event => {

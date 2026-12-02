@@ -36,12 +36,14 @@ public class IotAccess {
     private final String operator;
     private final String viewer;
     private final boolean localRead;
+    private final boolean localWrite;
     private final List<Long> operatorFields;
     private final List<Long> viewerFields;
 
     IotAccess(AuthService auth, @Value("${iot.access.legacy-tokens:false}") boolean legacy, @Value("${iot.access.admin-token:}") String admin,
             @Value("${iot.access.operator-token:}") String operator, @Value("${iot.access.viewer-token:}") String viewer,
             @Value("${iot.access.anonymous-read:false}") boolean localRead,
+            @Value("${iot.access.local-write:false}") boolean localWrite,
             @Value("${iot.access.operator-fields:}") String operatorFields,
             @Value("${iot.access.viewer-fields:}") String viewerFields) {
         this.auth = auth;
@@ -50,6 +52,7 @@ public class IotAccess {
         this.operator = operator;
         this.viewer = viewer;
         this.localRead = localRead;
+        this.localWrite = localWrite;
         this.operatorFields = fields(operatorFields);
         this.viewerFields = fields(viewerFields);
     }
@@ -62,6 +65,7 @@ public class IotAccess {
     Actor actor(String header) {
         var user = auth.bearer(header);
         if (user != null) return actor(user);
+        if (header == null && localWrite && !auth.enabled()) return new Actor("本机开发",Role.ADMIN,null);
         if (header == null && localRead && !auth.enabled()) return new Actor("本机只读",Role.VIEWER,null);
         if (legacy && !auth.enabled() && header != null && header.startsWith("Bearer ")) {
             String token = header.substring(7);

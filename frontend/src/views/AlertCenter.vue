@@ -6,11 +6,11 @@ import { getDevices } from '../api/devices'
 import { actOnAlert, alertStats, canEditIot, getAlert, getAlertRules, getAlerts, getDeviceTypes,
   getMetricDefinitions, iotFields, iotRole, isIotAdmin, toggleAlertRule } from '../api/iot'
 import { requestMessage } from '../api/patrol'
-import IotAccessPanel from '../components/IotAccessPanel.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import TelemetryChart from '../components/TelemetryChart.vue'
 import AlertRuleForm from '../components/AlertRuleForm.vue'
 
+const props=defineProps({fieldId:Number})
 const kinds={metric_threshold:'指标阈值',offline:'设备离线',low_battery:'设备低电量',low_signal:'设备低信号',
   data_timeout:'上报超时',fault:'设备故障',sensor_stuck:'传感器卡死',data_anomaly:'遥测异常'}
 const severities={info:'提示',warning:'警告',critical:'严重'}
@@ -20,7 +20,7 @@ const sourceLabels={simulated:'模拟数据',real:'真实设备'}
 const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'})
 const formatTime=value=>date.format(new Date(value))
 const number=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6})
-const filters=reactive({fieldId:undefined,deviceId:null,deviceType:'',kind:'',status:'',severity:'',source:'',start:'',end:''})
+const filters=reactive({fieldId:props.fieldId,deviceId:null,deviceType:'',kind:'',status:'',severity:'',source:'',start:'',end:''})
 const page=ref(1), total=ref(0), rows=ref([]), stats=ref(null), metrics=ref([]), devices=ref([]), types=ref([])
 const listError=ref(''), directoryError=ref(''), loading=ref(false)
 const detailOpen=ref(false), detailId=ref(null), detail=ref(null), detailLoading=ref(false), detailError=ref('')
@@ -51,14 +51,15 @@ const chartSeries=computed(()=>{
 })
 
 function hashFilter() {
-  if(!location.hash.startsWith('#/patrol/alerts')) return
+  if(!location.hash.startsWith('#/patrol/analytics')) return
   const params=new URLSearchParams(location.hash.split('?')[1])
   const asId=key=>/^\d{1,15}$/.test(params.get(key))?Number(params.get(key)):undefined
   filters.deviceId=asId('deviceId')
-  filters.fieldId=asId('fieldId')
+  filters.fieldId=asId('fieldId')??props.fieldId
   for(const key of ['source','status','deviceType']) filters[key]=params.get(key)??''
   if(asId('alertId')) show(asId('alertId'))
 }
+watch(()=>props.fieldId,id=>{filters.fieldId=id})
 function query() {
   const output={page:page.value-1,size:20}
   for(const key of ['fieldId','deviceId','deviceType','kind','status','severity','source']) {
@@ -175,7 +176,7 @@ onBeforeUnmount(()=>{
   <main class="monitor-page iot-page alert-page">
     <header class="iot-heading">
       <div><h1>告警中心</h1><p>查看设备异常、处置记录与告警规则。</p></div>
-      <IotAccessPanel />
+
     </header>
     <dl class="alert-stats">
       <div class="monitor-panel"><dt>活动告警</dt><dd>{{ stats?.open ?? '—' }}</dd></div>

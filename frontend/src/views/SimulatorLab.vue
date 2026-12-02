@@ -1,7 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import IotAccessPanel from '../components/IotAccessPanel.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import SoilChart from '../components/SoilChart.vue'
 import { controlSimulator, createSimulator, getMetricDefinitions, getSimulatorPreview, getSimulatorTemplates,
@@ -140,7 +139,7 @@ async function act(action) {
   <main class="monitor-page iot-page">
     <header class="iot-heading">
       <div><h1>模拟设备实验室</h1><p>使用后端模拟设备验证采样、在线状态和遥测数据。</p></div>
-      <IotAccessPanel />
+
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }} <button class="text-button" @click="refresh">重试</button></p>
     <div v-if="loading&&!entries.length&&!error" class="iot-skeleton" role="status" aria-label="正在加载模拟设备"><span/><span/><span/></div>

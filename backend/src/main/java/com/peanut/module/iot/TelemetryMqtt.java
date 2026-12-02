@@ -41,11 +41,11 @@ public class TelemetryMqtt {
         this.json=json;
     }
 
-    public void accept(String sn, String kind, JsonNode payload, boolean legacy) {
+    public com.peanut.module.patrol.PatrolDevice accept(String sn, String kind, JsonNode payload, boolean legacy) {
         var id=jdbc.sql("SELECT id FROM patrol_device WHERE device_sn=:sn").param("sn",sn).query(Long.class).optional();
         try {
             if (id.isEmpty()) throw IotCatalog.bad("设备未登记");
-            transactions.executeWithoutResult(tx -> {
+            return transactions.execute(tx -> {
                 ingestion.lockDevice(id.get());
                 var device=devices.get(id.get());
                 if (!payload.isObject() || (payload.has("deviceSn") && !sn.equals(payload.get("deviceSn").asText()))) {
@@ -69,6 +69,7 @@ public class TelemetryMqtt {
                 boolean stored=ingestion.ingest(id.get(),"real",parse(payload,legacy),online,status);
                 if (stored && !legacy) jdbc.sql("UPDATE iot_device_credential SET last_used_at=now() WHERE device_id=:id AND enabled")
                         .param("id",id.get()).update();
+                return stored?device:null;
             });
         } catch(ResponseStatusException e) {
             String reason=e.getReason();
@@ -80,6 +81,7 @@ public class TelemetryMqtt {
                 catalog.event(id.orElse(null),device==null?null:device.fieldId(),"telemetry_rejected",reason,"mqtt",
                         json.createObjectNode().put("deviceSn",sn).put("channel",legacy?"legacy":kind));
             }
+            return null;
         }
     }
 
@@ -88,6 +90,14 @@ public class TelemetryMqtt {
         if (value==null) return;
         if (!value.isNull() && (!value.isTextual() || value.textValue().length()>maximum)) throw IotCatalog.bad("故障字段无效 "+key);
         status.set(key,value);
+    }
+
+    boolean authenticate(String username,String clientId,String password) {
+        if (username == null || !username.matches("[A-Za-z0-9_-]{1,64}") || password == null
+                || !("peanut-device-" + username).equals(clientId)) return false;
+        return jdbc.sql("""
+                SELECT id FROM patrol_device WHERE device_sn=:sn AND access_mode='real' AND status='active'
+                """).param("sn",username).query(Long.class).optional().filter(id -> authorized(id,password)).isPresent();
     }
 
     private boolean authorized(long id,String credential) {

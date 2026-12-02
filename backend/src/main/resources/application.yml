@@ -80,6 +80,7 @@ iot:
   alerts:
     scan-ms: ${IOT_ALERTS_SCAN_MS:5000}
   access:
+    local-write: ${IOT_LOCAL_WRITE:false}
     anonymous-read: ${IOT_ANONYMOUS_READ:false}
     legacy-tokens: ${IOT_LEGACY_TOKENS:true}
     admin-token: ${IOT_ADMIN_TOKEN:}

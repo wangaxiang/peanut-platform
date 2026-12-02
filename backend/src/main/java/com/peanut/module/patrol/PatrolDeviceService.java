@@ -177,7 +177,7 @@ public class PatrolDeviceService {
         }
         PatrolDevice drone = get(id);
         if (!"drone".equals(drone.deviceType()) || !"active".equals(drone.status())
-                || !"real".equals(drone.accessMode()) || !catalog.type(drone.deviceType()).enabled()) {
+                || !catalog.type(drone.deviceType()).enabled()) {
             throw conflict("请选择已启用的无人机，停用、维护中和退役设备不可下发");
         }
         if (drone.fieldId() != null && drone.fieldId() != fieldId) {
@@ -187,6 +187,7 @@ public class PatrolDeviceService {
             throw conflict("无人机离线，请等待设备上报");
         }
         if (requiresDock) {
+            if ("simulated".equals(drone.accessMode())) throw conflict("模拟巡田无需配置实机机库");
             if (drone.parentDeviceId() == null) {
                 throw conflict("自动起降任务需要先绑定机库");
             }

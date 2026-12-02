@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElEmpty, ElMessage, ElMessageBox, ElSkeleton, ElTabPane, ElTabs, ElTag } from 'element-plus'
 import PatrolDeviceMaintenance from '../components/PatrolDeviceMaintenance.vue'
-import IotAccessPanel from '../components/IotAccessPanel.vue'
 import DeviceWizard from '../components/DeviceWizard.vue'
 import DeviceHistory from '../components/DeviceHistory.vue'
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
@@ -95,7 +94,7 @@ watch(page,loadPanel)
       <div class="iot-actions"><a href="#/patrol/devices">返回设备管理</a>
         <el-button v-if="writable" :disabled="busy" @click="editing=true">编辑设备</el-button>
         <el-button v-if="writable" :disabled="busy" @click="toggleStatus">{{ row.status==='inactive'?'启用':'停用' }}</el-button>
-        <IotAccessPanel /></div>
+        </div>
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }} <el-button @click="refresh">重试</el-button></p>
     <ElSkeleton v-if="!row&&!error" :rows="5" />

@@ -6,10 +6,11 @@ import { getField } from '../api/fields'
 import { requestMessage } from '../api/patrol'
 import { compareTelemetry, exportTelemetry, getMetricDefinitions, iotRole, latestTelemetry,
   telemetryTable } from '../api/iot'
-import IotAccessPanel from '../components/IotAccessPanel.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import TelemetryChart from '../components/TelemetryChart.vue'
 
+const props=defineProps({fieldId:Number})
+let serial=new URLSearchParams(location.hash.split('?')[1]).get('serial')
 const ranges=[['1h','1 小时',1,'1m'],['6h','6 小时',6,'5m'],['24h','24 小时',24,'15m'],
   ['7d','7 天',168,'1h'],['30d','30 天',720,'6h']]
 const steps={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'6h':21600000,'1d':86400000}
@@ -19,7 +20,7 @@ const qualityLabels={good:'正常',suspect:'可疑',bad:'异常'}
 const preferenceKey='peanut.telemetry.preferences'
 let initial={}
 try { initial=JSON.parse(sessionStorage.getItem(preferenceKey))??{} } catch { /* optional session preference */ }
-const mode=ref('device'), field=ref(initial.field), source=ref(initial.source??'')
+const mode=ref('device'), field=ref(props.fieldId ?? initial.field), source=ref(initial.source??'')
 const selections=ref(initial.selections??[]), fields=ref([]), metricCodes=ref(initial.metrics??[])
 const preset=ref(initial.preset??'24h'), customStart=ref(initial.customStart??'')
 const customEnd=ref(initial.customEnd??''), interval=ref(initial.interval??'15m')
@@ -109,13 +110,15 @@ async function loadDirectory(keyword='') {
     latest.value={...latest.value,...Object.fromEntries(rows.map(row=>[row.id,row]))}
     if (mode.value==='device'&&!keyword) {
       selections.value=selections.value.filter(id=>rows.some(row=>row.id===id))
-      if(!initialized.value && rows.length) {
+      if((!initialized.value || !selections.value.length || serial) && rows.length) {
         const recent=rows.filter(row=>row.lastTelemetryAt).sort((a,b)=>Date.parse(b.lastTelemetryAt)-Date.parse(a.lastTelemetryAt))
-        selections.value=[(recent[0]??rows[0]).id]
+        const environmental=recent.find(row=>row.metricCodes.some(code=>/^(soil_|air_|rainfall_)/.test(code)))
+        selections.value=[(rows.find(row=>row.deviceSn===serial)??environmental??recent[0]??rows[0]).id]
+        serial=null
         initialized.value=true
       }
     }
-    if (!metricCodes.value.length && availableMetrics.value.length) metricCodes.value=[availableMetrics.value[0].code]
+    if (!metricCodes.value.length && availableMetrics.value.length) metricCodes.value=availableMetrics.value.slice(0,2).map(metric=>metric.code)
     directoryError.value=''
   } catch(error) {
     if(current===directoryRequest) directoryError.value=requestMessage(error,'无法读取设备或指标')
@@ -214,6 +217,7 @@ async function download() {
     ElMessage.success('已导出 CSV')
   } catch(error) { ElMessage.error(requestMessage(error,'导出失败')) }
 }
+watch(()=>props.fieldId,id=>{field.value=id;selections.value=[];metricCodes.value=[];initialized.value=false})
 watch([mode,field,source,iotRole],()=>loadDirectory())
 watch(availableMetrics,metrics=>{
   metricCodes.value=metricCodes.value.filter(code=>metrics.some(metric=>metric.code===code))
@@ -249,7 +253,7 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
   <main class="monitor-page iot-page telemetry-page">
     <header class="iot-heading">
       <div><h1>传感器监测</h1><p>查看田间实时指标、历史曲线和多地块对比。</p></div>
-      <IotAccessPanel />
+
     </header>
     <section class="monitor-panel telemetry-filters" aria-label="监测筛选">
       <label>对比方式<el-select class="botanical-select" :persistent="false" v-model="mode" aria-label="对比方式"><el-option value="device" label="按设备" /><el-option value="field" label="按地块" /></el-select></label>
@@ -275,7 +279,10 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
           <el-option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code" :label="metric.displayName" />
         </el-select>
       </label>
-      <label>时间范围<el-select class="botanical-select" :persistent="false" v-model="preset" aria-label="时间范围"><el-option v-for="item in ranges" :key="item[0]" :value="item[0]" :label="item[1]" /><el-option value="custom" label="自定义" /></el-select></label>
+      <div class="workbench-tabs range-tabs" aria-label="时间范围">
+        <button v-for="[key,label] in ranges" :key="key" type="button" :aria-pressed="preset===key" @click="preset=key">{{ label }}</button>
+        <button type="button" :aria-pressed="preset==='custom'" @click="preset='custom'">自定义</button>
+      </div>
       <template v-if="preset==='custom'">
         <label>开始时间<el-input v-model="customStart" type="datetime-local" aria-label="开始时间（北京时间）" /></label>
         <label>结束时间<el-input v-model="customEnd" type="datetime-local" aria-label="结束时间（北京时间）" /></label>

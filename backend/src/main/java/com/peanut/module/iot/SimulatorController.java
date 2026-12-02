@@ -28,6 +28,11 @@ class SimulatorController {
         this.jdbc=jdbc;
     }
 
+    @PostMapping("/kits/{fieldId}")
+    ApiResult<List<SimulatorService.Entry>> deploy(@PathVariable long fieldId,HttpServletRequest request) {
+        return ApiResult.ok(simulator.deploy(fieldId,access.actor(request)));
+    }
+
     @GetMapping("/templates")
     ApiResult<Map<String,Object>> templates(HttpServletRequest request) {
         access.actor(request);

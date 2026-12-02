@@ -36,8 +36,16 @@ services:
 
   emqx:
     image: emqx:5.6
-    ports: ["127.0.0.1:1883:1883", "127.0.0.1:18083:18083"]
-    volumes: ["emqx-data:/opt/emqx/data"]
+    ports: ["127.0.0.1:1883:1883", "127.0.0.1:18083:18083", "${IOT_MQTT_BIND:-127.0.0.1}:${IOT_MQTT_PUBLIC_PORT:-1884}:1884"]
+    environment:
+      EMQX_LISTENERS__TCP__HARDWARE__BIND: "0.0.0.0:1884"
+      EMQX_LISTENERS__TCP__HARDWARE__AUTHENTICATION: >-
+        [{"mechanism":"password_based","backend":"http","method":"post","url":"http://backend:8080/internal/mqtt/authenticate",
+          "headers":{"content-type":"application/json"},"body":{"username":"$${username}","clientId":"$${clientid}","password":"$${password}"}}]
+      EMQX_AUTHORIZATION__SOURCES: '[{"type":"file","enable":true,"path":"/opt/emqx/etc/peanut-hardware.acl"}]'
+    volumes:
+      - emqx-data:/opt/emqx/data
+      - ./infra/emqx.hardware.acl.conf:/opt/emqx/etc/peanut-hardware.acl:ro
     healthcheck:
       test: ["CMD", "/opt/emqx/bin/emqx", "ctl", "status"]
       start_period: 20s
@@ -83,6 +91,9 @@ services:
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       PATROL_IMAGE_DIRECTORY: /var/lib/peanut/patrol
       PATROL_ZONE: ${PATROL_ZONE:-Asia/Shanghai}
+      IOT_LOCAL_WRITE: ${IOT_LOCAL_WRITE:-false}
+      IOT_MQTT_PUBLIC_HOST: ${IOT_MQTT_PUBLIC_HOST:-}
+      IOT_MQTT_PUBLIC_PORT: ${IOT_MQTT_PUBLIC_PORT:-1884}
       IOT_ANONYMOUS_READ: ${IOT_ANONYMOUS_READ:-true}
       IOT_ADMIN_TOKEN: ${IOT_ADMIN_TOKEN:-}
       IOT_OPERATOR_TOKEN: ${IOT_OPERATOR_TOKEN:-}

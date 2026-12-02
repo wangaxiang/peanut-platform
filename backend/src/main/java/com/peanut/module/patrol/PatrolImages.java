@@ -78,8 +78,9 @@ class PatrolImages {
             try {
                 PatrolFlight flight = patrol.flight(job.id());
                 JsonNode capabilities = flight.droneDeviceId() == null ? null : devices.get(flight.droneDeviceId()).capabilities();
-                int red = capabilities == null ? 3 : capabilities.path("redBand").asInt(3);
-                int nir = capabilities == null ? 4 : capabilities.path("nirBand").asInt(4);
+                boolean demo=job.rawPath().startsWith("demo/");
+                int red = capabilities == null || demo ? 3 : capabilities.path("redBand").asInt(3);
+                int nir = capabilities == null || demo ? 4 : capabilities.path("nirBand").asInt(4);
                 result = ai.post().uri("/ndvi/process")
                         .body(Map.of("tif_path", job.rawPath(), "flight_id", job.id(),"red_band",red,"nir_band",nir))
                         .retrieve().body(JsonNode.class);

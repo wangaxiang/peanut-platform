@@ -9,6 +9,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 import rasterio
 from rasterio.errors import RasterioError
+from rasterio.features import bounds, geometry_mask
 from rasterio.transform import from_bounds
 from rasterio.warp import Resampling, reproject, transform_bounds
 
@@ -34,6 +35,38 @@ def image_path(relative: str, *, generated: bool = False) -> Path:
             or path.suffix.lower() not in {".tif", ".tiff"}):
         raise HTTPException(404, "GeoTIFF path not found in the image directory")
     return path
+
+
+class DemoRequest(BaseModel):
+    flight_id: int = Field(gt=0)
+    geometry: dict
+
+
+@router.post("/demo")
+def create_demo(request: DemoRequest):
+    geometry = request.geometry
+    if geometry.get("type") != "Polygon":
+        raise HTTPException(422, "Expected a field Polygon")
+    try:
+        west, south, east, north = bounds(geometry)
+        if not (-180 <= west < east <= 180 and -85 <= south < north <= 85):
+            raise ValueError("Invalid field bounds")
+        size = 160
+        transform = from_bounds(west, south, east, north, size, size)
+        inside = geometry_mask([geometry], (size, size), transform, invert=True)
+    except (TypeError, ValueError, RasterioError) as exc:
+        raise HTTPException(422, "Invalid field geometry") from exc
+    y, x = np.mgrid[0:size, 0:size] / size
+    ndvi = np.clip(0.58 + 0.26 * np.sin(x * 5) * np.cos(y * 4) - 0.20 * (x > 0.7), 0.12, 0.86)
+    red = np.where(inside, 0.11, NODATA).astype(np.float32)
+    nir = np.where(inside, 0.11 * (1 + ndvi) / (1 - ndvi), NODATA).astype(np.float32)
+    directory = IMAGE_DIRECTORY / "demo"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{request.flight_id}-{uuid4().hex}.tif"
+    with rasterio.open(path, "w", driver="GTiff", width=size, height=size, count=4,
+                       dtype="float32", crs="EPSG:4326", transform=transform, nodata=NODATA) as ds:
+        ds.write(np.stack([red, red, red, nir]))
+    return {"path": path.relative_to(IMAGE_DIRECTORY).as_posix()}
 
 
 @router.post("/process")

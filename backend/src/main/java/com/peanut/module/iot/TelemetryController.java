@@ -31,11 +31,11 @@ class TelemetryController {
 
     record Query(List<Long> deviceIds, Long fieldId, List<String> metrics, Instant start, Instant end,
                  String interval, String source) {}
-    record Latest(long id,String deviceName,Long fieldId,String fieldName,String source,boolean online,
+    record Latest(long id,String deviceName,String deviceSn,Long fieldId,String fieldName,String source,boolean online,
                   Instant lastSeenAt,Instant lastTelemetryAt, Integer sampleIntervalSeconds,
                   com.fasterxml.jackson.databind.JsonNode metrics, com.fasterxml.jackson.databind.JsonNode metricCodes) {
         static Latest of(PatrolDevice d) {
-            return new Latest(d.id(),d.deviceName(),d.fieldId(),d.fieldName(),d.accessMode(),d.online(),
+            return new Latest(d.id(),d.deviceName(),d.deviceSn(),d.fieldId(),d.fieldName(),d.accessMode(),d.online(),
                     d.lastSeenAt(),d.lastTelemetryAt(),d.sampleIntervalSeconds(),d.latestMetrics(),d.metricCodes());
         }
     }

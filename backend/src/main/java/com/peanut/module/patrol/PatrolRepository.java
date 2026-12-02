@@ -48,8 +48,8 @@ class PatrolRepository {
         this.json = json;
     }
 
-    Page<PatrolTask> tasks(Long fieldId, Pageable page) {
-        return page(TASK_COLUMNS, TASKS, "t", fieldId, page, this::taskRow);
+    Page<PatrolTask> tasks(Long fieldId, List<Long> fields, Pageable page) {
+        return page(TASK_COLUMNS, TASKS, "t", fieldId, fields, page, this::taskRow);
     }
 
     record LegacyBinding(long id, long fieldId, String fieldName, String taskName, String originalSerial,
@@ -61,19 +61,23 @@ class PatrolRepository {
                 (SELECT count(*) FROM patrol_flight p WHERE p.task_id=t.id) AS flight_count
                 """;
         return page(columns, TASKS + " AND t.drone_device_id IS NULL AND t.drone_sn IS NOT NULL", "t", fieldId,
-                page, (rs, row) -> new LegacyBinding(rs.getLong("id"), rs.getLong("field_id"), rs.getString("name"),
+                null, page, (rs, row) -> new LegacyBinding(rs.getLong("id"), rs.getLong("field_id"), rs.getString("name"),
                         rs.getString("task_name"), rs.getString("drone_sn"), rs.getString("status"),
                         rs.getBoolean("requires_dock"), rs.getLong("flight_count")));
     }
 
-    Page<PatrolFlight> flights(Long fieldId, boolean ndviOnly, Pageable page) {
+    Page<PatrolFlight> flights(Long fieldId, boolean ndviOnly, List<Long> fields, Pageable page) {
         String from = ndviOnly ? FLIGHTS + " AND p.status='done' AND p.ndvi_tile_url IS NOT NULL" : FLIGHTS;
-        return page(FLIGHT_COLUMNS, from, "p", fieldId, page, this::flightRow);
+        return page(FLIGHT_COLUMNS, from, "p", fieldId, fields, page, this::flightRow);
     }
 
-    private <T> Page<T> page(String columns, String from, String alias, Long fieldId, Pageable page, RowMapper<T> mapper) {
-        Map<String, Long> filter = fieldId == null ? Map.of() : Map.of("fieldId", fieldId);
-        String where = from + (fieldId == null ? "" : " AND " + alias + ".field_id = :fieldId");
+    private <T> Page<T> page(String columns, String from, String alias, Long fieldId, List<Long> fields, Pageable page, RowMapper<T> mapper) {
+        if (fields!=null && fields.isEmpty()) return Page.empty(page);
+        Map<String,Object> filter = new java.util.HashMap<>();
+        if (fieldId!=null) filter.put("fieldId",fieldId);
+        if (fields!=null) filter.put("fields",fields);
+        String where = from + (fieldId == null ? "" : " AND " + alias + ".field_id = :fieldId")
+                + (fields == null ? "" : " AND " + alias + ".field_id IN (:fields)");
         List<T> rows = jdbc.sql("SELECT " + columns + " " + where + " ORDER BY " + alias
                 + ".id DESC LIMIT :limit OFFSET :offset").params(filter)
                 .param("limit", page.getPageSize()).param("offset", page.getOffset()).query(mapper).list();

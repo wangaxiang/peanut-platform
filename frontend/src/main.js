@@ -12,6 +12,7 @@ import './styles.css'
 import './monitoring.css'
 import './styles/botanical.css'
 import './styles/command-center.css'
+import './styles/iot-workbenches.css'
 import App from './App.vue'
 
 const app = createApp({

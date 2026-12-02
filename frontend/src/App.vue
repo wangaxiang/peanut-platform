@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import { ArrowDown, Bell, ChatDotRound, Close, DataBoard, Document, Expand, Fold, Location, MapLocation, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
-import { alertStats } from './api/iot'
+import { alertStats, iotSession, resetIotSession } from './api/iot'
 import LoginView from './views/LoginView.vue'
 import CopilotConversation from './components/CopilotConversation.vue'
 import EmptyState from './components/common/EmptyState.vue'
@@ -16,18 +16,11 @@ const tabs = [
   { href: '#/knowledge', title: '知识问答', component: defineAsyncComponent(() => import('./views/KnowledgeChat.vue')) },
   { href: '#/knowledge/chunks', title: '知识库管理', component: defineAsyncComponent(() => import('./views/ChunkAdmin.vue')) },
 ]
-const FlightList = defineAsyncComponent(() => import('./views/FlightList.vue'))
-const SensorDashboard = defineAsyncComponent(() => import('./views/SensorDashboard.vue'))
 const patrolTabs = [
-  { href: '#/patrol/overview', title: '监测总览', component: defineAsyncComponent(() => import('./views/IotOverview.vue')) },
-  { href: '#/patrol/devices', title: '设备管理', component: defineAsyncComponent(() => import('./views/DeviceManagement.vue')) },
-  { href: '#/patrol/simulator', title: '模拟设备实验室', component: defineAsyncComponent(() => import('./views/SimulatorLab.vue')) },
-  { href: '#/patrol/alerts', title: '告警中心', component: defineAsyncComponent(() => import('./views/AlertCenter.vue')) },
-  { href: '#/patrol', title: '巡田任务', component: defineAsyncComponent(() => import('./views/PatrolTask.vue')) },
-  { href: '#/patrol/flights', title: '飞行记录', component: FlightList },
-  { href: '#/patrol/ndvi', title: 'NDVI 监测', component: FlightList, props: { ndviOnly: true } },
-  { href: '#/sensors', title: '传感器监测', component: defineAsyncComponent(() => import('./views/SensorMonitoring.vue')) },
-  { href: '#/patrol/sensors/legacy', title: '旧传感器趋势', component: SensorDashboard },
+  { href: '#/patrol/overview', title: '监测驾驶舱', component: defineAsyncComponent(() => import('./views/IotOverview.vue')) },
+  { href: '#/patrol/devices', title: '设备接入与模拟', component: defineAsyncComponent(() => import('./views/DeviceManagement.vue')) },
+  { href: '#/patrol/analytics', title: '曲线与告警', component: defineAsyncComponent(() => import('./views/IotAnalytics.vue')) },
+  { href: '#/patrol/missions', title: '无人机巡田', component: defineAsyncComponent(() => import('./views/PatrolMissions.vue')) },
 ]
 
 const hash = ref(window.location.hash)
@@ -85,9 +78,10 @@ async function loadHeader() {
 watch(() => ready.value && (!auth.enabled || !!auth.user), value => {
   if (value) {
     loadFieldChoices()
-    loadHeader()
+    iotSession().then(loadHeader, loadHeader)
   } else {
     drawer.value?.close()
+    resetIotSession()
     fieldChoices.value = []
   }
 })
@@ -154,19 +148,37 @@ const fieldRoute = computed(() => {
   const id = params.get('fieldId')
   return { initialFieldId: /^\d+$/.test(id) ? Number(id) : selectedField.value || undefined, initialDeviceLayer: params.get('devices') === '1' }
 })
-const NdviMap = defineAsyncComponent(() => import('./views/NdviMap.vue'))
-const DeviceDetail = defineAsyncComponent(() => import('./views/PatrolDeviceDetail.vue'))
-const ndviFlight = computed(() => /^#\/patrol\/ndvi\/(\d+)$/.exec(hash.value)?.[1])
-const deviceId = computed(() => /^#\/patrol\/devices\/(\d+)$/.exec(hash.value.split('?')[0])?.[1])
-const sensorSerial = computed(() => /^#\/sensors\/([A-Za-z0-9_-]{1,64})$/.exec(hash.value)?.[1])
-const patrolPage = computed(() => {
-  const route = ndviFlight.value ? '#/patrol/ndvi' : deviceId.value ? '#/patrol/devices'
-    : sensorSerial.value ? '#/patrol/sensors/legacy' : hash.value.split('?')[0]
-  return patrolTabs.find(tab => tab.href === route)
-})
+const patrolPage = computed(() => patrolTabs.find(tab => tab.href === hash.value.split('?')[0]))
+function compatibleRoute(value) {
+  const [path, search] = value.split('?')
+  const params = new URLSearchParams(search)
+  const device = /^#\/patrol\/devices\/(\d+)$/.exec(path)
+  const ndvi = /^#\/patrol\/ndvi\/(\d+)$/.exec(path)
+  const sensor = /^#\/sensors\/([A-Za-z0-9_-]{1,64})$/.exec(path)
+  let target = path
+  if (device) {
+    target = '#/patrol/devices'
+    params.set('deviceId', device[1])
+  } else if (path === '#/patrol/simulator') {
+    target = '#/patrol/devices'
+    params.set('source', 'simulated')
+  } else if (sensor || ['#/sensors','#/patrol/sensors/legacy','#/patrol/alerts'].includes(path)) {
+    target = '#/patrol/analytics'
+    if (path.endsWith('/alerts')) params.set('view','alerts')
+    if (sensor) params.set('serial',sensor[1])
+  } else if (ndvi || ['#/patrol','#/patrol/flights','#/patrol/ndvi'].includes(path)) {
+    target = '#/patrol/missions'
+    if (path.includes('/flights') || path.includes('/ndvi')) params.set('view','flights')
+    if (ndvi) params.set('flightId',ndvi[1])
+    if (path === '#/patrol/ndvi') params.set('ndvi','1')
+  }
+  return target === path ? value : target + (params.size ? '?' + params : '')
+}
 const current = computed(() => tabs.find(tab => tab.href === (patrolPage.value ? '#/patrol/overview' : hash.value.split('?')[0])) ?? tabs[0])
 function updateHash() {
-  hash.value = window.location.hash
+  const route = compatibleRoute(window.location.hash)
+  if (route !== window.location.hash) history.replaceState(history.state, '', route)
+  hash.value = route
   const id = new URLSearchParams(hash.value.split('?')[1]).get('fieldId')
   if (id && /^[0-9]+$/.test(id)) selectedField.value = Number(id)
   if (patrolPage.value) patrolExpanded.value = true
@@ -245,12 +257,7 @@ onBeforeUnmount(() => {
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView }">
-        <template v-if="patrolPage">
-          <NdviMap v-if="ndviFlight" :key="ndviFlight" :flight-id="ndviFlight" />
-          <DeviceDetail v-else-if="deviceId" :key="hash" :device-id="deviceId" />
-          <SensorDashboard v-else-if="sensorSerial" :key="sensorSerial" :initial-serial="sensorSerial" />
-          <component v-else :is="patrolPage.component" :key="patrolPage.href" v-bind="patrolPage.props" />
-        </template>
+        <component v-if="patrolPage" :is="patrolPage.component" :key="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" />
         <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :key="hash" :dark="dark"
                  @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"

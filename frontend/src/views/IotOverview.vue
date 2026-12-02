@@ -1,18 +1,21 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Bell, Box, CircleCheck, CircleClose, Tools } from '@element-plus/icons-vue'
+import { Bell, Box, CircleCheck, CircleClose, Connection, MagicStick, Tools } from '@element-plus/icons-vue'
 import { ElDrawer, ElEmpty, ElSkeleton } from 'element-plus'
 import StatCard from '../components/common/StatCard.vue'
 import DeviceStatusTag from '../components/common/DeviceStatusTag.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
-import IotAccessPanel from '../components/IotAccessPanel.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
-import { canEditIot, getDeviceMap, getDeviceTypes, getIotOverview, iotRole } from '../api/iot'
+import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, iotRole, isIotAdmin } from '../api/iot'
 import { deviceStatuses } from '../api/devices'
 import { formatTime, requestMessage } from '../api/patrol'
 
-const filters=reactive({fieldId:undefined,deviceType:'',source:'',hours:24})
+import { useStompClient } from '../composables/useStompClient'
+const props=defineProps({fieldId:Number})
+const readings=ref(null)
+let socket, noticeTimer
+const filters=reactive({fieldId:props.fieldId,deviceType:'',source:'',hours:24})
 const summary=ref(null), spatial=ref(null), types=ref([])
 const summaryError=ref(''), mapError=ref(''), typeError=ref('')
 const loading=ref(true), selected=ref(null), drawer=ref(false), mapPage=ref(1)
@@ -25,7 +28,7 @@ const cards=computed(()=>summary.value?[
   {title:'设备总数',icon:Box,tone:'blue',value:summary.value.total,url:link('devices')},
   {title:'在线设备',icon:CircleCheck,tone:'green',value:summary.value.online,url:link('devices',{online:true})},
   {title:'离线设备',icon:CircleClose,tone:'amber',value:summary.value.offline,url:link('devices',{online:false})},
-  {title:'活动告警',icon:Bell,tone:'rose',value:summary.value.activeAlerts,url:link('alerts',{status:'open'})},
+  {title:'活动告警',icon:Bell,tone:'rose',value:summary.value.activeAlerts,url:link('analytics',{view:'alerts',status:'open'})},
   {title:'维护中',icon:Tools,tone:'violet',value:summary.value.maintenance,url:link('devices',{status:'maintenance'})},
 ]:[])
 function parameters() {
@@ -55,21 +58,39 @@ async function loadTypes() {
 }
 function choose(id) {
   selected.value=id
-  drawer.value=true
+  readings.value=null
+  getDeviceDetail(id).then(result=>{if(selected.value===id) readings.value=result.device.latestMetrics},()=>{})
   const index=spatial.value.devices.findIndex(row=>row.id===id)
   if(index>=0) mapPage.value=1+Math.floor(index/8)
 }
+function connect() {
+  socket?.deactivate()
+  const id=filters.fieldId
+  const topics=id?['/topic/iot/field/'+id+'/telemetry','/topic/iot/field/'+id+'/alerts']:['/topic/iot/alerts']
+  if(!id&&selected.value) topics.push('/topic/iot/device/'+selected.value+'/status')
+  socket=useStompClient(topics,frame=>{
+    const notice=JSON.parse(frame.body)
+    if(notice.deviceId===selected.value&&notice.metrics) readings.value=notice.metrics
+    if(!noticeTimer) noticeTimer=setTimeout(()=>{noticeTimer=undefined;refresh()},1100)
+  })
+  socket.activate()
+}
+watch(()=>props.fieldId,id=>{filters.fieldId=id})
+watch([()=>filters.fieldId,selected],connect)
 watch(filters,()=>{mapPage.value=1;refresh()})
 watch(iotRole,()=>{loadTypes();refresh()})
-onMounted(()=>{loadTypes();refresh();timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
-onBeforeUnmount(()=>{request++;clearInterval(timer)})
+onMounted(()=>{loadTypes();refresh();connect();timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
+onBeforeUnmount(()=>{request++;clearInterval(timer);clearTimeout(noticeTimer);socket?.deactivate()})
 </script>
 
 <template>
-  <main class="monitor-page iot-page ops-page">
-    <header class="iot-heading ops-hero">
-      <div><h1>农业物联网监测中心</h1><p>查看田间设备、环境数据和运维动态。</p></div>
-      <div class="iot-actions"><a v-if="canEditIot" :href="link('devices',{add:'1'})">添加设备</a><IotAccessPanel /></div>
+  <main class="monitor-page iot-page ops-page iot-workbench dashboard-workbench">
+    <header class="workbench-hero ops-hero">
+      <div><h1>监测驾驶舱</h1><p>地块设备、环境读数与告警动态集中查看。</p></div>
+      <div class="iot-actions">
+        <a v-if="canEditIot" :href="link('devices',{add:'1'})"><Connection />接入实机</a>
+        <a v-if="isIotAdmin" class="kit-button" :href="link('devices',{kit:'1'})"><MagicStick />开启模拟</a>
+      </div>
     </header>
     <section class="monitor-panel ops-filters" aria-label="总览筛选">
       <label>地块<PatrolFieldSelect v-model="filters.fieldId" label="总览地块" popper-class="ops-options" /></label>
@@ -102,7 +123,16 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
         <ElSkeleton v-else-if="loading&&!spatial" :rows="5" />
         <ElEmpty v-else-if="spatial&&!spatial.devices.length&&!spatial.fields.length" description="暂无匹配的设备和地块" />
         <template v-else-if="spatial">
-          <DeviceLocationMap :fields="spatial.fields" :devices="spatial.devices" :selected-id="selected" @select="choose" />
+          <div class="dashboard-map">
+            <DeviceLocationMap :fields="spatial.fields" :devices="spatial.devices" :selected-id="selected" @select="choose" />
+            <div v-if="selectedRow" class="device-map-bubble" aria-live="polite">
+              <div class="workbench-section-head"><strong>{{ selectedRow.name }}</strong><el-button link @click="selected=null;drawer=false">关闭</el-button></div>
+              <SimulationBadge v-if="selectedRow.source==='simulated'" />
+              <ul v-if="readings&&Object.keys(readings).length"><li v-for="(reading,code) in readings" :key="code">{{ code }} <strong>{{ reading.value }} {{ reading.unit }}</strong></li></ul>
+              <p v-else>暂无设备读数</p><el-button link type="primary" @click="drawer=true">打开设备摘要</el-button>
+            </div>
+          </div>
+          <p class="dashboard-map-legend"><span class="real-dot"></span>真实设备 <span class="sim-dot"></span>模拟设备</p>
           <a class="field-map-link" :href="filters.fieldId ? `#/fields?fieldId=${filters.fieldId}&devices=1` : '#/fields?devices=1'">在农田地图查看设备图层</a>
           <p class="ops-muted">带虚线的图标使用地块参考位置。</p>
           <p v-if="spatial.truncated" class="ops-muted">地图显示前 500 台设备。可缩小筛选范围，或<a :href="link('devices')">打开完整台账</a>。</p>
@@ -133,7 +163,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer)})
       <section class="monitor-panel ops-section">
         <h2>最近告警</h2><p v-if="!summary.alerts.length" class="ops-muted">所选时段暂无告警。</p>
         <ul class="ops-list"><li v-for="row in summary.alerts" :key="row.id">
-          <a :href="link('alerts',{alertId:row.id})">{{ row.title }}</a>
+          <a :href="link('analytics',{view:'alerts',alertId:row.id})">{{ row.title }}</a>
           <span>{{ severity[row.severity] }} · {{ formatTime(row.time) }}</span>
           <SimulationBadge v-if="row.source==='simulated'" /></li></ul>
       </section>

@@ -79,3 +79,11 @@ export const getDeviceRaw = (id,page) => client.get('/iot/devices/'+id+'/telemet
 export const getDeviceEvents = (id,page) => client.get('/iot/devices/'+id+'/events',{params:{page}}).then(data)
 export const applyDeviceBatch = body => client.post('/patrol/devices/batch',body).then(data)
 export const rotateDeviceCredential = id => client.post('/patrol/devices/'+id+'/credentials/rotate').then(data)
+
+export function resetIotSession() {
+  role.value = ''
+  fields.value = null
+  accessToken = ''
+}
+export const deploySimulatorKit = fieldId => client.post('/iot/simulator/kits/' + fieldId).then(data)
+export const getDeviceConnection = id => client.post('/patrol/devices/' + id + '/connection').then(data)

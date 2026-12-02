@@ -23,7 +23,7 @@ function render() {
   const datasets=props.series.map((series,index) => ({
     label:series.label, data:series.data, borderColor:colors[index%colors.length],
     backgroundColor:colors[index%colors.length], borderDash:series.simulated?[6,4]:[],
-    pointRadius:series.data.length<=24 ? 2 : 0, pointHitRadius:8, borderWidth:2, spanGaps:false,
+    pointRadius:series.data.length<=24 ? 2 : 0, pointHitRadius:8, borderWidth:2, spanGaps:false, cubicInterpolationMode:'monotone',
   }))
   for (const { name, value } of props.series.flatMap(series=>series.thresholds).filter((t,index,all)=>
     all.findIndex(item=>item.name===t.name && item.value===t.value)===index)) {

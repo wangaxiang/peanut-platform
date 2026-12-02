@@ -112,7 +112,8 @@ class PatrolMqtt implements MqttCallback {
             return;
         }
         if ("iot".equals(parts[0]) || "sensor".equals(parts[0])) {
-            telemetry.accept(parts[1],parts[2],data,"sensor".equals(parts[0]));
+            var accepted=telemetry.accept(parts[1],parts[2],data,"sensor".equals(parts[0]));
+            if (accepted!=null && "status".equals(parts[2])) finishDrone(accepted,data);
             return;
         }
         PatrolDevice device = devices.report(parts[0],parts[1],data);
@@ -120,6 +121,10 @@ class PatrolMqtt implements MqttCallback {
             LOG.debug("Ignored patrol telemetry for {}",topic);
             return;
         }
+        finishDrone(device,data);
+    }
+
+    private void finishDrone(PatrolDevice device,JsonNode data) {
         if (!"drone".equals(device.deviceType()) || !data.path("flightId").isIntegralNumber()
                 || !data.path("flightId").canConvertToLong()) {
             return;

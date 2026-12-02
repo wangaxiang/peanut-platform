@@ -33,9 +33,10 @@ class PatrolService {
     private final PatrolDeviceService devices;
     private final TransactionTemplate transactions;
     private final IotCatalog catalog;
+    private final PatrolDemo demo;
 
     PatrolService(PatrolRepository repository, PatrolMqtt mqtt, PatrolDeviceRepository registry,
-            PatrolDeviceService devices, TransactionTemplate transactions, IotCatalog catalog,
+            PatrolDeviceService devices, TransactionTemplate transactions, IotCatalog catalog, PatrolDemo demo,
             @Value("${patrol.zone}") String zone) {
         this.repository = repository;
         this.mqtt = mqtt;
@@ -44,6 +45,7 @@ class PatrolService {
         this.devices = devices;
         this.transactions = transactions;
         this.catalog = catalog;
+        this.demo = demo;
     }
 
     @Transactional
@@ -99,8 +101,17 @@ class PatrolService {
             return flight(id);
         }
         try {
-            mqtt.publish(dispatch.task(), dispatch.serial(), id);
+            if ("simulated".equals(dispatch.drone().accessMode())) {
+                String image=demo.generate(dispatch.task().fieldId(),id);
+                repository.handleDroneReport(id,dispatch.drone().id(),dispatch.drone().deviceSn(),"done",image,null);
+                return flight(id);
+            }
+            mqtt.publish(dispatch.task(), dispatch.drone().deviceSn(), id);
         } catch (Exception e) {
+            if ("simulated".equals(dispatch.drone().accessMode())) {
+                repository.dispatchFailed(id,"演示影像生成失败");
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"演示影像生成失败，请重试",e);
+            }
             repository.dispatchFailed(id,"MQTT 指令未确认，请查询设备状态");
             LOG.warn("MQTT dispatch failed for flight {}", id, e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "MQTT 指令未确认，请查询设备状态");
@@ -117,13 +128,13 @@ class PatrolService {
         }
         PatrolTask task = task(flight.taskId());
         PatrolDevice drone = devices.requireDrone(flight.droneDeviceId(),task.fieldId(),task.requiresDock());
-        if (!mqtt.connected()) {
+        if ("real".equals(drone.accessMode()) && !mqtt.connected()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MQTT 未连接，请稍后重试");
         }
         if (!repository.startFlight(id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "仅启用任务的待起飞记录可下发");
         }
-        return new Dispatch(task,drone.deviceSn());
+        return new Dispatch(task,drone);
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -167,7 +178,7 @@ class PatrolService {
         return repository.flight(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "飞行记录不存在"));
     }
 
-    private PatrolTask task(long id) {
+    PatrolTask task(long id) {
         return repository.task(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "巡田任务不存在"));
     }
 
@@ -220,5 +231,5 @@ class PatrolService {
             @Size(max = 50) String scheduleCron, Instant scheduledAt,
             @NotNull @Positive Long droneDeviceId, @Null String droneSn, boolean requiresDock, @NotNull JsonNode routeGeojson) {}
 
-    private record Dispatch(PatrolTask task, String serial) {}
+    private record Dispatch(PatrolTask task, PatrolDevice drone) {}
 }
