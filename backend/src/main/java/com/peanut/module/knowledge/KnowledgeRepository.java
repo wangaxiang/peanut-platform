@@ -33,15 +33,20 @@ class KnowledgeRepository {
     }
 
     Page<Chunk> chunks(Pageable page, String keyword, String category, String variety, String growthStage) {
+        return chunks(page, keyword, category, variety, growthStage, null);
+    }
+
+    Page<Chunk> chunks(Pageable page, String keyword, String category, String variety, String growthStage, Long documentId) {
         String condition = """
                  WHERE (coalesce(source_title, '') ILIKE :keyword ESCAPE '!' OR content ILIKE :keyword ESCAPE '!')
                    AND coalesce(metadata->>'category', '') ILIKE :category ESCAPE '!'
                    AND coalesce(metadata->>'variety', '') ILIKE :variety ESCAPE '!'
                    AND coalesce(metadata->>'growthStage', '') ILIKE :stage ESCAPE '!'
-                """;
-        Map<String, Object> parameters = Map.of("limit", page.getPageSize(), "offset", page.getOffset(),
-                "keyword", pattern(keyword), "category", pattern(category),
-                "variety", pattern(variety), "stage", pattern(growthStage));
+                """ + (documentId == null ? "" : " AND document_id=:documentId ");
+        var parameters = new MapSqlParameterSource("limit", page.getPageSize()).addValue("offset", page.getOffset())
+                .addValue("keyword", pattern(keyword)).addValue("category", pattern(category))
+                .addValue("variety", pattern(variety)).addValue("stage", pattern(growthStage));
+        if (documentId != null) parameters.addValue("documentId", documentId);
         List<Chunk> chunks = jdbc.query("""
                 SELECT id, source_title, content, metadata, created_at FROM knowledge_chunk
                 """ + condition + """

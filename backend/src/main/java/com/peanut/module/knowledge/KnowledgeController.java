@@ -86,7 +86,7 @@ class KnowledgeController {
         return ApiResult.ok(null);
     }
 
-    private void requireAdmin(HttpServletRequest request) {
+    void requireAdmin(HttpServletRequest request) {
         var user = AuthHttp.user(request);
         if (user != null) {
             if ("ADMIN".equals(user.role())) return;

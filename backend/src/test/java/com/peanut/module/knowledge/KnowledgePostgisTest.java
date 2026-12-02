@@ -4,6 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import java.nio.file.Files;
+import java.nio.charset.Charset;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -220,13 +225,11 @@ class KnowledgePostgisTest {
 
     @Test
     void importsPdfAndZipDocumentsAndReportsUnreadableEntries() throws Exception {
-        when(model.embed(any())).thenAnswer(call -> {
-            KnowledgeModels.ChunkRequest chunk = call.getArgument(0);
-            return jdbc.queryForObject("""
-                    INSERT INTO knowledge_chunk (source_title, content, metadata)
-                    VALUES (?, ?, CAST(? AS jsonb)) RETURNING id
-                    """, Long.class, chunk.sourceTitle(), chunk.content(), json.writeValueAsString(chunk.metadata()));
-        });
+        stubVectors();
+        doAnswer(call -> {
+            Files.writeString(call.getArgument(1), "Peanut growth field guide");
+            return null;
+        }).when(model).extract(any(), any(), any());
 
         MockMultipartFile pdf = new MockMultipartFile("file", "field-guide.pdf", "application/pdf", pdfWithText());
         http.perform(multipart("/api/knowledge/chunks/import/file").file(pdf).header(ADMIN, TOKEN))
@@ -255,11 +258,13 @@ class KnowledgePostgisTest {
                 SELECT metadata->>'archiveEntry' FROM knowledge_chunk WHERE source_title = '花生苗期记录'
                 """, String.class)).isEqualTo("农技/作业计划.docx");
         assertThat(jdbc.queryForObject("SELECT content FROM knowledge_chunk WHERE source_title = '花生苗期记录'",
-                String.class)).isEqualTo("花生苗期记录");
+                String.class)).contains("【资料：花生苗期记录｜章节：正文】", "花生苗期记录");
     }
 
     @Test
-    void explainsThatImageOnlyPdfNeedsOcr() throws Exception {
+    void reportsScanWithNoRecognizableText() throws Exception {
+        doAnswer(call -> { throw new IllegalArgumentException("OCR 未识别到文字"); })
+                .when(model).extract(any(), any(), any());
         byte[] emptyPdf;
         try (var pdf = new PDDocument(); var buffer = new ByteArrayOutputStream()) {
             pdf.addPage(new PDPage());
@@ -272,6 +277,88 @@ class KnowledgePostgisTest {
                 .andExpect(jsonPath("$.data.successCount").value(0))
                 .andExpect(jsonPath("$.data.failedFiles").value(1))
                 .andExpect(jsonPath("$.data.files[0].message", org.hamcrest.Matchers.containsString("OCR")));
+    }
+
+
+    @Test
+    void importsMoreThanOneHundredPdfChunksInBatchesAndDeduplicatesByContent() throws Exception {
+        String title = "试验花生多页管理手册";
+        String extracted = title + "\n" + java.util.stream.IntStream.range(0, 210)
+                .mapToObj(index -> "## 第 " + index + " 章\n" + ("编号 " + index + " 花育25号花针期进行灌溉管理。").repeat(30))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        var batchSizes = new java.util.ArrayList<Integer>();
+        when(model.vectors(any())).thenAnswer(call -> {
+            List<String> input = call.getArgument(0);
+            batchSizes.add(input.size());
+            return input.stream().map(ignored -> vector()).toList();
+        });
+        doAnswer(call -> {
+            Files.writeString(call.getArgument(1), extracted);
+            return null;
+        }).when(model).extract(any(), any(), any());
+        var file = new MockMultipartFile("file", "大田手册.pdf", "application/pdf", pdfWithText());
+        String response = http.perform(multipart("/api/knowledge/chunks/import/file").file(file).header(ADMIN, TOKEN))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        int chunks = json.readTree(response).path("data").path("successCount").asInt();
+        assertThat(chunks).isGreaterThan(100);
+        assertThat(batchSizes).hasSizeGreaterThan(5).allSatisfy(size -> assertThat(size).isBetween(1, 24));
+        assertThat(batchSizes.stream().mapToInt(Integer::intValue).sum()).isEqualTo(chunks);
+
+        http.perform(multipart("/api/knowledge/chunks/import/file").file(file).header(ADMIN, TOKEN))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.successCount").value(0));
+        assertThat(jdbc.queryForObject("SELECT count(DISTINCT content_hash) FROM knowledge_chunk WHERE source_title=?",
+                Integer.class, title)).isEqualTo(chunks);
+        assertThat(jdbc.queryForObject("SELECT metadata->>'variety' FROM knowledge_chunk WHERE source_title=? LIMIT 1",
+                String.class, title)).isEqualTo("花育25号");
+    }
+
+    @Test
+    void importsGbkAndExcelAndDeletesOnlyTheSelectedDocument() throws Exception {
+        stubVectors();
+        var text = new MockMultipartFile("file", "gbk.txt", "text/plain",
+                "花生花针期水肥管理\n花育25号开花下针期根据墒情灌溉。".getBytes(Charset.forName("GBK")));
+        http.perform(multipart("/api/knowledge/chunks/import/file").file(text).header(ADMIN, TOKEN))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.successCount").value(1));
+
+        try (var workbook = new org.apache.poi.xssf.usermodel.XSSFWorkbook(); var bytes = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("田间参数");
+            var head = sheet.createRow(0);
+            head.createCell(0).setCellValue("品种");
+            head.createCell(1).setCellValue("行距");
+            var row = sheet.createRow(1);
+            row.createCell(0).setCellValue("花育25号");
+            row.createCell(1).setCellValue(30);
+            workbook.write(bytes);
+            var excel = new MockMultipartFile("file", "田间参数.xlsx", "application/octet-stream", bytes.toByteArray());
+            http.perform(multipart("/api/knowledge/chunks/import/file").file(excel).header(ADMIN, TOKEN))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.successCount").value(1));
+        }
+
+        long documentId = jdbc.queryForObject("SELECT id FROM knowledge_document WHERE title='田间参数.xlsx'", Long.class);
+        assertThat(jdbc.queryForObject("SELECT content FROM knowledge_chunk WHERE document_id=?", String.class, documentId))
+                .contains("品种：花育25号；行距：30");
+        http.perform(put("/api/knowledge/documents/{id}", documentId).header(ADMIN, TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"花生田间参数表\"}"))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT content FROM knowledge_chunk WHERE document_id=?", String.class, documentId))
+                .startsWith("【资料：花生田间参数表｜章节：田间参数】");
+        http.perform(delete("/api/knowledge/documents/{id}", documentId)).andExpect(status().isUnauthorized());
+        http.perform(delete("/api/knowledge/documents/{id}", documentId).header(ADMIN, TOKEN)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM knowledge_chunk WHERE document_id=?", Integer.class, documentId))
+                .isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM knowledge_chunk WHERE source_title='花生花针期水肥管理'",
+                Integer.class)).isEqualTo(1);
+    }
+
+    private void stubVectors() {
+        when(model.vectors(any())).thenAnswer(call -> {
+            List<String> input = call.getArgument(0);
+            return input.stream().map(ignored -> vector()).toList();
+        });
+    }
+
+    private static String vector() {
+        return "[1," + "0,".repeat(1534) + "0]";
     }
 
     private static byte[] pdfWithText() throws Exception {
@@ -291,11 +378,11 @@ class KnowledgePostgisTest {
     }
 
     private static byte[] wordWithText() throws Exception {
-        return zip(Map.of("word/document.xml", """
-                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                  <w:body><w:p><w:r><w:t>花生苗期记录</w:t></w:r></w:p></w:body>
-                </w:document>
-                """.getBytes(StandardCharsets.UTF_8)));
+        try (var document = new org.apache.poi.xwpf.usermodel.XWPFDocument(); var bytes = new ByteArrayOutputStream()) {
+            document.createParagraph().createRun().setText("花生苗期记录");
+            document.write(bytes);
+            return bytes.toByteArray();
+        }
     }
 
     private static byte[] zip(Map<String, byte[]> entries) throws Exception {

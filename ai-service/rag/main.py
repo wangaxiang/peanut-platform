@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
 from ndvi_processor.api import router as ndvi_router
+from rag.document_io import router as document_router
 
 log = logging.getLogger(__name__)
 model_lock = RLock()
@@ -48,6 +49,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Peanut Knowledge Service", lifespan=lifespan)
 app.include_router(ndvi_router)
+app.include_router(document_router)
 
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
@@ -146,6 +148,39 @@ def embed(chunk: KnowledgeChunk) -> dict[str, int]:
     except Exception as error:
         log.exception("Knowledge embedding failed")
         raise HTTPException(503, "知识向量化服务暂不可用") from error
+
+
+@app.post("/embed/batch")
+def embed_batch(contents: Annotated[list[Content], Field(min_length=1, max_length=32)]):
+    with model_lock:
+        vectors = embedding_model().embed_documents(contents)
+    return {"vectors": [Vector(padded_embedding(values)).to_text() for values in vectors]}
+
+
+class SearchRequest(BaseModel):
+    question: Question
+    variety: Annotated[str, StringConstraints(max_length=100)] = ""
+    growth_stage: Annotated[str, StringConstraints(max_length=100)] = ""
+
+
+@app.post("/retrieve")
+def search(request: SearchRequest):
+    query = " ".join(part for part in (request.variety.strip(), request.growth_stage.strip(), request.question) if part)
+    vector = encode(query)
+    with closing(database()) as conn, conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT c.id, COALESCE(d.title, c.source_title), c.content,
+                   1 - (c.embedding <=> %(vector)s::vector)
+              FROM knowledge_chunk c LEFT JOIN knowledge_document d ON d.id=c.document_id
+             WHERE c.embedding IS NOT NULL
+             ORDER BY (c.embedding <=> %(vector)s::vector) + 0, c.id
+             LIMIT %(limit)s
+            """,
+            {"vector": vector, "limit": TOP_K},
+        )
+        return {"hits": [{"id": row[0], "sourceTitle": row[1], "content": row[2], "score": row[3]}
+                         for row in cursor.fetchall()]}
 
 
 @app.put("/embed/{chunk_id}")

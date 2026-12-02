@@ -3,6 +3,13 @@ package com.peanut.module.knowledge;
 import static com.peanut.module.knowledge.KnowledgeModels.*;
 
 import java.net.http.HttpClient;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.MediaType;
 import java.time.Duration;
 import java.util.Map;
 
@@ -20,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException;
 class KnowledgeModelClient {
     private final RestClient client;
     private final ObjectMapper json;
+    private final RestClient documentClient;
 
     KnowledgeModelClient(@Value("${ai-service.base-url}") String url, ObjectMapper json) {
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
@@ -27,6 +35,9 @@ class KnowledgeModelClient {
         factory.setReadTimeout(Duration.ofSeconds(285));
         this.client = RestClient.builder().baseUrl(url).requestFactory(factory).build();
         this.json = json;
+        var documentFactory = new JdkClientHttpRequestFactory(http);
+        documentFactory.setReadTimeout(Duration.ofMinutes(40));
+        this.documentClient = RestClient.builder().baseUrl(url).requestFactory(documentFactory).build();
     }
 
     long embed(ChunkRequest chunk) {
@@ -50,6 +61,49 @@ class KnowledgeModelClient {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "本地知识模型暂不可用，请稍后重试", error);
         }
     }
+
+    List<String> vectors(List<String> contents) {
+        var result = post("/embed/batch", contents, BatchVectors.class);
+        if (result == null || result.vectors() == null || result.vectors().size() != contents.size()) {
+            throw unavailable("向量服务返回的批次大小不一致");
+        }
+        return result.vectors();
+    }
+
+    SearchHits search(String question, String variety, String stage) {
+        return post("/retrieve", Map.of("question", question, "variety", variety, "growth_stage", stage),
+                SearchHits.class);
+    }
+
+    void extract(Path source, Path destination, String format) throws IOException {
+        transfer(documentClient.post().uri("/documents/extract?file_format={format}", format)
+                .contentType(MediaType.APPLICATION_OCTET_STREAM).body(new FileSystemResource(source)), destination);
+    }
+
+    void fetch(String url, Path destination) throws IOException {
+        transfer(client.post().uri("/documents/web").contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("url", url)), destination);
+    }
+
+    private void transfer(RestClient.RequestBodySpec request, Path destination) throws IOException {
+        try {
+            request.exchange((sent, response) -> {
+                if (!response.getStatusCode().is2xxSuccessful()) {
+                    String detail = json.readTree(response.getBody()).path("detail").asText("无法提取资料");
+                    throw new IllegalArgumentException(detail);
+                }
+                Files.copy(response.getBody(), destination, StandardCopyOption.REPLACE_EXISTING);
+                return null;
+            });
+        } catch (RestClientException error) {
+            if (error.getCause() instanceof IOException io) throw io;
+            throw new IOException("本地文档解析服务暂不可用", error);
+        }
+    }
+
+    record BatchVectors(List<String> vectors) {}
+    record Hit(long id, String sourceTitle, String content, double score) {}
+    record SearchHits(List<Hit> hits) {}
 
     private Map<String, Object> chunkBody(ChunkRequest chunk) {
         return Map.of("source_title", chunk.sourceTitle().strip(), "content", chunk.content().strip(),

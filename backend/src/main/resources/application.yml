@@ -13,8 +13,8 @@ spring:
     check-template-location: false
   servlet:
     multipart:
-      max-file-size: 20MB
-      max-request-size: 21MB
+      max-file-size: 100MB
+      max-request-size: 100MB
   task:
     scheduling:
       pool:

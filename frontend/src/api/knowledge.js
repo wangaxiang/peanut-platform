@@ -12,14 +12,27 @@ export const getCitation = id => client.get(`/knowledge/citations/${id}`).then(d
 export const updateChunk = (id, body, token) =>
   client.put(`/knowledge/chunks/${id}`, body, { headers: admin(token), timeout: 90000 }).then(data)
 export const deleteChunk = (id, token) => client.delete(`/knowledge/chunks/${id}`, { headers: admin(token) }).then(data)
-function uploadKnowledge(path, file, token, timeout) {
+export const getDocuments = (page, token, keyword) =>
+  client.get('/knowledge/documents', { params: { page, size: 20, keyword }, headers: admin(token) }).then(data)
+export const getDocumentChunks = (id, page, token) =>
+  client.get(`/knowledge/documents/${id}/chunks`, { params: { page, size: 20 }, headers: admin(token) }).then(data)
+export const renameDocument = (id, title, token) =>
+  client.put(`/knowledge/documents/${id}`, { title }, { headers: admin(token) }).then(data)
+export const deleteDocument = (id, token) =>
+  client.delete(`/knowledge/documents/${id}`, { headers: admin(token) }).then(data)
+export function previewKnowledgeFile(file, tags, token, onUploadProgress) {
   const form = new FormData()
   form.append('file', file)
-  return client.post(path, form, { headers: admin(token), timeout }).then(data)
+  for (const [key, value] of Object.entries(tags)) form.append(key, value)
+  return client.post('/knowledge/imports', form, { headers: admin(token), timeout: 180000, onUploadProgress }).then(data)
 }
-export const importChunks = (file, token) =>
-  uploadKnowledge('/knowledge/chunks/import', file, token, 150000)
-export const importKnowledgeFile = (file, token) =>
-  uploadKnowledge('/knowledge/chunks/import/file', file, token, 300000)
+export const previewKnowledgeInput = (input, token) =>
+  client.post('/knowledge/imports', input, { headers: admin(token), timeout: 90000 }).then(data)
+export const getKnowledgeImport = (id, token) =>
+  client.get(`/knowledge/imports/${id}`, { headers: admin(token) }).then(data)
+export const confirmKnowledgeImport = (id, overwrite, token) =>
+  client.post(`/knowledge/imports/${id}/confirm`, { overwrite }, { headers: admin(token) }).then(data)
+export const searchKnowledge = (body, token) =>
+  client.post('/knowledge/retrieve', body, { headers: admin(token), timeout: 90000 }).then(data)
 export const getReportPdf = url => client.get(url, { baseURL: '', responseType: 'blob' }).then(response => response.data)
 export const generateGrowthReport = fieldId => client.get(`/reports/growth/${fieldId}`).then(data)
