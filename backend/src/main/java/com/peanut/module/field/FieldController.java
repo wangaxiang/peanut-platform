@@ -22,20 +22,18 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/fields")
 public class FieldController {
     private final FieldService fields;
-    private final com.peanut.module.iot.AgronomyTelemetry telemetry;
-    private final java.time.Clock clock;
+    private final FieldWeather weather;
 
-    public FieldController(FieldService fields, com.peanut.module.iot.AgronomyTelemetry telemetry, java.time.Clock clock) {
+    public FieldController(FieldService fields, FieldWeather weather) {
         this.fields = fields;
-        this.telemetry = telemetry;
-        this.clock = clock;
+        this.weather = weather;
     }
 
     @GetMapping("/{id}/weather")
-    public ApiResult<com.peanut.module.iot.AgronomyTelemetry.Reading> weather(@PathVariable long id, HttpServletRequest request) {
+    public ApiResult<FieldWeather.Observation> weather(@PathVariable long id, HttpServletRequest request) {
         AuthHttp.requireField(request, id, false);
         if (!fields.exists(id)) throw FieldService.fieldNotFound(id);
-        return ApiResult.ok(telemetry.latestWeather(id, clock.instant()));
+        return ApiResult.ok(weather.current(id));
     }
 
     @PostMapping

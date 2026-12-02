@@ -61,6 +61,7 @@ async function loadFieldChoices() {
       entries.push(...result.content)
     } while (page < result.totalPages)
     fieldChoices.value = entries
+    if (!selectedField.value) loadHeader()
   } catch {
     fieldChoices.value = []
   }
@@ -71,7 +72,7 @@ async function loadHeader() {
   alertCount.value = null
   weather.value = null
   await Promise.allSettled([
-    id && getWeather(id).then(value => { if (request === headerRequest) weather.value = value }),
+    (id || fieldChoices.value[0]?.id) && getWeather(id || fieldChoices.value[0].id).then(value => { if (request === headerRequest) weather.value = value }),
     alertStats(id ? { fieldId: id } : {}).then(value => { if (request === headerRequest) alertCount.value = value.open }),
   ])
 }
@@ -241,8 +242,8 @@ onBeforeUnmount(() => {
             <el-option label="全部地块" value="" />
             <el-option v-for="field in fieldChoices" :key="field.id" :value="field.id" :label="field.name" />
           </el-select>
-          <span class="bp-weather" :title="weather ? '气象站最近观测 ' + weather.time : undefined">
-            {{ weather ? weather.value.toFixed(1) + ' °C · 气象站' : '天气暂无' }}
+          <span class="bp-weather" :title="weather ? (weather.source === 'open-meteo' ? 'Open-Meteo ' : '气象站 ') + weather.time : undefined">
+            {{ weather ? weather.value.toFixed(1) + ' °C · ' + weather.condition : '天气暂不可用' }}
           </span>
           <a class="bp-control" href="#/patrol/alerts" aria-label="告警中心">
             <Bell aria-hidden="true" /><span v-if="alertCount !== null" class="bp-alert-count">{{ alertCount }}</span>

@@ -157,8 +157,20 @@ class DeviceOperationsController {
         var metrics=new java.util.LinkedHashMap<String,Double>();
         var units=new java.util.LinkedHashMap<String,String>();
         for (var metric:catalog.capabilities(id)) {
-            double sample=metric.recommendedMin()!=null && metric.recommendedMax()!=null
-                    ? (metric.recommendedMin()+metric.recommendedMax())/2 : 1;
+            double value=switch(metric.code()) {
+                case "soil_temp_c","air_temp_c" -> 24.5;
+                case "soil_moisture_vwc_pct" -> 28;
+                case "soil_ph" -> 6.5;
+                case "soil_ec_us_cm" -> 820;
+                case "soil_n_mg_kg" -> 82;
+                case "soil_p_mg_kg" -> 28;
+                case "soil_k_mg_kg" -> 116;
+                case "battery_pct" -> 92;
+                case "air_humidity_pct" -> 56;
+                default -> 1;
+            };
+            double sample=Math.max(metric.recommendedMin()==null?-Double.MAX_VALUE:metric.recommendedMin(),
+                    Math.min(metric.recommendedMax()==null?Double.MAX_VALUE:metric.recommendedMax(),value));
             metrics.put(metric.code(),sample);
             units.put(metric.code(),metric.canonicalUnit());
         }

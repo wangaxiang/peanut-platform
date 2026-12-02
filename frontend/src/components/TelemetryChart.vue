@@ -14,7 +14,7 @@ const zoom=ref(1)
 let chart, drag
 let previousBounds
 const tick=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
-const colors=['#175cd3','#14804a','#8854ce','#b54708','#087e8b','#c11574','#6172f3','#61431f']
+const colors=['#156144','#b77924','#377f66','#8766a8','#637739','#b45538','#35676a','#735b2f']
 
 function render() {
   if (!chart) return

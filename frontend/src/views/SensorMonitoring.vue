@@ -22,7 +22,7 @@ let initial={}
 try { initial=JSON.parse(sessionStorage.getItem(preferenceKey))??{} } catch { /* optional session preference */ }
 const mode=ref('device'), field=ref(props.fieldId ?? initial.field), source=ref(initial.source??'')
 const selections=ref(initial.selections??[]), fields=ref([]), metricCodes=ref(initial.metrics??[])
-const preset=ref(initial.preset??'24h'), customStart=ref(initial.customStart??'')
+const preset=ref(initial.preset??'1h'), customStart=ref(initial.customStart??'')
 const customEnd=ref(initial.customEnd??''), interval=ref(initial.interval??'15m')
 const view=ref('chart'), page=ref(1), total=ref(0), devices=ref([]), definitions=ref([]), samples=ref([])
 const table=ref([]), latest=ref({}), range=ref(null), loading=ref(false), directoryLoading=ref(false)

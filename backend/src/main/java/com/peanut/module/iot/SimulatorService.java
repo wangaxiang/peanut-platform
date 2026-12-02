@@ -92,13 +92,13 @@ class SimulatorService {
         var name=jdbc.sql("SELECT name FROM field WHERE id=:id")
                 .param("id",fieldId).query(String.class).optional()
                 .orElseThrow(() -> IotCatalog.bad("地块不存在"));
-        return List.of(Map.entry("soil_multi_sensor","土壤监测"),Map.entry("weather_station","田间气象"),
+        return List.of(Map.entry("soil_multi_sensor","土壤墒情站"),Map.entry("weather_station","田间气象站"),
                 Map.entry("drone","巡田无人机")).stream().map(template -> {
             String serial="SIM-KIT-"+fieldId+"-"+template.getKey();
             var existing=jdbc.sql("SELECT id FROM patrol_device WHERE device_sn=:sn AND access_mode='simulated'")
                     .param("sn",serial).query(Long.class).optional();
             long id=existing.orElseGet(() -> devices.create(new DeviceInput(template.getKey(),serial,
-                    name.substring(0,Math.min(75,name.length()))+" · "+template.getValue(),null,null,
+                    name.substring(0,Math.min(75,name.length()))+"·"+template.getValue(),null,null,
                     fieldId,null,null,null,null,"simulated","simulator",null,null,5,null,null,null,null),
                     actor.name()).id());
             var device=devices.get(id);
@@ -170,7 +170,13 @@ class SimulatorService {
         if (!SCENARIOS.containsKey(scenario)) throw IotCatalog.bad("模拟场景不存在");
         switch (action) {
             case "start" -> {
-                setRun(id,"running",scenario,Instant.now(),current.run(),current.sequence(),0);
+                Instant now=Instant.now();
+                long sequence=current.sequence();
+                if (device.deviceSn().startsWith("SIM-KIT-") && sequence==0 && "normal".equals(scenario)) {
+                    warmUp(id,current,now);
+                    sequence=15;
+                }
+                setRun(id,"running",scenario,now,current.run(),sequence,0);
             }
             case "resume" -> {
                 if (!"paused".equals(current.status())) throw IotCatalog.bad("只有已暂停的模拟可以继续");
@@ -202,6 +208,24 @@ class SimulatorService {
         catalog.event(id,device.fieldId(),"simulator_"+action,"模拟设备 · "+action,actor.name(),
                 json.createObjectNode().put("source","simulated").put("scenario",scenario));
         return new Entry(devices.get(id),profile(id,false));
+    }
+
+    private void warmUp(long id, Profile profile, Instant now) {
+        var metrics=catalog.capabilities(id);
+        Instant end=now.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        for (int index=1; index<=15; index++) {
+            int position=index;
+            Instant sampleTime=end.minusSeconds((16L-index)*60);
+            var values=new LinkedHashMap<String,Double>();
+            for (var metric:metrics) {
+                double center=profile.config().path("metrics").path(metric.code()).path("baseline")
+                        .asDouble(BASELINES.getOrDefault(metric.code(),20d));
+                double variation=center * (1 + .025*Math.sin(position*.43 + (metric.code().hashCode()%7)));
+                values.put(metric.code(),Math.max(metric.recommendedMin()==null?-Double.MAX_VALUE:metric.recommendedMin(),
+                        Math.min(metric.recommendedMax()==null?Double.MAX_VALUE:metric.recommendedMax(),variation)));
+            }
+            telemetry.ingestSimulated(id,new TelemetryIngestionService.Sample(profile.run(),index,sampleTime,values,Map.of()));
+        }
     }
 
     private void offline(long id) {

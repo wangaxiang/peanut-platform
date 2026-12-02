@@ -68,6 +68,11 @@ public class AgronomyTelemetry {
     }
 
     public Reading latestWeather(long id, Instant now) {
+        boolean online = jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM patrol_device WHERE field_id=:id
+                    AND device_type='weather_station' AND access_mode='real' AND status='active' AND online)
+                """).param("id",id).query(Boolean.class).single();
+        if (!online) return null;
         var rows = weather(id, now.minus(30, ChronoUnit.MINUTES), now, null);
         if (rows.isEmpty()) return null;
         var row = rows.getLast();

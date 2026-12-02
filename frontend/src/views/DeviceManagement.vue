@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElCheckbox, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElMessageBox } from 'element-plus'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
-import { ArrowDown, Box, Connection, MagicStick } from '@element-plus/icons-vue'
+import { ArrowDown, Box, CircleCheck, CircleClose, Connection, MagicStick, Tools } from '@element-plus/icons-vue'
 import DeviceConnectForm from '../components/DeviceConnectForm.vue'
 import DeviceConnectionDrawer from '../components/DeviceConnectionDrawer.vue'
 import SimulatorDrawer from '../components/SimulatorDrawer.vue'
@@ -186,6 +186,7 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
     </header>
     <dl class="device-stat-grid">
       <div v-for="(label,key) in { total:'设备总数',online:'在线',offline:'离线',maintenance:'维护中' }" :key="key" class="monitor-panel">
+        <span class="device-stat-icon" :data-metric="key"><component :is="{total:Box,online:CircleCheck,offline:CircleClose,maintenance:Tools}[key]" /></span>
         <dt>{{ label }}</dt><dd>{{ stats?.[key]??'—' }}</dd>
       </div>
     </dl>

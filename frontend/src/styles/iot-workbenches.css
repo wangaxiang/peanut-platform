@@ -1,8 +1,8 @@
 /* Shared layout for the patrol and IoT workbenches. */
-.iot-workbench { display:grid; gap:16px; min-width:0; padding:0; font-variant-numeric:tabular-nums; }
-.workbench-hero { display:flex; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; gap:18px;
-  padding:22px 26px; border-radius:16px; background:linear-gradient(112deg,#0f2e22,#19563c); color:#fff; }
-.workbench-hero h1 { margin:0 0 6px; font-size:clamp(1.45rem,3vw,2.05rem); font-weight:760; letter-spacing:-.02em; }
+.iot-workbench { display:grid; align-content:start; gap:16px; min-width:0; min-height:0; padding:0; font-variant-numeric:tabular-nums; }
+.workbench-hero, .ops-page .workbench-hero.ops-hero { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
+  box-sizing:border-box; min-height:78px; padding:11px 20px; border-radius:16px; background:linear-gradient(112deg,#0f2e22,#19563c); color:#fff; }
+.workbench-hero h1, .ops-page .workbench-hero.ops-hero h1 { margin:0 0 4px; font-size:clamp(1.35rem,2.6vw,1.7rem); font-weight:760; letter-spacing:-.02em; }
 .workbench-hero p { margin:0; color:#d6e9dd; font-size:.94rem; }
 .workbench-hero .iot-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .workbench-hero .iot-actions a { display:inline-flex; align-items:center; gap:7px; border-radius:10px; padding:8px 13px;
@@ -70,7 +70,7 @@
 .iot-map-marker[data-access="simulated"] { background:#702aca; border-color:#eedbff; color:#fff; }
 .dashboard-workbench .ops-split { gap:16px; grid-template-columns:minmax(0,1.7fr) minmax(270px,1fr); }
 .dashboard-workbench .iot-location-canvas { min-height:430px; }
-.analytics-workbench .monitor-page { padding:0; }
+.analytics-workbench .monitor-page { min-height:0; padding:0 0 16px; }
 .analytics-workbench .monitor-header h1 { font-size:1.2rem; }
 .range-tabs { margin-top:6px; }
 .mission-layout { display:grid; grid-template-columns:minmax(285px,330px) minmax(0,1fr); gap:16px; min-height:620px; }
@@ -104,3 +104,38 @@
   .connection-guide input,.iot-workbench input { font-size:16px; } }
 @media (prefers-reduced-motion:reduce) { .workbench-enter-active,.workbench-leave-active,
   .workbench-tabs button,.type-card-grid button,.connection-pulse { animation:none;transition:none; } }
+
+.bp-grid:not(.is-map) { padding: 12px clamp(12px,2vw,26px) 20px; }
+.bp-grid .knowledge-workspace { padding:0; }
+.bp-grid .knowledge-heading { box-sizing:border-box; min-height:78px; padding:10px 20px; align-items:center; }
+.bp-grid .knowledge-heading h1 { margin-bottom:3px; font-size:clamp(1.35rem,2.6vw,1.7rem); }
+.bp-grid .knowledge-heading .knowledge-field { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
+.question-form .el-textarea { flex:1 1 0; min-width:0; }
+.question-form .knowledge-primary { flex:none; min-width:76px; min-height:42px; border-radius:12px; white-space:nowrap; background:#156144; color:#fff; border-color:#156144; }
+.question-form .knowledge-primary:hover:not(:disabled) { background:#104d36; border-color:#104d36; }
+.bp-grid a:not(.bp-control) { color:#156144; text-decoration:none; }
+.bp-grid .workbench-hero a { color:#154d36; }
+.bp-grid .knowledge-heading a { color:inherit; }
+.bp-grid a:hover { text-decoration:none; }
+:root { --el-color-primary:#156144; --el-color-primary-light-3:#4b8b72; --el-color-primary-light-5:#77aa96; --el-color-primary-light-9:#eaf5ef; --el-color-primary-dark-2:#104d36; }
+.el-button--primary { --el-button-bg-color:#156144; --el-button-border-color:#156144; }
+.device-workbench .device-stat-grid > div { border-top:1px solid #e5ece8; display:grid; grid-template-columns:38px 1fr; align-items:center; gap:2px 10px; padding:8px 12px; min-height:58px; }
+.device-stat-grid .device-stat-icon { grid-row:span 2; display:grid; place-items:center; border-radius:10px; width:36px; height:36px; background:#eaf4ee; color:#156144; }
+.device-stat-icon[data-metric="offline"],.device-stat-icon[data-metric="maintenance"] { background:#faf1df; color:#926023; }
+.device-stat-icon svg { width:18px; height:18px; }
+.device-workbench .device-stat-grid dd { margin:0; font-size:1.25rem; line-height:1.12; }
+.analytics-workbench .range-tabs { display:flex; flex-wrap:nowrap; width:100%; overflow-x:auto; margin:0; }
+.range-tabs button { flex:none; }
+.agronomy-options .el-input-number .el-input__wrapper { padding-inline:10px; box-shadow:0 0 0 1px var(--el-border-color) inset; }
+.agronomy-options .el-input-number .el-input__inner { border:0; box-shadow:none; background:transparent; }
+.ops-metrics li { position:relative; padding-right:76px; }
+.ops-metrics li .bp-simulation, .ops-metrics li .bp-simulation-badge, .ops-metrics li .bp-badge { position:absolute; right:0; top:2px; width:max-content; max-width:fit-content; }
+.latest-packet { list-style:none; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; padding:0; margin:0; }
+.latest-packet li { display:grid; gap:2px; border-radius:9px; background:#f1f7f3; padding:7px 9px; }
+.latest-packet li span,.latest-packet small { font-size:.8rem; color:#4e6758; }
+.connection-facts dd code { flex:1; }
+.connection-facts dd .el-button { margin-left:0; }
+.simulator-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+.simulator-actions .el-button + .el-button { margin:0; }
+.copilot-shortcuts { min-width:0; display:flex; flex-wrap:nowrap; gap:6px; padding:7px 14px 0; overflow-x:auto; scrollbar-width:thin; }
+.copilot-shortcuts button { flex:none; border:1px solid #dcece2; background:#f3f8f5; color:#156144; padding:7px 10px; border-radius:999px; font:inherit; font-size:.8rem; cursor:pointer; }

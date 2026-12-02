@@ -65,12 +65,12 @@ async function send(text = question.value) {
 <template>
   <div class="copilot-context"><Location aria-hidden="true" /><span>当前上下文</span><strong>{{ context }}</strong><el-button v-if="turns.length || pending" link @click="reset">清空对话</el-button></div>
   <div ref="timeline" class="copilot-timeline" aria-live="polite">
-    <section class="copilot-welcome">
+    <section v-if="!turns.length && !pending" class="copilot-welcome">
       <div class="copilot-welcome-icon"><ChatDotRound aria-hidden="true" /></div>
       <h3>今天想了解哪块田？</h3>
       <p>结合地块画像与知识库，查看有出处的农艺建议。</p>
     </section>
-    <div v-if="!pending" class="copilot-prompts">
+    <div v-if="!turns.length && !pending" class="copilot-prompts">
       <button v-for="prompt in prompts" :key="prompt" type="button" @click="send(prompt)">
         <span>{{ prompt }}</span><ArrowRight aria-hidden="true" />
       </button>
@@ -86,6 +86,9 @@ async function send(text = question.value) {
       <p class="copilot-user-message">{{ pending }}</p>
       <p class="copilot-answer" role="status">正在检索知识与地块资料…</p>
     </article>
+  </div>
+  <div v-if="turns.length" class="copilot-shortcuts" aria-label="快捷提问">
+    <button v-for="prompt in prompts" :key="prompt" type="button" :disabled="!!pending" @click="send(prompt)">{{ prompt }}</button>
   </div>
   <form class="copilot-composer" @submit.prevent="send()">
     <p v-if="error" class="copilot-error" role="alert">{{ error }}</p>

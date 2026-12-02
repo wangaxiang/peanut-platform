@@ -36,10 +36,10 @@ onMounted(()=>{
       container:canvas.value,center:[115.61,36.14],zoom:10,attributionControl:{compact:true},
       style:{version:8,sources:{imagery,plots:{type:'geojson',data:{type:'FeatureCollection',features:[]}}},
         layers:[
-          {id:'background',type:'background',paint:{'background-color':'#e2e9ec'}},
-          {id:'imagery',type:'raster',source:'imagery'},
-          {id:'plots-fill',type:'fill',source:'plots',paint:{'fill-color':'#2563eb','fill-opacity':.18}},
-          {id:'plots-outline',type:'line',source:'plots',paint:{'line-color':'#60a5fa','line-width':3}},
+          {id:'background',type:'background',paint:{'background-color':'#425747'}},
+          {id:'imagery',type:'raster',source:'imagery',paint:{'raster-saturation':-0.16,'raster-brightness-max':0.9}},
+          {id:'plots-fill',type:'fill',source:'plots',paint:{'fill-color':'#59bc83','fill-opacity':.18}},
+          {id:'plots-outline',type:'line',source:'plots',paint:{'line-color':'#9bffad','line-width':3}},
         ]},
     })
     map.addControl(new maplibre.NavigationControl({showCompass:false}))

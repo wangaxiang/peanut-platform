@@ -115,6 +115,7 @@ class KnowledgeFileImportService {
                 return new FileResult(label, 0, "pdf".equals(format)
                         ? "PDF 没有可提取文字，请先对扫描件做 OCR。" : "文件里没有可导入的正文。");
             }
+            String documentTitle=extractTitle(text,name);
             List<String> parts = splitText(text);
             if (parts.size() > budget.remaining) {
                 return new FileResult(label, 0, "本次最多写入 100 个知识片段，请拆分资料后重试。");
@@ -122,12 +123,12 @@ class KnowledgeFileImportService {
             budget.remaining -= parts.size();
             for (int index = 0; index < parts.size(); index++) {
                 var metadata = json.createObjectNode().put("sourceFile", name).put("format", format)
-                        .put("part", index + 1).put("parts", parts.size());
+                        .put("part", index + 1).put("parts", parts.size()).put("documentTitle", documentTitle);
                 if (archive != null) {
                     metadata.put("archive", archive).put("archiveEntry", entry);
                 }
                 String suffix = parts.size() > 1 ? "（第 " + (index + 1) + " 段）" : "";
-                String title = name.substring(0, Math.min(name.length(), 200 - suffix.length()));
+                String title = documentTitle.substring(0, Math.min(documentTitle.length(), 200 - suffix.length()));
                 knowledge.importChunk(new ChunkRequest(title + suffix, parts.get(index), metadata));
                 written++;
             }
@@ -141,6 +142,15 @@ class KnowledgeFileImportService {
         } catch (IOException | XMLStreamException error) {
             return new FileResult(label, written, "无法提取正文。请确认文件完整，TXT 和 MD 使用 UTF-8 编码。");
         }
+    }
+
+    static String extractTitle(String text,String filename) {
+        return text.lines().limit(12).map(String::strip)
+                .map(line -> line.replaceFirst("^#{1,6}\\s+",""))
+                .filter(line -> line.length()>=4 && line.length()<=100 && line.matches(".*\\p{L}.*"))
+                .filter(line -> !line.matches("(?i)^(?:资料编号|来源|正文|版本|作者|摘要|关键词|状态|目录|abstract|references)(?:[:：\\s].*|$)"))
+                .filter(line -> !line.matches(".*[。！？；;]$"))
+                .findFirst().orElse(filename);
     }
 
     private FileResult importCsv(String label, byte[] bytes, ImportBudget budget) {

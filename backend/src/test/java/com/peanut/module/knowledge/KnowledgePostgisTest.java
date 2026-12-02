@@ -231,7 +231,7 @@ class KnowledgePostgisTest {
         MockMultipartFile pdf = new MockMultipartFile("file", "field-guide.pdf", "application/pdf", pdfWithText());
         http.perform(multipart("/api/knowledge/chunks/import/file").file(pdf).header(ADMIN, TOKEN))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.successCount").value(1));
-        assertThat(jdbc.queryForObject("SELECT content FROM knowledge_chunk WHERE source_title = 'field-guide.pdf'",
+        assertThat(jdbc.queryForObject("SELECT content FROM knowledge_chunk WHERE source_title = 'Peanut growth field guide'",
                 String.class)).contains("Peanut growth field guide");
 
         Map<String, byte[]> entries = new LinkedHashMap<>();
@@ -252,9 +252,9 @@ class KnowledgePostgisTest {
                 .andExpect(jsonPath("$.data.failedFiles").value(1))
                 .andExpect(jsonPath("$.data.files[3].name").value("资料.zip / 农技/不可读.rar"));
         assertThat(jdbc.queryForObject("""
-                SELECT metadata->>'archiveEntry' FROM knowledge_chunk WHERE source_title = '作业计划.docx'
+                SELECT metadata->>'archiveEntry' FROM knowledge_chunk WHERE source_title = '花生苗期记录'
                 """, String.class)).isEqualTo("农技/作业计划.docx");
-        assertThat(jdbc.queryForObject("SELECT content FROM knowledge_chunk WHERE source_title = '作业计划.docx'",
+        assertThat(jdbc.queryForObject("SELECT content FROM knowledge_chunk WHERE source_title = '花生苗期记录'",
                 String.class)).isEqualTo("花生苗期记录");
     }
 

@@ -33,7 +33,7 @@ class AnswerTest(TestCase):
         with patch.object(main, "retrieve", return_value=[(3, "田间手册", "结合实际墒情判断。")]), \
                 patch.object(main, "ollama") as model:
             model.return_value.chat.return_value = SimpleNamespace(
-                done_reason="stop", message=SimpleNamespace(content="请观察近期墒情。"))
+                done_reason="stop", message=SimpleNamespace(content="请观察近期墒情【资料 1】。"))
             request = main.QARequest(question="墒情如何？", field_id=7,
                                      field_context={"墒情": {"单位": "%VWC", "来源": "模拟数据"}})
             response = main.answer(request)
@@ -60,11 +60,21 @@ class AnswerTest(TestCase):
             self.assertEqual(with_field.sources, [])
             model.return_value.chat.assert_called_once()
 
+    def test_archive_only_does_not_retrieve_or_attach_sources(self):
+        with patch.object(main, "retrieve") as retrieve, patch.object(main, "ollama") as model:
+            model.return_value.chat.return_value = SimpleNamespace(
+                done_reason="stop", message=SimpleNamespace(content="当前地块的品种为花育25号。"))
+            response = main.answer(main.QARequest(question="当前地块登记的品种是什么？",
+                field_id=7, field_context={"品种":{"值":"花育25号"}}))
+            retrieve.assert_not_called()
+            self.assertEqual(response.sources, [])
+            self.assertNotIn("未检索到", response.answer)
+
     def test_length_limit_never_returns_an_unfinished_sowing_date(self):
         cases = [
-            ("length", "播种前先看地温。建议在5月1", "播种前先看地温。", [1]),
+            ("length", "播种前先看地温【资料 1】。建议在5月1", "播种前先看地温。", [1]),
             ("length", "建议在5月1", "本次回答未能完整生成。请缩小问题范围后再试。", []),
-            ("stop", "建议在5月上旬播种。", "建议在5月上旬播种。", [1]),
+            ("stop", "建议在5月上旬播种。", "建议在5月上旬播种。", []),
         ]
         with patch.object(main, "retrieve", return_value=[(1, "播种手册", "了解地温和播期。")]), \
                 patch.object(main, "ollama") as model:

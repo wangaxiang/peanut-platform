@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, watch } from 'vue'
+import { reactive, ref, watch } from 'vue'
 
 const props = defineProps({
   modelValue: Boolean,
@@ -11,16 +11,25 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'submit', 'redraw'])
 const soils = ['沙壤土', '壤土', '黏壤土', '砂土']
 const stages = ['苗期', '花针期', '结荚期', '饱果期', '收获期']
+const recommended = {'沙壤土':24,'壤土':30,'黏壤土':36,'砂土':18}
+const manualCapacity = ref(false)
 const values = reactive({ name: '', soilType: '', variety: '', sowDate: '', ownerName: '', remark: '', fieldCapacityVwc: null,
   varietyCycleDays: '', calibratedGrowthStage: '', calibratedStageAt: '' })
 
 watch(() => props.modelValue, open => {
   if (!open || props.preserveValues) return
+  const field=props.field
+  manualCapacity.value = field?.fieldCapacityVwc != null
+    && ![30, recommended[field.soilType]].includes(Number(field.fieldCapacityVwc))
   for (const key of Object.keys(values)) {
     const numeric = key === 'fieldCapacityVwc' || key === 'varietyCycleDays'
     values[key] = props.field?.[key] ?? (numeric ? null : '')
   }
 })
+
+function soilChanged(soil) {
+  if (!manualCapacity.value && recommended[soil] !== undefined) values.fieldCapacityVwc = recommended[soil]
+}
 
 function submit() {
   if (!values.name.trim() || (values.calibratedGrowthStage && !values.calibratedStageAt)) return
@@ -48,7 +57,7 @@ function submit() {
       <label for="field-name">地块名称 <span class="required">*</span></label>
       <el-input id="field-name" v-model="values.name" maxlength="100" placeholder="例如：东区 3 号田" />
       <label for="field-soil">土壤类型</label>
-      <el-select id="field-soil" v-model="values.soilType" placeholder="选择土壤类型" clearable>
+      <el-select id="field-soil" v-model="values.soilType" @change="soilChanged" placeholder="选择土壤类型" clearable>
         <el-option v-for="soil in soils" :key="soil" :label="soil" :value="soil" />
         <el-option v-if="values.soilType && !soils.includes(values.soilType)"
           :label="values.soilType" :value="values.soilType" />
@@ -66,7 +75,7 @@ function submit() {
         <summary>农艺参数</summary>
         <div class="dialog-form">
           <label for="field-capacity">田间持水量（%VWC）</label>
-          <el-input-number id="field-capacity" v-model="values.fieldCapacityVwc" :min="10" :max="60" :precision="2" :controls="false" placeholder="30.00" />
+          <el-input-number id="field-capacity" v-model="values.fieldCapacityVwc" @change="manualCapacity = true" :min="10" :max="60" :precision="2" :controls="false" placeholder="30.00" />
           <label for="field-cycle">品种周期（天）</label>
           <el-input-number id="field-cycle" v-model="values.varietyCycleDays" :min="90" :max="365" :controls="false" placeholder="125" />
           <label for="field-calibrated-stage">人工校正生育期</label>

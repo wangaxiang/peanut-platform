@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { Aim, CircleClose, Cloudy, Lightning, Odometer, Sunny, Warning, Watermelon } from '@element-plus/icons-vue'
+import { Aim, CircleClose, Cloudy, Refresh, VideoPause, VideoPlay, Lightning, Odometer, Sunny, Warning, Watermelon } from '@element-plus/icons-vue'
 import { ElDrawer, ElMessage } from 'element-plus'
 import SimulationBadge from './common/SimulationBadge.vue'
 import TelemetryChart from './TelemetryChart.vue'
@@ -73,6 +73,7 @@ async function run(action,scenario) {
   error.value=''
   try {
     entry.value=await controlSimulator(props.device.id,action,scenario?{scenario}:{})
+    if(action==='reset') entry.value=await controlSimulator(props.device.id,'start',{scenario:'normal'})
     await refresh()
   } catch(cause) { error.value=requestMessage(cause,'模拟操作失败') }
   finally { busy.value=false }
@@ -105,8 +106,12 @@ onBeforeUnmount(stop)
             <component :is="icon" />{{ label }}
           </button>
         </div>
-        <el-button v-if="isIotAdmin&&entry.profile.status==='running'" link @click="run('pause')">暂停采样</el-button>
-        <el-button v-if="isIotAdmin&&entry.profile.status==='paused'" link @click="run('resume')">继续采样</el-button>
+        <div v-if="isIotAdmin" class="simulator-actions">
+          <el-button round :icon="VideoPause" :disabled="busy||entry.profile.status!=='running'" @click="run('pause')">暂停采样</el-button>
+          <el-button round :icon="VideoPlay" :disabled="busy||entry.profile.status==='running'"
+            @click="run(entry.profile.status==='paused'?'resume':'start','normal')">继续采样</el-button>
+          <el-button round :icon="Refresh" :disabled="busy" @click="run('reset')">重置</el-button>
+        </div>
       </div>
       <section class="monitor-panel simulator-result">
         <div class="workbench-section-head"><h3>最新遥测</h3>

@@ -4,6 +4,15 @@ import { Collection } from '@element-plus/icons-vue'
 import { getCitation } from '../api/knowledge'
 
 const props = defineProps({ answer: String, sources: Array })
+const uniqueSources = computed(() => {
+  const titles = new Set()
+  return (props.sources ?? []).filter(source => {
+    const key = source.sourceTitle?.trim() || source.chunkId
+    if (titles.has(key)) return false
+    titles.add(key)
+    return true
+  })
+})
 const preview = ref(null)
 const dialog = ref(null)
 let request = 0
@@ -64,8 +73,8 @@ function restoreFocus() {
         </template>
       </li>
     </component>
-    <div v-if="sources?.length" class="answer-citations" aria-label="引用资料">
-      <button v-for="source in sources" :key="source.chunkId" type="button" aria-haspopup="dialog"
+    <div v-if="uniqueSources.length" class="answer-citations" aria-label="引用资料">
+      <button v-for="source in uniqueSources" :key="source.chunkId" type="button" aria-haspopup="dialog"
         @click="open(source, $event)"><Collection aria-hidden="true" />{{ source.sourceTitle }}</button>
       <dialog ref="dialog" class="citation-dialog" aria-label="引用原文" @cancel.stop @close.stop="restoreFocus">
         <section v-if="preview" class="citation-preview">
