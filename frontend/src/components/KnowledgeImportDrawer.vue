@@ -1,7 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { DocumentAdd, Link, UploadFilled } from '@element-plus/icons-vue'
-import { ElMessageBox } from 'element-plus'
+import {
+  ElDrawer, ElIcon, ElMessageBox, ElProgress, ElRadio, ElRadioGroup, ElTabPane, ElTabs, ElTag, ElUpload,
+} from 'element-plus'
 import { confirmKnowledgeImport, getKnowledgeImport, previewKnowledgeFile, previewKnowledgeInput } from '../api/knowledge'
 
 const props = defineProps({ token: String })

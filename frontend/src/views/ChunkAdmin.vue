@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessageBox } from 'element-plus'
+import { ElIcon, ElMessageBox, ElRadioButton, ElRadioGroup, ElTag } from 'element-plus'
 import { DataAnalysis, Document, Picture, Search, Tickets, UploadFilled } from '@element-plus/icons-vue'
 import KnowledgeImportDrawer from '../components/KnowledgeImportDrawer.vue'
 import KnowledgeRetrieveDrawer from '../components/KnowledgeRetrieveDrawer.vue'
@@ -230,7 +230,7 @@ function imported({ written, skipped }) {
           </tbody>
         </table>
       </div>
-      <el-pagination v-if="total > 20" small layout="prev, pager, next" :page-size="20"
+      <el-pagination v-if="total > 20" size="small" layout="prev, pager, next" :page-size="20"
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
     <section v-if="!needsKey && view === 'chunks'" class="chunk-panel" aria-label="知识片段列表">
@@ -253,7 +253,7 @@ function imported({ written, skipped }) {
           </tbody>
         </table>
       </div>
-      <el-pagination v-if="total > 20" small layout="prev, pager, next" :page-size="20"
+      <el-pagination v-if="total > 20" size="small" layout="prev, pager, next" :page-size="20"
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
     <KnowledgeImportDrawer v-model="importOpen" :token="adminToken" @complete="imported" />

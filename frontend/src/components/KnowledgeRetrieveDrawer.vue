@@ -1,6 +1,7 @@
 <script setup>
 import { reactive, ref } from 'vue'
 import { Search } from '@element-plus/icons-vue'
+import { ElDrawer, ElEmpty, ElProgress, ElTag } from 'element-plus'
 import { searchKnowledge } from '../api/knowledge'
 
 const props = defineProps({ token: String })
