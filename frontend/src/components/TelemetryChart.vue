@@ -33,6 +33,19 @@ function render() {
     })
   }
   chart.data.datasets=datasets
+  if (props.unit === '%VWC') {
+    const values = props.series.flatMap(series => series.data.map(point => point.y)).filter(Number.isFinite)
+    const references = props.series.flatMap(series => series.thresholds)
+      .filter(threshold => threshold.agronomy).map(threshold => threshold.value)
+    const visible = [...values, ...references]
+    if (visible.length) {
+      const { min, max } = visible.reduce(({ min, max }, value) =>
+        ({ min: Math.min(min, value), max: Math.max(max, value) }), { min: Infinity, max: -Infinity })
+      const padding = Math.max((max - min) * 0.18, 0.25)
+      chart.options.scales.y.min = Math.max(0, min - padding)
+      chart.options.scales.y.max = Math.max(max + padding, 0.5)
+    }
+  }
   if (reset || zoom.value<=1) {
     chart.options.scales.x.min=props.bounds[0]
     chart.options.scales.x.max=props.bounds[1]

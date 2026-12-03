@@ -1,4 +1,5 @@
 """Stage C alert rules against an isolated Compose database, MQTT broker and InfluxDB."""
+from patrol_test_cleanup import fixture_catalog, fixture_field, with_fixture_cleanup
 import json
 import os
 from time import monotonic, sleep
@@ -33,11 +34,13 @@ def rule(name, device, kind, **kwargs):
                 durationSeconds=0, cooldownSeconds=90, severity="warning", enabled=True) | kwargs
 
 
+@with_fixture_cleanup
 def main():
     assert os.environ.get("PEANUT_DISPOSABLE_PATROL_TEST") == "true" and ADMIN
     prefix = "qa-stage-c-" + uuid4().hex[:9]
-    field = call("POST", "/fields", json={"name": prefix,
-        "geometry": '{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})["id"]
+    fixture_catalog("rule_prefixes", prefix)
+    field = fixture_field(call, {"name": prefix,
+        "geometry": '{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})
 
     def simulator(name, settings=None):
         return call("POST", "/iot/simulator/devices", json={"deviceType":"soil_multi_sensor",
@@ -159,8 +162,8 @@ def main():
         moved_rule=call("POST","/iot/alert-rules",json=rule(prefix+" 移绑告警",ident,"low_signal",threshold=55,recovery=70))
         publish(9,"telemetry",metrics={"signal_strength_pct":18})
         incident=until(lambda: next((item for item in alerts(ident,status="active") if item["ruleId"]==moved_rule["id"]),None))
-        new_field=call("POST","/fields",json={"name":prefix+"-moved",
-            "geometry":'{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})["id"]
+        new_field=fixture_field(call, {"name":prefix+"-moved",
+            "geometry":'{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})
         call("PUT",f"/patrol/devices/{ident}",json={"deviceSn":real["deviceSn"],"deviceName":real["deviceName"],
             "deviceType":real["deviceType"],"fieldId":new_field})
         recovered=until(lambda: next((item for item in alerts(ident,status="resolved") if item["id"]==incident["id"]),None))

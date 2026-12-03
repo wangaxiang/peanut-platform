@@ -1,4 +1,5 @@
 """Verify explicit legacy binding against a disposable PostgreSQL and MQTT stack."""
+from patrol_test_cleanup import fixture_field, with_fixture_cleanup
 import json
 import os
 from pathlib import Path
@@ -41,11 +42,12 @@ def heartbeat(row):
     raise AssertionError(f"Device never came online: {row['deviceSn']}")
 
 
+@with_fixture_cleanup
 def main():
     assert os.environ.get("PEANUT_DISPOSABLE_PATROL_TEST") == "true" and ADMIN
     name = "qa-stage-e-" + uuid4().hex[:9]
-    plot = call("POST", "/fields", json={"name": name, "geometry": json.dumps({
-        "type": "Polygon", "coordinates": [COORDINATES]})})["id"]
+    plot = fixture_field(call, {"name": name, "geometry": json.dumps({
+        "type": "Polygon", "coordinates": [COORDINATES]})})
     dock = register("dock", plot, name + "-original-dock")
     drone = register("drone", plot, name + "-verified-drone", parentDeviceId=dock["id"])
     with psycopg2.connect(host=os.environ.get("DB_HOST", "postgres"), user=os.environ.get("DB_USER", "peanut"),

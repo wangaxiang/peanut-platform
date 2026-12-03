@@ -2,6 +2,8 @@ package com.peanut.module.field;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.UUID;
@@ -53,6 +55,56 @@ class FieldPermissionsPostgisTest {
         http.perform(get("/api/knowledge/chunks").header("Authorization", token("ADMIN", own))).andExpect(status().isOk());
         http.perform(get("/api/knowledge/chunks").header("X-Knowledge-Admin-Token", "legacy-integration-key"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void archivesRestoresAndPurgesDevicesWhileProtectingActivePatrols() throws Exception {
+        long field = field("设备生命周期隔离地块");
+        String admin = token("ADMIN", field);
+        String viewer = token("VIEWER", field);
+        long device = lifecycleDrone(field);
+        long group = jdbc.queryForObject("INSERT INTO iot_device_group(group_name) VALUES (?) RETURNING id",
+                Long.class, "lifecycle-"+UUID.randomUUID());
+        jdbc.update("INSERT INTO iot_device_group_member(group_id,device_id) VALUES (?,?)",group,device);
+        jdbc.update("INSERT INTO iot_device_metric_capability(device_id,metric_code) VALUES (?,'battery_pct')",device);
+        long alert = jdbc.queryForObject("""
+                INSERT INTO iot_alert(device_id,alert_type,source,severity,dedupe_key,title,message)
+                VALUES (?,'offline','real','warning',?,'测试告警','测试') RETURNING id
+                """, Long.class, device, "lifecycle-"+UUID.randomUUID());
+        jdbc.update("INSERT INTO iot_alert_operation(alert_id,action,actor) VALUES (?,'acknowledge','test')",alert);
+        long mission = jdbc.queryForObject("""
+                INSERT INTO patrol_task(field_id,drone_device_id,status,task_name)
+                VALUES (?,?,'active','生命周期测试任务') RETURNING id
+                """, Long.class, field, device);
+        http.perform(delete("/api/patrol/devices/{id}/purge",device).header("Authorization",viewer))
+                .andExpect(status().isForbidden());
+        http.perform(delete("/api/patrol/devices/{id}/purge",device).header("Authorization",admin))
+                .andExpect(status().isConflict());
+        jdbc.update("UPDATE patrol_task SET status='paused' WHERE id=?",mission);
+        http.perform(post("/api/patrol/devices/{id}/retire",device).header("Authorization",admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("retired"));
+        http.perform(get("/api/patrol/devices").param("status","in_use").param("fieldId",Long.toString(field))
+                .header("Authorization",admin)).andExpect(jsonPath("$.data.totalElements").value(0));
+        http.perform(post("/api/patrol/devices/{id}/reactivate",device).header("Authorization",admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"enable\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("inactive"));
+        http.perform(post("/api/patrol/devices/batch-lifecycle").header("Authorization",admin)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"action\":\"enable\",\"deviceIds\":["+device+"]}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.updated").value(1));
+        assertThat(jdbc.queryForObject("SELECT status FROM patrol_device WHERE id=?",String.class,device)).isEqualTo("active");
+        http.perform(delete("/api/patrol/devices/{id}/purge",device).header("Authorization",admin))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_device WHERE id=?",Long.class,device)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iot_alert_operation WHERE alert_id=?",Long.class,alert)).isZero();
+        assertThat(jdbc.queryForObject("SELECT drone_device_id FROM patrol_task WHERE id=?",Long.class,mission)).isNull();
+    }
+
+    private long lifecycleDrone(long field) {
+        return jdbc.queryForObject("""
+                INSERT INTO patrol_device(device_type,device_sn,device_name,field_id)
+                VALUES ('drone',?,'测试无人机',?) RETURNING id
+                """, Long.class, "LIFECYCLE-"+UUID.randomUUID(),field);
     }
 
     private long field(String name) {

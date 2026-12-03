@@ -1,10 +1,12 @@
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { Bell, TrendCharts } from '@element-plus/icons-vue'
 import SensorMonitoring from './SensorMonitoring.vue'
 import AlertCenter from './AlertCenter.vue'
+import { iotSession } from '../api/iot'
 
-defineProps({ fieldId:Number })
+defineProps({ fieldId:Number, fieldChoices:Array })
+onMounted(() => iotSession().catch(() => {}))
 const view=ref(new URLSearchParams(location.hash.split('?')[1]).get('view')==='alerts'?'alerts':'curves')
 </script>
 
@@ -18,7 +20,7 @@ const view=ref(new URLSearchParams(location.hash.split('?')[1]).get('view')==='a
       </nav>
     </header>
     <Transition name="workbench" mode="out-in">
-      <SensorMonitoring v-if="view==='curves'" :field-id="fieldId" />
+      <SensorMonitoring v-if="view==='curves'" :field-id="fieldId" :field-choices="fieldChoices" embedded />
       <AlertCenter v-else :field-id="fieldId" />
     </Transition>
   </section>

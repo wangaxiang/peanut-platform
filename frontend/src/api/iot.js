@@ -5,24 +5,35 @@ import { computed, ref } from 'vue'
 const role = ref('')
 const fields = ref(null)
 let accessToken = ''
+let sessionRequest
+let sessionKey
+let sessionVersion = 0
 export const iotRole = computed(() => role.value)
 export const iotFields = computed(() => fields.value)
 export const isIotAdmin = computed(() => role.value === 'ADMIN')
 export const canEditIot = computed(() => ['ADMIN', 'OPERATOR'].includes(role.value))
 export const iotConfig = () => ({ headers: telemetryHeaders() })
 const data = response => response.data.data
-export async function iotSession(token = accessToken) {
+export function iotSession(token = accessToken) {
+  const key = useAuthStore().accessToken || token.trim()
+  if (sessionRequest && sessionKey === key) return sessionRequest
   const previous = accessToken
+  const version = ++sessionVersion
   accessToken = token.trim()
-  try {
-    const session = await client.get('/iot/session', iotConfig()).then(data)
-    role.value = session.role
-    fields.value = session.fields
+  sessionKey = key
+  sessionRequest = client.get('/iot/session', iotConfig()).then(data).then(session => {
+    if (version === sessionVersion) {
+      role.value = session.role
+      fields.value = session.fields
+    }
     return session
-  } catch (error) {
-    accessToken = previous
+  }).catch(error => {
+    if (version === sessionVersion) accessToken = previous
     throw error
-  }
+  }).finally(() => {
+    if (version === sessionVersion) sessionRequest = undefined
+  })
+  return sessionRequest
 }
 export const getDeviceTypes = () => client.get('/patrol/device-types').then(data)
 export const saveDeviceType = (body, editing) => (editing
@@ -81,6 +92,8 @@ export const applyDeviceBatch = body => client.post('/patrol/devices/batch',body
 export const rotateDeviceCredential = id => client.post('/patrol/devices/'+id+'/credentials/rotate').then(data)
 
 export function resetIotSession() {
+  sessionVersion++
+  sessionRequest = undefined
   role.value = ''
   fields.value = null
   accessToken = ''

@@ -1,4 +1,5 @@
 <script setup>
+import { iotSession } from '../api/iot'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Aim, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
 import { ElMessageBox, ElSwitch } from 'element-plus'
@@ -165,6 +166,7 @@ watch([view,filter],()=>{if(page.value!==1)page.value=1;else refresh()})
 watch(page,refresh)
 watch(selectedField,id=>{if(!draft.value&&!chosenTask.value&&!chosenFlight.value)setMapField(id)})
 onMounted(async()=>{
+  iotSession().catch(()=>{})
   await refresh()
   if(/^\d+$/.test(params.get('flightId'))) {
     try {await chooseFlight(await getFlight(params.get('flightId')),true)}

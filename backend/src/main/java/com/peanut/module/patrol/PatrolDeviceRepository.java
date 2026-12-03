@@ -69,7 +69,8 @@ class PatrolDeviceRepository {
         var params = new LinkedHashMap<String, Object>();
         filter(where, params, "d.device_type", "type", type);
         filter(where, params, "d.field_id", "field", field);
-        filter(where, params, "d.status", "status", status);
+        if ("in_use".equals(status)) where.append(" AND d.status <> 'retired'");
+        else filter(where, params, "d.status", "status", status);
         filter(where, params, "d.online", "online", online);
         filter(where, params, "d.access_mode", "source", source);
         if (groupId != null) {
@@ -200,6 +201,38 @@ class PatrolDeviceRepository {
             jdbc.sql("UPDATE iot_simulator_profile SET simulator_status='stopped',next_sample_at=NULL WHERE device_id=:id")
                     .param("id",id).update();
         }
+    }
+
+    void lockDevice(long id) {
+        jdbc.sql("SELECT id FROM patrol_device WHERE id=:id FOR UPDATE").param("id", id).query(Long.class).optional();
+    }
+
+    long retiredCount(List<Long> allowedFields) {
+        if (allowedFields != null && allowedFields.isEmpty()) return 0;
+        var query = jdbc.sql("SELECT count(*) FROM patrol_device WHERE status='retired'"
+                + (allowedFields == null ? "" : " AND field_id IN (:fields)"));
+        if (allowedFields != null) query.param("fields", allowedFields);
+        return query.query(Long.class).single();
+    }
+
+    void reactivate(long id, String status) {
+        jdbc.sql("""
+                UPDATE patrol_device SET status=:status,online=false,retired_at=NULL,retired_reason=NULL,updated_at=now()
+                WHERE id=:id
+                """).param("id", id).param("status", status).update();
+    }
+
+    void purge(long id) {
+        // Completed mission and flight records remain readable after equipment removal.
+        jdbc.sql("UPDATE patrol_task SET drone_device_id=NULL WHERE drone_device_id=:id").param("id", id).update();
+        jdbc.sql("UPDATE patrol_flight SET drone_device_id=NULL WHERE drone_device_id=:id").param("id", id).update();
+        jdbc.sql("DELETE FROM iot_alert_operation WHERE alert_id IN (SELECT id FROM iot_alert WHERE device_id=:id)")
+                .param("id", id).update();
+        for (String table : List.of("iot_alert", "iot_device_metric_capability", "iot_device_group_member",
+                "iot_device_event", "patrol_device_maintenance")) {
+            jdbc.sql("DELETE FROM " + table + " WHERE device_id=:id").param("id", id).update();
+        }
+        jdbc.sql("DELETE FROM patrol_device WHERE id=:id").param("id", id).update();
     }
 
     boolean hasActiveReferences(long id) {

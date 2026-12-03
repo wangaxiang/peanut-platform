@@ -76,8 +76,8 @@ async function loadHeader() {
     alertStats(id ? { fieldId: id } : {}).then(value => { if (request === headerRequest) alertCount.value = value.open }),
   ])
 }
-watch(() => ready.value && (!auth.enabled || !!auth.user), value => {
-  if (value) {
+watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], () => {
+  if (ready.value && (!auth.enabled || auth.user)) {
     loadFieldChoices()
     iotSession().then(loadHeader, loadHeader)
   } else {
@@ -260,7 +260,7 @@ onBeforeUnmount(() => {
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView }">
         <component v-if="patrolPage" :is="patrolPage.component" :key="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" />
         <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :key="hash" :dark="dark"
-                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" />
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openCopilot" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
                    :field-id="selectedField || undefined" :fields="fieldChoices" @update:field-id="selectedField = $event" />
         <component v-else :is="current.component" />

@@ -1,5 +1,6 @@
 """Hardware MQTT, repeatable simulation kit and NDVI in the disposable Compose project."""
 from datetime import datetime, timedelta, timezone
+from patrol_test_cleanup import fixture_field, with_fixture_cleanup
 import json
 import os
 from pathlib import Path
@@ -51,14 +52,15 @@ def publish(client, topic, packet):
     return results[0]
 
 
+@with_fixture_cleanup
 def main():
     assert os.environ.get("PEANUT_DISPOSABLE_PATROL_TEST") == "true"
     assert call("GET", "/iot/session")["role"] == "ADMIN"
     ring = [[115.608, 36.135], [115.612, 36.135], [115.612, 36.139], [115.608, 36.139], [115.608, 36.135]]
-    field = call("POST", "/fields", json={
-        "name": "物联网专项验收",
+    field = fixture_field(call, {
+        "name": "物联网专项验收-" + uuid4().hex[:12],
         "geometry": json.dumps({"type": "Polygon", "coordinates": [ring]}),
-    })["id"]
+    })
     sn = "QA-HW-" + uuid4().hex[:12]
     device = call("POST", "/patrol/devices", json={"deviceType": "soil_multi_sensor",
         "deviceName": "MQTT 专项验收设备", "deviceSn": sn, "fieldId": field, "accessMode": "real", "protocol": "mqtt",

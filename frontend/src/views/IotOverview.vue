@@ -7,7 +7,8 @@ import DeviceStatusTag from '../components/common/DeviceStatusTag.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
-import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, iotRole, isIotAdmin } from '../api/iot'
+import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, iotRole, iotSession, isIotAdmin } from '../api/iot'
+import { soilMoistureStatus } from '../api/agronomy'
 import { deviceStatuses } from '../api/devices'
 import { formatTime, requestMessage } from '../api/patrol'
 
@@ -31,6 +32,9 @@ const cards=computed(()=>summary.value?[
   {title:'活动告警',icon:Bell,tone:'rose',value:summary.value.activeAlerts,url:link('analytics',{view:'alerts',status:'open'})},
   {title:'维护中',icon:Tools,tone:'violet',value:summary.value.maintenance,url:link('devices',{status:'maintenance'})},
 ]:[])
+function moisture(metric) {
+  return metric.code === 'soil_moisture_vwc_pct' && soilMoistureStatus(metric.reading.value, metric.fieldCapacityVwc)
+}
 function parameters() {
   return Object.fromEntries(Object.entries(filters).filter(([,value])=>value!=null && value!==''))
 }
@@ -79,7 +83,7 @@ watch(()=>props.fieldId,id=>{filters.fieldId=id})
 watch([()=>filters.fieldId,selected],connect)
 watch(filters,()=>{mapPage.value=1;refresh()})
 watch(iotRole,()=>{loadTypes();refresh()})
-onMounted(()=>{loadTypes();refresh();connect();timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
+onMounted(()=>{iotSession().catch(()=>{});loadTypes();refresh();connect();timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
 onBeforeUnmount(()=>{request++;clearInterval(timer);clearTimeout(noticeTimer);socket?.deactivate()})
 </script>
 
@@ -154,6 +158,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer);clearTimeout(noticeTimer);so
             <a :href="'#/patrol/devices/'+metric.deviceId+'?tab=live'">{{ metric.label }}</a>
             <strong>{{ metric.reading.value }} {{ metric.reading.unit }}</strong>
             <span>{{ metric.deviceName }} · {{ freshness[metric.freshness] }}</span>
+            <span v-if="moisture(metric)" class="soil-status" :data-tone="moisture(metric).tone">约 {{ moisture(metric).percent }}% FC · {{ moisture(metric).label }}</span>
             <SimulationBadge v-if="metric.reading.source==='simulated'" />
           </li>
         </ul>

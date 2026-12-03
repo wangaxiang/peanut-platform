@@ -3,6 +3,7 @@ package com.peanut.module.iot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.peanut.common.ApiResult;
 import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -37,7 +38,7 @@ class IotDashboardController {
     record Filter(Long fieldId,String deviceType,String source,Integer hours) {}
     private record Scope(String where,Map<String,Object> params,List<Long> fields) {}
     record Count(String type,String name,long total,long online,long maintenance,long fresh,long stale,long never) {}
-    record Metric(String code,String label,String deviceName,long deviceId,String freshness,JsonNode reading) {}
+    record Metric(String code,String label,String deviceName,long deviceId,String freshness,JsonNode reading,BigDecimal fieldCapacityVwc) {}
     record Event(long id,Long deviceId,Long fieldId,String kind,String title,String actor,Instant time) {}
     record Alert(long id,long deviceId,Long fieldId,String title,String severity,String source,Instant time) {}
     record Summary(long total,long online,long offline,long maintenance,long activeAlerts,Double onlineRate,long todayPoints,
@@ -86,7 +87,7 @@ class IotDashboardController {
                 +eventFilter.where()+" AND e.created_at>=:since ORDER BY e.created_at DESC,e.id DESC LIMIT 8")
                 .params(eventFilter.params()).param("since",since).query(IotDashboardController::event).list();
         var metrics=jdbc.sql("""
-                SELECT * FROM (SELECT DISTINCT ON (m.code) m.code,m.display_name,m.display_order,d.device_name,d.id,kv.value,
+                SELECT * FROM (SELECT DISTINCT ON (m.code) m.code,m.display_name,m.display_order,d.device_name,d.id,kv.value,f.field_capacity_vwc,
                 """+FRESHNESS.replace("d.last_telemetry_at","(kv.value->>'timestamp')::timestamptz")
                 +" AS freshness "+DEVICES+"""
                  CROSS JOIN LATERAL jsonb_each(d.latest_metrics) AS kv(key,value)
@@ -95,7 +96,7 @@ class IotDashboardController {
                   AND EXISTS (SELECT 1 FROM iot_device_metric_capability c WHERE c.device_id=d.id AND c.metric_code=m.code AND c.enabled)
                 ORDER BY m.code,(kv.value->>'timestamp')::timestamptz DESC,d.id) recent ORDER BY display_order LIMIT 10
                 """).params(scope.params()).query((rs,n)->new Metric(rs.getString("code"),rs.getString("display_name"),
-                        rs.getString("device_name"),rs.getLong("id"),rs.getString("freshness"),catalog.json(rs.getString("value")))).list();
+                        rs.getString("device_name"),rs.getLong("id"),rs.getString("freshness"),catalog.json(rs.getString("value")),rs.getBigDecimal("field_capacity_vwc"))).list();
         long count=influx.pointCount(LocalDate.now(BEIJING).atStartOfDay(BEIJING).toInstant(),
                 filter.deviceType(),filter.source(),scope.fields());
         return ApiResult.ok(new Summary(total,online,total-online,rows.stream().mapToLong(Count::maintenance).sum(),active,
@@ -110,12 +111,13 @@ class IotDashboardController {
                 SELECT d.id,d.device_sn,d.device_name,d.device_type,t.name AS type_name,d.field_id,f.name AS field_name,
                     d.status,d.online,d.access_mode,d.last_seen_at,
                     CASE WHEN d.longitude IS NOT NULL AND d.latitude IS NOT NULL THEN d.longitude
-                        ELSE ST_X(ST_PointOnSurface(f.geometry)) END AS lng,
+                        ELSE ST_X(position.geom) END AS lng,
                     CASE WHEN d.longitude IS NOT NULL AND d.latitude IS NOT NULL THEN d.latitude
-                        ELSE ST_Y(ST_PointOnSurface(f.geometry)) END AS lat,
+                        ELSE ST_Y(position.geom) END AS lat,
                     CASE WHEN d.longitude IS NOT NULL AND d.latitude IS NOT NULL THEN 'device'
                         WHEN f.id IS NOT NULL THEN 'field' END AS location_source,
-                """+FRESHNESS+" AS freshness "+DEVICES+scope.where()+" ORDER BY d.id LIMIT 501").params(scope.params())
+                """+FRESHNESS+" AS freshness "+DEVICES+" LEFT JOIN LATERAL ("+FieldDeviceGrid.point("f.geometry", "(d.id % 9)::int", "d.id")
+                        +") position ON d.longitude IS NULL OR d.latitude IS NULL "+scope.where()+" ORDER BY d.id LIMIT 501").params(scope.params())
                 .query((rs,n)->new Position(rs.getLong("id"),rs.getString("device_name"),rs.getString("device_sn"),
                         rs.getString("device_type"),rs.getString("type_name"),rs.getObject("field_id",Long.class),
                         rs.getString("field_name"),rs.getObject("lng",Double.class),rs.getObject("lat",Double.class),
@@ -135,7 +137,7 @@ class IotDashboardController {
         if (filter.fieldId()!=null) { actor.checkField(filter.fieldId()); fields=List.of(filter.fieldId()); }
         if (filter.source()!=null && !List.of("real","simulated").contains(filter.source())) throw IotCatalog.bad("数据来源无效");
         if (filter.deviceType()!=null) catalog.type(filter.deviceType());
-        var where=new StringBuilder(" WHERE true ");
+        var where=new StringBuilder(" WHERE d.status <> 'retired' ");
         var params=new LinkedHashMap<String,Object>();
         if (fields!=null) {
             if(fields.isEmpty()) where.append(" AND false ");

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
+import DeviceCoordinatePicker from './DeviceCoordinatePicker.vue'
 import PatrolFieldSelect from './PatrolFieldSelect.vue'
 import { createDevice, getDevices, updateDevice } from '../api/devices'
 import { getDeviceTypes, getMetricDefinitions, isIotAdmin } from '../api/iot'
@@ -131,7 +132,8 @@ async function save() {
           </div>
         </div>
         <label>地块{{ fieldRequired?'（必选）':'' }}</label>
-        <PatrolFieldSelect v-model="form.fieldId" label="选择所属地块" :clearable="!fieldRequired" />
+        <DeviceCoordinatePicker v-if="form.fieldId" :field-id="form.fieldId" v-model:longitude="form.longitude" v-model:latitude="form.latitude" />
+      <PatrolFieldSelect v-model="form.fieldId" label="选择所属地块" :clearable="!fieldRequired" />
         <div v-if="form.deviceType==='drone'" class="dialog-form">
           <label for="wizard-dock">关联机库</label>
           <el-select class="botanical-select" :persistent="false" id="wizard-dock" v-model="form.parentDeviceId" placeholder="未绑定">

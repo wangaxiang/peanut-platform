@@ -1,4 +1,5 @@
 """Stage A integration checks. Execute only inside the disposable patrol QA project."""
+from patrol_test_cleanup import fixture_catalog, fixture_field, with_fixture_cleanup
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -131,10 +132,11 @@ def simulator_checks(field):
     print("Simulator: InfluxDB persisted samples, actual device latest values, lifecycle, seven scenarios, quality, tags and retained history passed.")
 
 
+@with_fixture_cleanup
 def main():
     if os.environ.get("PEANUT_DISPOSABLE_PATROL_TEST")!="true" or not ADMIN:
         raise SystemExit("Run only in isolated QA with PEANUT_PATROL_TEST_TOKEN")
-    field=call("POST","/fields",json={"name":PREFIX,"geometry":json.dumps({"type":"Polygon","coordinates":[COORDS]})})["id"]
+    field=fixture_field(call, {"name":PREFIX,"geometry":json.dumps({"type":"Polygon","coordinates":[COORDS]})})
     with database() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank")
         assert [row[0] for row in cursor.fetchall()][:6]==["1","2","3","4","5","6"]
@@ -146,6 +148,9 @@ def main():
     assert len(call("GET","/patrol/device-types"))>=10 and len(call("GET","/iot/metrics"))>=18
     custom="qa_"+str(int(time()))
     custom_metric=custom+"_metric"
+    fixture_catalog("types", custom)
+    fixture_catalog("metrics", custom_metric)
+    fixture_catalog("groups", PREFIX)
     call("POST","/iot/metrics",json={"code":custom_metric,"displayName":"Test Metric","category":"other",
                                      "canonicalUnit":"count","enabled":True})
     type_body={"code":custom,"name":"QA Custom Sensor","category":"other","enabled":True,

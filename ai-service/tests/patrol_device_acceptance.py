@@ -6,6 +6,7 @@ from pathlib import Path
 from queue import Queue
 from time import monotonic, sleep, time
 from zoneinfo import ZoneInfo
+from patrol_test_cleanup import fixture_field, with_fixture_cleanup
 import json
 import math
 import os
@@ -48,8 +49,8 @@ def wait_until(action, seconds=12):
 
 
 def field(label):
-    return call("POST", "/fields", json={"name": label, "geometry": json.dumps({
-        "type": "Polygon", "coordinates": [COORDS]})})["id"]
+    return fixture_field(call, {"name": label, "geometry": json.dumps({
+        "type": "Polygon", "coordinates": [COORDS]})})
 
 
 def device(device_type, field_id, serial, **kwargs):
@@ -156,6 +157,7 @@ def verify_sensors(client, soil, other_field):
     call("PUT", f"/patrol/devices/{soil['id']}/status", json={"status": "active"})
 
 
+@with_fixture_cleanup
 def main():
     if os.getenv("PEANUT_DISPOSABLE_PATROL_TEST") != "true":
         raise SystemExit("Set PEANUT_DISPOSABLE_PATROL_TEST=true only in an isolated Compose project")

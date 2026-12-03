@@ -4,8 +4,8 @@ import maplibre from 'maplibre-gl'
 import { imagery } from '../api/basemap'
 import { addDeviceMarkers, removeDeviceMarkers } from './deviceMapMarkers'
 
-const props=defineProps({fields:{type:Array,required:true},devices:{type:Array,required:true},selectedId:Number})
-const emit=defineEmits(['select'])
+const props=defineProps({fields:{type:Array,required:true},devices:{type:Array,required:true},selectedId:Number,pickable:Boolean})
+const emit=defineEmits(['select','pick'])
 const canvas=ref()
 const failure=ref(false)
 let map,observer,ready=false,markers=[],signature
@@ -44,6 +44,7 @@ onMounted(()=>{
     })
     map.addControl(new maplibre.NavigationControl({showCompass:false}))
     map.on('load',()=>{ready=true;update()})
+    map.on('click',({lngLat})=>{if(props.pickable) emit('pick',lngLat)})
     observer=new ResizeObserver(()=>map.resize())
     observer.observe(canvas.value)
   } catch { failure.value=true }

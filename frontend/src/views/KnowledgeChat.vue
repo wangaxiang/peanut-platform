@@ -1,9 +1,27 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Cloudy, FirstAidKit, Odometer, Sunrise } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import AnswerContent from '../components/AnswerContent.vue'
 import { askQuestion, generateGrowthReport, getQuestionHistory, getReportPdf } from '../api/knowledge'
 
+const experts = [
+  { title:'品种与播期', icon:Sunrise, tone:'pine', questions:['花育25号适合什么时候播种？','如何结合地温和墒情确定播期？'] },
+  { title:'分期水肥调控', icon:Odometer, tone:'blue', questions:['花针期如何根据墒情安排灌溉？','结荚期怎么判断补钙时机？'] },
+  { title:'病虫害识别防治', icon:FirstAidKit, tone:'amber', questions:['花生叶斑病有哪些典型症状？','发现蛴螬危害后应如何检查和处理？'] },
+  { title:'气象灾害应急', icon:Cloudy, tone:'violet', questions:['暴雨积水后花生田应先做什么？','花针期遇到持续高温怎么管理？'] },
+]
 const question = ref('')
+function startQuestion(prompt) {
+  question.value = prompt
+  send()
+}
+async function copyAnswer(answer) {
+  try {
+    await navigator.clipboard.writeText(answer)
+    ElMessage.success('建议已复制')
+  } catch { ElMessage.error('复制失败，可以选中回答手动复制') }
+}
 const props = defineProps({ fieldId: Number, fields: Array })
 const emit = defineEmits(['update:fieldId'])
 const fieldId = computed({
@@ -144,20 +162,21 @@ async function createReport() {
     <div class="knowledge-columns">
       <section class="chat-panel" aria-label="对话">
         <div ref="messages" class="chat-answers" aria-live="polite">
-          <div v-if="!turns.length" class="chat-empty">
-            <div class="chat-emblem" aria-hidden="true">问</div>
-            <h2>你想了解什么？</h2>
-            <div class="chat-suggestions">
-              <button type="button" @click="question = '花针期需要注意什么？'">花针期需要注意什么？</button>
-              <button type="button" @click="question = '花生播种需要哪些条件？'">花生播种需要哪些条件？</button>
-            </div>
+          <div v-if="!turns.length" class="agronomy-experts">
+            <article v-for="expert in experts" :key="expert.title" :data-tone="expert.tone">
+              <header><span><component :is="expert.icon" aria-hidden="true" /></span><h2>{{ expert.title }}</h2></header>
+              <button v-for="prompt in expert.questions" :key="prompt" type="button" @click="startQuestion(prompt)">{{ prompt }}</button>
+            </article>
           </div>
           <article v-for="(turn, index) in turns" :key="turn.id ? 'answer-' + turn.id : 'draft-' + index" class="chat-turn">
             <p class="user-bubble">{{ turn.question }}</p>
             <div class="answer-bubble">
               <p v-if="turn.pending" role="status">思考中…</p>
               <p v-else-if="turn.error" class="knowledge-error" role="alert">{{ turn.error }}</p>
-              <AnswerContent v-else :answer="turn.answer" :sources="turn.sources" />
+              <template v-else>
+                <AnswerContent :answer="turn.answer" :sources="turn.sources" />
+                <el-button link type="primary" @click="copyAnswer(turn.answer)">复制建议</el-button>
+              </template>
             </div>
           </article>
         </div>

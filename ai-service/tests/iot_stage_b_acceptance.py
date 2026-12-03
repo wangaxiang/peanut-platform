@@ -1,4 +1,5 @@
 """Exercise stage B against an isolated Compose stack."""
+from patrol_test_cleanup import fixture_field, with_fixture_cleanup
 import csv
 import io
 import json
@@ -31,11 +32,12 @@ def until(probe, timeout=15):
     raise AssertionError("timed out waiting for fixture update")
 
 
+@with_fixture_cleanup
 def main():
     assert os.environ.get("PEANUT_DISPOSABLE_PATROL_TEST") == "true" and TOKEN
     prefix = "qa-stage-b-" + uuid4().hex[:10]
-    field = call("POST", "/fields", json={"name": prefix,
-        "geometry": '{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})["id"]
+    field = fixture_field(call, {"name": prefix,
+        "geometry": '{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})
     real = call("POST", "/patrol/devices", json={"deviceSn": prefix + "-wx", "deviceName": prefix + " 气象站",
         "deviceType": "weather_station", "fieldId": field})
     ident = real["id"]

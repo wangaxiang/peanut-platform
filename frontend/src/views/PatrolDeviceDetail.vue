@@ -5,11 +5,18 @@ import PatrolDeviceMaintenance from '../components/PatrolDeviceMaintenance.vue'
 import DeviceWizard from '../components/DeviceWizard.vue'
 import DeviceHistory from '../components/DeviceHistory.vue'
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
-import { changeDeviceStatus, deviceStatuses } from '../api/devices'
+import DeviceLifecycleActions from '../components/DeviceLifecycleActions.vue'
+import DeviceHealthTag from '../components/common/DeviceHealthTag.vue'
+import DeviceNameplate from '../components/DeviceNameplate.vue'
+import SimulatorDrawer from '../components/SimulatorDrawer.vue'
+import DeviceConnectionDrawer from '../components/DeviceConnectionDrawer.vue'
+import { deviceStatuses } from '../api/devices'
 import { canEditIot, getAlerts, getDeviceDetail, getDeviceEvents, getDeviceRaw, iotRole, isIotAdmin, rotateDeviceCredential } from '../api/iot'
 import { formatTime, requestMessage } from '../api/patrol'
 
 const props = defineProps({ deviceId: { type: String, required: true } })
+const emit=defineEmits(['changed','removed'])
+const plate=ref(false), sandbox=ref(null), guide=ref(null)
 const detail=ref(null)
 const row=computed(()=>detail.value?.device)
 const error = ref('')
@@ -54,15 +61,13 @@ async function loadPanel() {
   finally {if(current===panelRequest) panelLoading.value=false}
 }
 
-async function toggleStatus() {
-  const status=row.value.status==='inactive'?'active':'inactive'
-  if(status==='inactive') {
-    try{await ElMessageBox.confirm('确认暂停该设备的业务接入','停用设备',{type:'warning'})}catch{return}
-  }
-  busy.value=true
-  try{await changeDeviceStatus(row.value.id,status);await refresh();ElMessage.success('设备状态已更新')}
-  catch(cause){ElMessage.error(requestMessage(cause,'修改设备状态失败'))}
-  finally{busy.value=false}
+function changed() {
+  refresh()
+  emit('changed')
+}
+function removed() {
+  emit('removed')
+  if (location.hash.startsWith('#/patrol/devices/')) location.hash='#/patrol/devices'
 }
 
 async function rotate() {
@@ -91,12 +96,18 @@ watch(page,loadPanel)
         {{ row.deviceTypeName }} · {{ row.deviceSn }}
         <span v-if="row.accessMode==='simulated'" class="iot-sim-badge">模拟数据</span>
       </p></div>
-      <div class="iot-actions"><a href="#/patrol/devices">返回设备管理</a>
-        <el-button v-if="writable" :disabled="busy" @click="editing=true">编辑设备</el-button>
-        <el-button v-if="writable" :disabled="busy" @click="toggleStatus">{{ row.status==='inactive'?'启用':'停用' }}</el-button>
-        </div>
+      <div v-if="row" class="iot-actions">
+        <DeviceHealthTag :device="row" />
+        <DeviceLifecycleActions :device="row" @edit="editing=true" @changed="changed" @removed="removed" />
+        <el-button v-if="writable&&row.status==='active'&&row.accessMode==='simulated'" @click="sandbox=row">模拟沙盒</el-button>
+        <el-button v-if="isIotAdmin&&row.status==='active'&&row.protocol==='mqtt'" @click="guide=row">实机 MQTT 向导</el-button>
+        <el-button @click="plate=true">生成田间设备铭牌</el-button>
+      </div>
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }} <el-button @click="refresh">重试</el-button></p>
+    <DeviceNameplate v-if="row" v-model="plate" :device="row" />
+    <SimulatorDrawer :device="sandbox" @close="sandbox=null" />
+    <DeviceConnectionDrawer :device="guide" @close="guide=null" />
     <ElSkeleton v-if="!row&&!error" :rows="5" />
     <ElTabs v-if="row" v-model="tab" class="ops-tabs">
       <ElTabPane v-for="(label,key) in tabs" :key="key" :name="key" :label="label"></ElTabPane>

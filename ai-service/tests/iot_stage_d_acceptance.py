@@ -1,4 +1,5 @@
 """Stage D API acceptance against a disposable real Compose stack."""
+from patrol_test_cleanup import fixture_catalog, fixture_field, with_fixture_cleanup
 import csv
 import io
 import json
@@ -33,11 +34,13 @@ def until(probe,timeout=25):
     raise AssertionError("fixture did not reach the expected state")
 
 
+@with_fixture_cleanup
 def main():
     assert os.environ.get("PEANUT_DISPOSABLE_PATROL_TEST")=="true" and ADMIN
     prefix="qa-stage-d-"+uuid4().hex[:8]
-    field=call("POST","/fields",json={"name":prefix,
-        "geometry":'{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})["id"]
+    fixture_catalog("groups", prefix+" 分组")
+    field=fixture_field(call, {"name":prefix,
+        "geometry":'{"type":"Polygon","coordinates":[[[115.45,36.12],[115.5,36.12],[115.5,36.15],[115.45,36.12]]]}'})
     sim=call("POST","/iot/simulator/devices",json={"deviceName":prefix+" 无坐标模拟站","deviceType":"soil_multi_sensor",
                     "fieldId":field,"settings":{"sampleIntervalSeconds":5}})["device"]
     real=call("POST","/patrol/devices",json={"deviceName":prefix+" 实体气象站","deviceSn":prefix+"-weather",

@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Aim, Box, Cloudy, Odometer, Monitor, ArrowRight } from '@element-plus/icons-vue'
 import { ElCheckbox } from 'element-plus'
+import DeviceCoordinatePicker from './DeviceCoordinatePicker.vue'
 import PatrolFieldSelect from './PatrolFieldSelect.vue'
 import { createDevice } from '../api/devices'
 import { getDeviceTypes, getMetricDefinitions } from '../api/iot'
@@ -17,7 +18,7 @@ const requiredField=computed(()=>form.deviceType==='sensor'||type.value?.capabil
 const visible=computed(()=>metrics.value.filter(metric=>metric.enabled))
 watch(()=>props.modelValue,async open=>{
   if(!open) return
-  Object.assign(form,{deviceType:'',deviceName:'',deviceSn:'',fieldId:props.fieldId,metricCodes:[]})
+  Object.assign(form,{deviceType:'',deviceName:'',deviceSn:'',fieldId:props.fieldId,longitude:null,latitude:null,metricCodes:[]})
   error.value=''
   try {
     const [available,definitions]=await Promise.all([getDeviceTypes(),getMetricDefinitions()])
@@ -64,6 +65,7 @@ async function save() {
         <div><label for="connect-sn">设备序列号 SN</label><el-input id="connect-sn" v-model="form.deviceSn" maxlength="64" /></div>
       </div>
       <PatrolFieldSelect v-model="form.fieldId" label="归属地块" />
+      <DeviceCoordinatePicker v-if="form.fieldId" :field-id="form.fieldId" v-model:longitude="form.longitude" v-model:latitude="form.latitude" />
       <details class="iot-disclosure">
         <summary>指标能力 · 已选择 {{ form.metricCodes.length }} 项</summary>
         <div class="connection-metrics">

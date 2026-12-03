@@ -16,7 +16,7 @@ import FieldList from '../components/FieldList.vue'
 import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMarkers'
 
 const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, dark: Boolean })
-const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted'])
+const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot'])
 const fields = useFields()
 const auth = useAuthStore()
 const canWrite = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
@@ -60,6 +60,7 @@ let deviceMarkers = []
 let devicePopup
 let deviceRequest = 0
 let initialFieldOpened = false
+const labelImages = new Map()
 
 const fieldCollection = () => ({
   type: 'FeatureCollection',
@@ -70,6 +71,62 @@ const fieldCollection = () => ({
     properties: { id: field.id },
   })),
 })
+function updateLabels() {
+  const source=map?.getSource('field-labels')
+  if (!source) return
+  const labels=[]
+  const activeImages=new Set()
+  for (const field of fields.mapRows) {
+    const rings=field.geometry?.coordinates
+    if (!rings?.[0]?.length) continue
+    const latitudes=rings[0].map(point=>point[1])
+    const latitude=(Math.min(...latitudes)+Math.max(...latitudes))/2
+    const crossings=[]
+    for (const ring of rings) {
+      for (let i=0;i<ring.length-1;i++) {
+        const [ax,ay]=ring[i], [bx,by]=ring[i+1]
+        if ((ay>latitude)!==(by>latitude)) crossings.push(ax+(latitude-ay)*(bx-ax)/(by-ay))
+      }
+    }
+    crossings.sort((a,b)=>a-b)
+    let longitude=rings[0][0][0], width=-1
+    for (let i=0;i+1<crossings.length;i+=2) {
+      if (crossings[i+1]-crossings[i] > width) {
+        width=crossings[i+1]-crossings[i]
+        longitude=(crossings[i]+crossings[i+1])/2
+      }
+    }
+    const coordinates=width<0?rings[0][0]:[longitude,latitude]
+    const text=[field.name,field.currentGrowthStage].filter(Boolean).join(' · ')
+    const key='plot-title-'+field.id
+    activeImages.add(key)
+    if (labelImages.get(key)!==text) {
+      const surface=document.createElement('canvas')
+      const ctx=surface.getContext('2d')
+      const font='600 30px system-ui, Microsoft YaHei, sans-serif'
+      ctx.font=font
+      surface.width=Math.ceil(ctx.measureText(text).width)+24
+      surface.height=56
+      ctx.font=font
+      ctx.textAlign='center'
+      ctx.textBaseline='middle'
+      ctx.strokeStyle='#102c20'
+      ctx.lineWidth=5
+      ctx.lineJoin='round'
+      ctx.strokeText(text,surface.width/2,28)
+      ctx.fillStyle='#fffdf5'
+      ctx.fillText(text,surface.width/2,28)
+      if (map.hasImage(key)) map.removeImage(key)
+      map.addImage(key,ctx.getImageData(0,0,surface.width,surface.height),{pixelRatio:2})
+      labelImages.set(key,text)
+    }
+    labels.push({type:'Feature',geometry:{type:'Point',coordinates},properties:{label:key}})
+  }
+  source.setData({type:'FeatureCollection',features:labels})
+  for (const key of labelImages.keys()) {
+    if (!activeImages.has(key)) {map.removeImage(key);labelImages.delete(key)}
+  }
+}
 const selectedFilter = () => ['==', ['get', 'id'], selected.value?.id ?? -1]
 
 onMounted(() => {
@@ -110,6 +167,10 @@ onMounted(() => {
         paint: { 'fill-color': '#ffe77d', 'fill-opacity': 0.39 } })
       map.addLayer({ id: 'field-selected-line', type: 'line', source: 'fields', filter: selectedFilter(),
         paint: { 'line-color': '#ffe77d', 'line-width': 3 } })
+      map.addSource('field-labels',{type:'geojson',data:{type:'FeatureCollection',features:[]}})
+      map.addLayer({id:'field-labels',type:'symbol',source:'field-labels',
+        layout:{'icon-image':['get','label'],'icon-padding':3,'icon-anchor':'center'}})
+      updateLabels()
       map.on('mouseenter', 'field-fill', () => { if (!drawing.value) map.getCanvas().style.cursor = 'pointer' })
       map.on('mouseleave', 'field-fill', () => { if (!drawing.value) map.getCanvas().style.cursor = '' })
       map.on('click', 'field-fill', event => {
@@ -139,7 +200,10 @@ onMounted(() => {
   }
 })
 
-watch(() => fields.mapRows, () => map?.getSource('fields')?.setData(fieldCollection()))
+watch(() => fields.mapRows, () => {
+  map?.getSource('fields')?.setData(fieldCollection())
+  updateLabels()
+})
 watch([mapReady, () => fields.mapRows], () => {
   if (!mapReady.value || !props.initialFieldId || initialFieldOpened || selected.value) return
   const field = fields.mapRows.find(row => row.id === props.initialFieldId)
@@ -486,7 +550,7 @@ async function saveEvent(values) {
           <button type="button" @click="finishDrawing">完成绘制</button>
           <button type="button" @click="cancelDrawing">取消绘制</button>
         </div>
-        <FieldDetail :field="selected" :events="events" :total="eventTotal" :page="eventPage"
+        <FieldDetail @copilot="emit('copilot')" :field="selected" :events="events" :total="eventTotal" :page="eventPage"
           :loading="eventsLoading" :error="eventLoadError" @close="closeDetails" @edit="editField"
           @add-event="openEventForm()" @edit-event="openEventForm" @delete-event="removeEvent" @delete="removeField"
           :can-write="canWrite" :can-delete="canDelete" @change-page="loadEventPage" />

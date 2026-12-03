@@ -12,7 +12,11 @@ const hits = ref(null)
 const loading = ref(false)
 const error = ref('')
 const matcher = ref(null)
-const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' })
+const agronomyTerms = ['田间持水量','体积含水率','水肥一体化','有效积温','土壤墒情','水分胁迫','播种密度',
+  '病虫害防治','积水风险','苗期','花针期','结荚期','饱果期','收获期','花生','播期','播种','下针',
+  '灌溉','滴灌','排水','追肥','基肥','钙肥','轮作','覆膜','热害','涝害','高温','干旱','霜冻',
+  '白绢病','青枯病','叶斑病','褐斑病','黑斑病','根腐病','蛴螬','蚜虫','根结线虫','Peanut',
+  'soil moisture','field capacity','drip irrigation','leaf spot','crop rotation']
 
 function mark(content) {
   if (!matcher.value) return [{ text: content, hit: false }]
@@ -25,11 +29,12 @@ async function search() {
   error.value = ''
   try {
     const query = { ...form, question: form.question.trim() }
-    const terms = [...new Set([...segmenter.segment(query.question)]
-      .filter(item => item.isWordLike && item.segment.length >= 2).map(item => item.segment)
-      .concat([query.variety, query.growthStage]).filter(Boolean))]
-    matcher.value = terms.length ? new RegExp('(' + terms.sort((a, b) => b.length - a.length)
-      .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'i') : null
+    const question = query.question.toLowerCase()
+    const varieties = query.question.match(/(?:花育|豫花|鲁花|中花|冀花|远杂|粤油)\s*\d{1,4}\s*号?/g) ?? []
+    const terms = [...new Set([...agronomyTerms.filter(word => question.includes(word.toLowerCase())),
+      ...varieties, query.variety.trim(), query.growthStage.trim()].filter(word => word.length >= 2))]
+      .sort((a,b) => b.length - a.length).slice(0,8)
+    matcher.value = terms.length ? new RegExp('(' + terms.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'i') : null
     hits.value = (await searchKnowledge(query, props.token)).hits
   } catch (failure) {
     error.value = failure.response?.data?.msg || '检索失败，请重试'
@@ -77,7 +82,7 @@ async function search() {
 .retrieve-results article p { margin-bottom: 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .score { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .score .el-progress { flex: 1; }
-mark { color: #623a0d; background: #fbe8bb; border-radius: 3px; padding-inline: 2px; }
+mark { color: #623a0d; background: #f9edd2; border-radius: 3px; padding-inline: 2px; }
 @media (max-width: 520px) {
   .retrieve-fields { grid-template-columns: 1fr 1fr; }
   .retrieve-fields :deep(.el-input__wrapper), .retrieve-fields :deep(.el-select__wrapper),

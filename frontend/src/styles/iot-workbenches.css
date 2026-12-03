@@ -124,8 +124,45 @@
 .device-stat-icon[data-metric="offline"],.device-stat-icon[data-metric="maintenance"] { background:#faf1df; color:#926023; }
 .device-stat-icon svg { width:18px; height:18px; }
 .device-workbench .device-stat-grid dd { margin:0; font-size:1.25rem; line-height:1.12; }
-.analytics-workbench .range-tabs { display:flex; flex-wrap:nowrap; width:100%; overflow-x:auto; margin:0; }
-.range-tabs button { flex:none; }
+.analytics-workbench .range-tabs { grid-column:1/-1; display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:4px; width:100%; max-width:610px; margin:0; overflow:visible; }
+.range-tabs button { justify-content:center; padding-inline:4px; white-space:nowrap; }
+.analytics-workbench .botanical-chart-toggle[aria-pressed="true"] { background:#156144; border-color:#156144; color:#fff; }
+.drought-toggle { display:inline-flex; gap:6px; align-items:center; font-size:.8rem; }
+.drought-toggle input { accent-color:#156144; }
+.archive-count { padding:1px 6px; border-radius:10px; background:#e7eee9; color:#154d36; font-size:.75rem; }
+.device-batch-bar { position:fixed; inset-inline:12px; bottom:16px; z-index:20; display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; width:fit-content; max-width:calc(100% - 24px); margin:0 auto; padding:10px 14px; border:1px solid #d9e8df; border-radius:16px; background:rgba(247,252,248,.96); box-shadow:0 5px 24px #0f362529; }
+.device-batch-bar .el-button, .device-row-actions .el-button { margin:0; }
+.device-row-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.device-coordinate-picker { display:grid; gap:6px; }
+.device-coordinate-picker .iot-location-canvas { height:185px; min-height:0; cursor:crosshair; }
+.device-nameplate { width:100%; height:auto; border-radius:12px; }
+.soil-status { display:inline-flex; align-items:center; width:fit-content; max-width:100%; border-radius:999px; padding:2px 8px; color:#14543d; background:#eaf5ee; font-size:.79rem; }
+.soil-status[data-tone="dry"] { background:#fff1d8; color:#85490a; }
+.soil-status[data-tone="wet"] { background:#e8f1ff; color:#254e77; }
+.field-live-panel { margin-block:14px; padding:12px; border:1px solid #d9e7de; border-radius:12px; background:rgba(101,166,126,.09); }
+.field-live-panel h3 { margin:0 0 8px; }
+.field-live-panel dl { display:grid; grid-template-columns:1fr 1.5fr 1fr; gap:6px; margin:0 0 10px; }
+.field-live-panel dt { font-size:.77rem; }
+.field-live-panel dd { margin:3px 0 0; font-weight:650; }
+.field-live-links { display:flex; flex-wrap:wrap; gap:6px; }
+.field-live-links a, .field-live-links button { display:inline-flex; align-items:center; padding:4px 9px; min-height:26px; border:1px solid #a5c7b3; border-radius:999px; color:#14543d; background:#edf7f0; font:inherit; font-size:.78rem; cursor:pointer; }
+.agronomy-experts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:auto 0; padding:8px 0; }
+.agronomy-experts article { display:grid; gap:8px; padding:12px; border:1px solid #e0ebe4; border-radius:16px; background:#fff; }
+.agronomy-experts article header { display:flex; align-items:center; gap:8px; }
+.agronomy-experts article h2 { font-size:1rem; margin:0; }
+.agronomy-experts header span { display:grid; place-items:center; width:32px; height:32px; padding:7px; border-radius:9px; background:#e7f2eb; color:#155b3f; }
+.agronomy-experts [data-tone="blue"] header span { background:#edf3f9; color:#285d81; }
+.agronomy-experts [data-tone="amber"] header span { background:#fff2dc; color:#85490a; }
+.agronomy-experts [data-tone="violet"] header span { background:#f0eafa; color:#64458d; }
+.agronomy-experts button { min-height:32px; padding:5px 8px; text-align:left; color:#18543e; background:#f4f8f5; border:1px solid #e7eee9; border-radius:8px; cursor:pointer; transition:transform .14s; }
+.agronomy-experts button:active,.field-live-links button:active { transform:scale(.98); }
+@media(max-width:620px) {
+  .agronomy-experts { grid-template-columns:1fr; }
+  .agronomy-experts button,.device-batch-bar .el-button,.field-live-links a,.field-live-links button,.range-tabs button { min-height:44px; }
+  .range-tabs button { font-size:.75rem; }
+  .device-batch-bar { bottom:calc(8px + env(safe-area-inset-bottom)); }
+}
+@media(prefers-reduced-motion:reduce) { .agronomy-experts button { transition:none; } }
 .agronomy-options .el-input-number .el-input__wrapper { padding-inline:10px; box-shadow:0 0 0 1px var(--el-border-color) inset; }
 .agronomy-options .el-input-number .el-input__inner { border:0; box-shadow:none; background:transparent; }
 .ops-metrics li { position:relative; padding-right:76px; }

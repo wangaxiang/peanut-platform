@@ -92,19 +92,30 @@ class SimulatorService {
         var name=jdbc.sql("SELECT name FROM field WHERE id=:id")
                 .param("id",fieldId).query(String.class).optional()
                 .orElseThrow(() -> IotCatalog.bad("地块不存在"));
-        return List.of(Map.entry("soil_multi_sensor","土壤墒情站"),Map.entry("weather_station","田间气象站"),
-                Map.entry("drone","巡田无人机")).stream().map(template -> {
+        var positions = jdbc.sql("""
+                SELECT ST_X(p.geom) AS longitude, ST_Y(p.geom) AS latitude
+                FROM field f CROSS JOIN generate_series(0,2) AS slot
+                CROSS JOIN LATERAL (
+                """ + FieldDeviceGrid.point("f.geometry", "slot", "slot+1") + """
+                ) p WHERE f.id=:id ORDER BY slot
+                """).param("id",fieldId).query((row,n) -> new double[]{row.getDouble("longitude"),row.getDouble("latitude")}).list();
+        var templates = List.of(Map.entry("soil_multi_sensor","土壤墒情站"),Map.entry("weather_station","田间气象站"),
+                Map.entry("drone","巡田无人机"));
+        return java.util.stream.IntStream.range(0,templates.size()).mapToObj(index -> {
+            var template = templates.get(index);
+            var position = positions.get(index);
             String serial="SIM-KIT-"+fieldId+"-"+template.getKey();
             var existing=jdbc.sql("SELECT id FROM patrol_device WHERE device_sn=:sn AND access_mode='simulated'")
                     .param("sn",serial).query(Long.class).optional();
             long id=existing.orElseGet(() -> devices.create(new DeviceInput(template.getKey(),serial,
                     name.substring(0,Math.min(75,name.length()))+"·"+template.getValue(),null,null,
-                    fieldId,null,null,null,null,"simulated","simulator",null,null,5,null,null,null,null),
+                    fieldId,null,null,null,null,"simulated","simulator",null,null,5,position[0],position[1],null,null),
                     actor.name()).id());
             var device=devices.get(id);
             actor.checkField(device.fieldId());
             if (!java.util.Objects.equals(device.fieldId(),fieldId)) throw IotCatalog.bad("套件设备已迁移，请先恢复地块绑定");
             if ("inactive".equals(device.status())) devices.setStatus(id,"active",actor.name());
+            if ("retired".equals(device.status())) throw IotCatalog.bad("套件包含退役设备，请在归档中恢复后重试");
             return control(id,"start",new Control("normal",null,null,null),actor);
         }).toList();
     }

@@ -96,6 +96,29 @@ class PatrolDeviceController {
         return status(id,new StatusInput("inactive"),request);
     }
 
+    @PostMapping("/api/patrol/devices/{id}/reactivate")
+    ApiResult<PatrolDevice> reactivate(@PathVariable long id, @RequestBody(required=false) Reactivation input,
+            HttpServletRequest request) {
+        var actor = access.actor(request);
+        actor.require(Role.ADMIN);
+        return ApiResult.ok(devices.reactivate(id, input == null || input.enable(), actor));
+    }
+
+    @DeleteMapping("/api/patrol/devices/{id}/purge")
+    ApiResult<Void> purge(@PathVariable long id, HttpServletRequest request) {
+        var actor = access.actor(request);
+        actor.require(Role.ADMIN);
+        devices.purge(id, actor);
+        return ApiResult.ok(null);
+    }
+
+    @PostMapping("/api/patrol/devices/batch-lifecycle")
+    ApiResult<Map<String,Integer>> batchLifecycle(@Valid @RequestBody BatchLifecycle input, HttpServletRequest request) {
+        var actor = access.actor(request);
+        actor.require(Role.ADMIN);
+        return ApiResult.ok(Map.of("updated", devices.batchLifecycle(input.deviceIds(), input.action(), actor)));
+    }
+
     @GetMapping("/api/patrol/devices/{id}/maintenance")
     ApiResult<Page<Maintenance>> maintenance(@PathVariable long id, Pageable page, HttpServletRequest request) {
         authorized(request,id,Role.VIEWER);
@@ -129,4 +152,9 @@ class PatrolDeviceController {
     }
 
     record Retirement(@Size(max=1000) String reason) {}
+    record Reactivation(boolean enable) {}
+    record BatchLifecycle(@jakarta.validation.constraints.NotEmpty @Size(max=100)
+                          java.util.List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> deviceIds,
+                          @jakarta.validation.constraints.NotBlank
+                          @jakarta.validation.constraints.Pattern(regexp="enable|disable|retire|purge") String action) {}
 }

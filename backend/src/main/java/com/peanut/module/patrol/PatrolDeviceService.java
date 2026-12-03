@@ -52,7 +52,7 @@ public class PatrolDeviceService {
 
     public Page<PatrolDevice> list(String type, Long fieldId, String status, Boolean online, String keyword,
             Long taskFieldId, String source, Long groupId, List<Long> allowedFields, Pageable page) {
-        if ((status != null && !STATUSES.contains(status))
+        if ((status != null && !STATUSES.contains(status) && !"in_use".equals(status))
                 || (source != null && !List.of("simulated","real").contains(source))) {
             throw bad("设备类型或业务状态无效");
         }
@@ -64,7 +64,7 @@ public class PatrolDeviceService {
         var types = devices.stats(fields);
         Totals total = types.values().stream().reduce(new Totals(0,0,0,0), Totals::plus);
         return Map.of("total",total.total(),"online",total.online(),"offline",total.offline(),
-                "maintenance",total.maintenance(),"byType",types);
+                "maintenance",total.maintenance(), "retired",devices.retiredCount(fields),"byType",types);
     }
 
     public PatrolDevice get(long id) {
@@ -121,6 +121,52 @@ public class PatrolDeviceService {
         devices.setStatus(id,"retired",reason);
         catalog.event(id,device.fieldId(),"device_retired","设备退役",actor,null);
         return get(id);
+    }
+
+    @Transactional
+    public PatrolDevice reactivate(long id, boolean enable, IotAccess.Actor actor) {
+        devices.lockRegistry();
+        devices.lockDevice(id);
+        var device = get(id);
+        actor.checkField(device.fieldId());
+        if (!"retired".equals(device.status())) throw conflict("仅可恢复已退役设备");
+        if (enable && !catalog.type(device.deviceType()).enabled()) throw bad("请先启用设备类型");
+        devices.reactivate(id, enable ? "active" : "inactive");
+        catalog.event(id, device.fieldId(), "device_reactivated", "恢复退役设备", actor.name(), null);
+        events.publishEvent(new StatusChanged(id));
+        return get(id);
+    }
+
+    @Transactional
+    public void purge(long id, IotAccess.Actor actor) {
+        devices.lockRegistry();
+        devices.lockDevice(id);
+        var device = get(id);
+        actor.checkField(device.fieldId());
+        if (devices.hasActiveReferences(id)) {
+            throw conflict("设备仍关联启用巡田任务、未结束飞行或在用子设备，请先解除关联后再彻底删除");
+        }
+        devices.purge(id);
+    }
+
+    @Transactional
+    public int batchLifecycle(List<Long> ids, String action, IotAccess.Actor actor) {
+        devices.lockRegistry();
+        var selection = ids.stream().distinct().sorted().toList();
+        for (long id : selection) {
+            devices.lockDevice(id);
+            actor.checkField(get(id).fieldId());
+        }
+        for (long id : selection) {
+            switch (action) {
+                case "enable" -> setStatus(id, "active", actor.name());
+                case "disable" -> setStatus(id, "inactive", actor.name());
+                case "retire" -> retire(id, null, actor.name());
+                case "purge" -> purge(id, actor);
+                default -> throw bad("不支持的设备操作");
+            }
+        }
+        return selection.size();
     }
 
     Page<Maintenance> maintenance(long id, Pageable page) {

@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useStompClient } from '../composables/useStompClient'
-import { ElEmpty, ElMessage, ElSkeleton, ElTable, ElTableColumn, ElTag } from 'element-plus'
+import { ElCheckbox, ElEmpty, ElMessage, ElSkeleton, ElTable, ElTableColumn, ElTag } from 'element-plus'
+import { soilMoistureStatus } from '../api/agronomy'
 import { getField } from '../api/fields'
 import { requestMessage } from '../api/patrol'
 import { compareTelemetry, exportTelemetry, getMetricDefinitions, iotRole, latestTelemetry,
@@ -9,7 +10,8 @@ import { compareTelemetry, exportTelemetry, getMetricDefinitions, iotRole, lates
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import TelemetryChart from '../components/TelemetryChart.vue'
 
-const props=defineProps({fieldId:Number})
+const props=defineProps({fieldId:Number, fieldChoices:Array, embedded:Boolean})
+const droughtLine=ref(false)
 let serial=new URLSearchParams(location.hash.split('?')[1]).get('serial')
 const ranges=[['1h','1 小时',1,'1m'],['6h','6 小时',6,'5m'],['24h','24 小时',24,'15m'],
   ['7d','7 天',168,'1h'],['30d','30 天',720,'6h']]
@@ -166,6 +168,10 @@ function connect() {
 
 const charts=computed(()=>{
   if (!range.value) return []
+  const fieldIds = [...new Set(mode.value === 'field' ? fields.value.map(row => row.id) :
+    devices.value.filter(row => selections.value.includes(row.id)).map(row => row.fieldId))]
+  const capacity = fieldIds.length === 1
+    ? [...fields.value, ...(props.fieldChoices ?? [])].find(row => row.id === fieldIds[0])?.fieldCapacityVwc : null
   const units=new Map()
   const series=new Map()
   for(const row of samples.value) {
@@ -176,8 +182,10 @@ const charts=computed(()=>{
     const key=[group,row.deviceId,row.fieldId,row.metric,row.source].join('|')
     if(!series.has(key)) {
       const item={label:group+' · '+metric.displayName+' · '+nameSource(row.source),simulated:row.source==='simulated',data:[],
-        thresholds:[['参考下限',metric.recommendedMin],['参考上限',metric.recommendedMax]]
-          .filter(([,value])=>value!==null).map(([limit,value])=>({name:metric.displayName+limit,value}))}
+        thresholds:row.metric==='soil_moisture_vwc_pct'
+          ? (droughtLine.value && Number.isFinite(capacity) ? [{name:'农艺缺水参考 · 60% FC',value:capacity*0.6,agronomy:true}] : [])
+          : [['参考下限',metric.recommendedMin],['参考上限',metric.recommendedMax]]
+            .filter(([,value])=>value!==null).map(([limit,value])=>({name:metric.displayName+limit,value}))}
       series.set(key,item)
       if(!units.has(metric.canonicalUnit)) units.set(metric.canonicalUnit,[])
       units.get(metric.canonicalUnit).push(item)
@@ -190,6 +198,10 @@ const charts=computed(()=>{
   return [...units].map(([unit,series])=>({unit,series}))
 })
 
+function moistureReading(item) {
+  const capacity=props.fieldChoices?.find(field => field.id===item.device?.fieldId)?.fieldCapacityVwc
+  return item.code==='soil_moisture_vwc_pct' && soilMoistureStatus(item.reading?.value,capacity)
+}
 const cards=computed(()=>mode.value==='device'?selections.value.flatMap(id=>metricCodes.value.map(code=>{
   const device=latest.value[id]
   const reading=device?.metrics[code]
@@ -251,7 +263,7 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
 
 <template>
   <main class="monitor-page iot-page telemetry-page">
-    <header class="iot-heading">
+    <header v-if="!embedded" class="iot-heading">
       <div><h1>传感器监测</h1><p>查看田间实时指标、历史曲线和多地块对比。</p></div>
 
     </header>
@@ -303,6 +315,7 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
           <p>{{ item.device?.deviceName }} · {{ byCode[item.code]?.displayName }}</p>
           <strong v-if="item.reading">{{ formatted(item.reading.value,item.code) }} <small>{{ item.reading.unit }}</small></strong>
           <strong v-else>暂无数据</strong>
+          <span v-if="moistureReading(item)" class="soil-status" :data-tone="moistureReading(item).tone">约 {{ moistureReading(item).percent }}% FC · {{ moistureReading(item).label }}</span>
           <div class="telemetry-field-tags">
             <el-tag :type="item.device?.source==='simulated'?'warning':'info'">{{ nameSource(item.device?.source) }}</el-tag>
             <el-tag v-if="item.device" :type="fresh(item.device,item.reading)==='在线'?'success':'info'">{{ fresh(item.device,item.reading) }}</el-tag>
@@ -320,7 +333,8 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
       <div class="telemetry-section-heading">
         <h2>历史遥测</h2>
         <div class="telemetry-chart-actions">
-          <el-button :type="view==='chart'?'primary':'default'" @click="view='chart'">曲线</el-button>
+          <ElCheckbox v-if="metricCodes.includes('soil_moisture_vwc_pct')" v-model="droughtLine">60% FC 参考线</ElCheckbox>
+          <el-button class="botanical-chart-toggle" :aria-pressed="view==='chart'" @click="view='chart'">曲线</el-button>
           <el-button :type="view==='table'?'primary':'default'" @click="view='table'">数据表</el-button>
           <el-button :disabled="!ready||loading||!!dataError" @click="download">导出 CSV</el-button>
         </div>
