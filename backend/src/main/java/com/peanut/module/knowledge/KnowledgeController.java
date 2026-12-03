@@ -56,9 +56,10 @@ class KnowledgeController {
 
     @PostMapping(value = "/chunks/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ApiResult<ImportResult> importCsv(@RequestParam MultipartFile file,
+                                      @RequestParam(defaultValue = "") String documentTitle,
                                       HttpServletRequest request) {
         requireAdmin(request);
-        return ApiResult.ok(knowledge.csv(file));
+        return ApiResult.ok(knowledge.csv(file, documentTitle));
     }
 
     @PostMapping(value = "/chunks/import/file", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

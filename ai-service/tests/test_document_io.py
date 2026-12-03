@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from rag.document_io import extract, fetch_html, public_origin
+from rag.document_io import extract, fetch_html, needs_ocr, public_origin
 
 
 def text_pdf(page_count):
@@ -46,6 +46,25 @@ class DocumentIoTest(unittest.TestCase):
         self.assertEqual(text.count("Peanut agronomy running header"), 1)
         self.assertIn("recommendation 210", text)
 
+    def test_needs_ocr_detects_founder_garbled_pdf_without_breaking_clean_text(self):
+        garbled = [
+            '!"#$%&!!"#$!%&"## $<$\'<<',
+            ')*+,-./*012-.- 34,56+/7+,./8652-629 :*5$#";#&<== >?;6-@5;#""%\'=!$A;!"#$;"#;"!#',
+            "%&'(!}Ê9$%\x9878 )*+,!ö 3\"#<A< B# %h%}Ê¸sD%ÔáãdRSJ%RSï&'S4\x9f\xa0J\x8c& JBK.5/'/5+`5-",
+        ]
+        clean_zh = [
+            "河南农业科学，2026，55（6）：44-55",
+            "不同品质类型花生品种的氮肥响应特性及精准施氮推荐",
+            "以远杂9102、驻花2号和豫花23为试验材料，采用大田试验研究施氮响应。",
+        ]
+        clean_en = [
+            "Nitrogen response characteristics of peanut varieties with different quality types.",
+            "Field experiments were conducted in Henan Province with five nitrogen rates (0, 75, 150, 225, 300 kg/ha).",
+        ]
+        self.assertTrue(needs_ocr(garbled))
+        self.assertFalse(needs_ocr(clean_zh))
+        self.assertFalse(needs_ocr(clean_en))
+
     def test_ocr_on_image_and_scanned_pdf(self):
         import cv2
         import numpy as np
@@ -73,6 +92,21 @@ class DocumentIoTest(unittest.TestCase):
             result = main.embed_batch(contents)
             self.assertEqual(len(result["vectors"]), 24)
             model.embed_documents.assert_called_once_with(contents)
+
+    def test_bilingual_query_expansion_and_english_passage_trimming(self):
+        from rag import main
+
+        expanded = main.bilingual_query("花生白绢病和黄曲霉怎么防控？")
+        self.assertIsNotNone(expanded)
+        self.assertIn("peanut groundnut", expanded)
+        self.assertIn("Sclerotium rolfsii", expanded)
+        self.assertIn("aflatoxin", expanded)
+        self.assertIsNone(main.bilingual_query("How to control southern blight in peanut?"))
+
+        en_text = ("Peanut nitrogen fertilization and drip irrigation improved pod yield significantly. " * 12).strip()
+        zh_text = "花生花针期应当保持适宜土壤含水量并及时补充钙硼肥防止空壳烂果。" * 15
+        self.assertGreater(len(main.trim_passage(en_text, 300)), 650)
+        self.assertEqual(len(main.trim_passage(zh_text, 300)), 300)
 
     def test_rejects_local_and_mixed_dns_results(self):
         def resolutions(*addresses):

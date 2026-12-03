@@ -10,6 +10,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -20,15 +21,22 @@ final class KnowledgeTextChunks {
     private static final Pattern CITATION_LINE = Pattern.compile("(?i)^\\s*(?:\\[\\d+\\]|\\d+[.)])?\\s*.*(?:\\b(?:19|20)\\d{2}\\b|\\bdoi\\s*:|https?://|^\\[\\d+\\]).*");
     private static final Pattern VARIETY = Pattern.compile("(?:花育|豫花|鲁花|冀花|中花|粤油|苏花|湘花|桂花|远杂|开农|济花)\\s*\\d{1,4}\\s*号?");
     private static final Map<String, List<String>> CATEGORIES = Map.of(
-            "栽培技术", List.of("播种", "种植", "整地", "株距", "覆膜", "轮作", "收获", "播期"),
-            "水肥管理", List.of("水肥", "灌溉", "施肥", "墒情", "持水量", "追肥", "滴灌", "钙肥"),
-            "病虫害防治", List.of("病虫害", "叶斑病", "蛴螬", "药剂", "防治", "农药", "虫害"),
-            "气象防灾", List.of("热害", "积温", "涝灾", "灾害", "预警", "高温", "霜冻"),
-            "品种特性", List.of("品种特性", "生育天数", "抗病性", "百果重", "适宜区域", "品种审定"));
+            "栽培技术", List.of("播种", "种植", "整地", "株距", "覆膜", "轮作", "收获", "播期",
+                    "sowing", "planting", "tillage", "mulch", "intercropping", "crop rotation", "cultivation", "spacing", "harvesting"),
+            "水肥管理", List.of("水肥", "灌溉", "施肥", "墒情", "持水量", "追肥", "滴灌", "钙肥",
+                    "irrigation", "fertigation", "fertilizer", "fertilization", "nitrogen", "phosphorus", "potassium", "calcium", "gypsum", "soil moisture"),
+            "病虫害防治", List.of("病虫害", "叶斑病", "蛴螬", "药剂", "防治", "农药", "虫害",
+                    "disease", "pest", "blight", "leaf spot", "bacterial wilt", "pod rot", "root rot", "aflatoxin", "nematode", "fungicide", "insecticide", "herbicide", "grub", "aphid"),
+            "气象防灾", List.of("热害", "积温", "涝灾", "灾害", "预警", "高温", "霜冻",
+                    "drought", "waterlogging", "flooding", "heat stress", "cold stress", "chilling", "frost", "salinity"),
+            "品种特性", List.of("品种特性", "生育天数", "抗病性", "百果重", "适宜区域", "品种审定",
+                    "cultivar", "variety", "varieties", "germplasm", "high-oleic", "oleic acid", "breeding", "genotype"));
     private static final Map<String, List<String>> STAGES = Map.of(
-            "苗期", List.of("苗期", "出苗"), "花针期", List.of("花针期", "下针", "开花"),
-            "结荚期", List.of("结荚期", "结荚", "荚果形成"), "饱果期", List.of("饱果期", "鼓粒", "充实期"),
-            "收获期", List.of("收获期", "成熟期", "采收"));
+            "苗期", List.of("苗期", "出苗", "seedling", "emergence", "germination"),
+            "花针期", List.of("花针期", "下针", "开花", "flowering", "pegging", "anthesis"),
+            "结荚期", List.of("结荚期", "结荚", "荚果形成", "podding", "pod formation", "pod development"),
+            "饱果期", List.of("饱果期", "鼓粒", "充实期", "pod filling", "seed filling"),
+            "收获期", List.of("收获期", "成熟期", "采收", "harvest", "maturity", "storage", "drying"));
     private static final int SIZE = 500;
     private static final int OVERLAP = 100;
 
@@ -154,8 +162,9 @@ final class KnowledgeTextChunks {
     }
 
     private void score(String line) {
-        CATEGORIES.forEach((tag, words) -> addScore(categories, tag, words, line));
-        STAGES.forEach((tag, words) -> addScore(stages, tag, words, line));
+        String lowered = line.toLowerCase(Locale.ROOT);
+        CATEGORIES.forEach((tag, words) -> addScore(categories, tag, words, lowered));
+        STAGES.forEach((tag, words) -> addScore(stages, tag, words, lowered));
         var matcher = VARIETY.matcher(line);
         while (matcher.find()) varieties.merge(matcher.group().replaceAll("\\s+", ""), 1, Integer::sum);
     }

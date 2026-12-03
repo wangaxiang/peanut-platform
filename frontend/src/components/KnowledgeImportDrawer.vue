@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { DocumentAdd, Link, UploadFilled } from '@element-plus/icons-vue'
 import {
   ElDrawer, ElIcon, ElMessageBox, ElProgress, ElRadio, ElRadioGroup, ElTabPane, ElTabs, ElTag, ElUpload,
@@ -11,6 +11,7 @@ const open = defineModel({ type: Boolean, default: false })
 const emit = defineEmits(['complete'])
 const mode = ref('files')
 const fileList = ref([])
+const dropHint = ref('')
 const jobs = ref([])
 const tags = reactive({ category: '', variety: '', growthStage: '' })
 const input = reactive({ title: '', text: '', url: '' })
@@ -22,14 +23,37 @@ let active = true
 onBeforeUnmount(() => { active = false })
 
 const accept = '.pdf,.docx,.doc,.txt,.md,.rtf,.xlsx,.xls,.csv,.json,.jsonl,.pptx,.html,.htm,.jpg,.jpeg,.png,.webp,.zip'
+const allowedExtensions = new Set(accept.split(','))
+const unavailableFiles = computed(() => fileList.value.flatMap(({ uid, raw }) => {
+  const reason = fileProblem(raw)
+  return reason ? [{ uid, name: raw.name, reason }] : []
+}))
+const filesToParse = computed(() => fileList.value.flatMap(({ raw }) => fileProblem(raw) ? [] : [raw]))
+watch(fileList, () => {
+  dropHint.value = ''
+  jobs.value = []
+})
 const canParse = computed(() => !busy.value && (
-  mode.value === 'files' ? fileList.value.length > 0 : Boolean(input[mode.value].trim())))
+  mode.value === 'files' ? filesToParse.value.length > 0 : Boolean(input[mode.value].trim())))
 const ready = computed(() => jobs.value.filter(job => job.result?.state === 'ready'))
 const report = computed(() => jobs.value.flatMap(job => job.result?.files || []))
 const count = field => report.value.reduce((sum, file) => sum + file[field], 0)
 const finished = computed(() => Boolean(jobs.value.length) && !busy.value && !ready.value.length)
 const label = { uploading: '上传中', parsing: '提取正文与切片中', ready: '待确认', importing: '向量化与入库中', complete: '已处理' }
 const failure = (error, fallback) => error.response?.data?.msg || fallback
+
+function fileProblem(file) {
+  if (file.isDirectory) return '请拖入文件，或将文件夹压缩为 ZIP'
+  const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0]
+  if (!allowedExtensions.has(extension)) return '格式不受支持'
+  if (file.size === 0) return '文件为空'
+  if (file.size >= 100 * 1024 * 1024) return '单文件需小于 100 MB'
+  return ''
+}
+
+function describeDrop(event) {
+  dropHint.value = event.dataTransfer?.files.length ? '' : '未收到本机文件，请从文件夹拖入或点击选择'
+}
 
 async function poll(job, waitingState) {
   while (active && job.result.state === waitingState) {
@@ -41,8 +65,7 @@ async function poll(job, waitingState) {
 async function parse() {
   if (!canParse.value) return
   busy.value = true
-  const files = fileList.value.map(item => item.raw)
-  const entries = mode.value === 'files' ? files.map(file => ({ name: file.name, file })) :
+  const entries = mode.value === 'files' ? filesToParse.value.map(file => ({ name: file.name, file })) :
     [{ name: mode.value === 'text' ? input.title.trim() || '粘贴的农技资料' : input.url.trim() }]
   jobs.value = entries.map(entry => ({ name: entry.name, progress: 0, result: null, error: '' }))
   const watches = []
@@ -50,10 +73,6 @@ async function parse() {
     for (const [index, entry] of entries.entries()) {
       const job = jobs.value[index]
       try {
-        if (entry.file && entry.file.size >= 100 * 1024 * 1024) {
-          job.error = '单文件需小于 100 MB，以便容纳上传请求头'
-          continue
-        }
         job.result = entry.file ? await previewKnowledgeFile(entry.file, tags, props.token, event => {
           if (event.total) job.progress = Math.round(event.loaded * 100 / event.total)
         }) : await previewKnowledgeInput({ ...tags, [mode.value]: input[mode.value],
@@ -95,11 +114,18 @@ async function confirm() {
       <el-tabs v-model="mode">
         <el-tab-pane label="混合文件" name="files">
           <el-upload v-model:file-list="fileList" :accept="accept" :auto-upload="false" :disabled="busy"
-            drag multiple action="#" aria-label="拖拽导入农技文件">
+            drag multiple action="#" aria-label="拖拽导入农技文件" @drop.capture="describeDrop">
             <el-icon class="upload-symbol"><UploadFilled /></el-icon>
             <p><strong>拖拽多种文件到此处</strong>，或点击选择</p>
             <small>PDF 含扫描件、Word、Excel、PPTX、TXT、MD、RTF、CSV、JSON、HTML、图片、ZIP · 100 MB</small>
           </el-upload>
+          <p v-if="filesToParse.length && !jobs.length" class="studio-selection" role="status">
+            {{ filesToParse.length }} 个文件待解析，点击「解析预览」查看切片。
+          </p>
+          <p v-if="dropHint" class="knowledge-error" role="alert">{{ dropHint }}</p>
+          <ul v-if="unavailableFiles.length" class="studio-rejections knowledge-error" role="alert">
+            <li v-for="file in unavailableFiles" :key="file.uid">{{ file.name }} · {{ file.reason }}</li>
+          </ul>
         </el-tab-pane>
         <el-tab-pane label="粘贴长文本" name="text">
           <el-input v-model="input.title" :prefix-icon="DocumentAdd" maxlength="200" placeholder="文档标题（可自动识别）" />
@@ -119,7 +145,7 @@ async function confirm() {
         </el-select></label>
       </div>
       <div class="studio-buttons">
-        <el-button :disabled="!canParse" :loading="busy && !ready.length" @click="parse">解析预览</el-button>
+        <el-button :type="ready.length ? 'default' : 'primary'" :disabled="!canParse" :loading="busy && !ready.length" @click="parse">解析预览</el-button>
         <el-radio-group v-if="ready.length" v-model="overwrite" :disabled="busy" aria-label="重复内容处理">
           <el-radio :value="false">跳过重复切片</el-radio>
           <el-radio :value="true">覆盖同名旧文档</el-radio>
@@ -170,6 +196,9 @@ async function confirm() {
 details summary { cursor: pointer; color: #156144; }
 .studio-sample { background: #f4f7f5; border-radius: 12px; margin-top: 8px; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .studio-file-name { display: block; color: #586b64; }
+.studio-selection, .studio-rejections { margin: 0; }
+.studio-selection { color: #156144; }
+.studio-rejections { padding-inline-start: 22px; overflow-wrap: anywhere; }
 .studio-summary { color: #156144; font-weight: 650; }
 @media (max-width: 520px) {
   .studio-defaults { grid-template-columns: 1fr; }

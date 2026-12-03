@@ -24,6 +24,26 @@ IMAGE_FORMATS = {"jpg", "jpeg", "png", "webp"}
 ocr_lock = Lock()
 PAGE_NUMBER = re.compile(r"(?:第\s*\d+\s*页(?:\s*[／/]\s*\d+\s*页?)?|\d+\s*[/／]\s*\d+|\d+)")
 MARGIN_DIGITS = re.compile(r"\d+")
+ASCII_SYMBOLS = set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+
+
+def needs_ocr(lines: list[str]) -> bool:
+    """Detect scanned pages or broken PDF font encodings (e.g. Founder Type3/CID missing ToUnicode)."""
+    chars = [c for line in lines for c in line if not c.isspace()]
+    if sum(c.isalnum() for c in chars) < 12:
+        return True
+    total = len(chars)
+    cjk = sum(1 for c in chars if "\u4e00" <= c <= "\u9fff")
+    bad_ctrl = sum(1 for c in chars if c == "\ufffd" or "\u0080" <= c <= "\u009f" or "\ue000" <= c <= "\uf8ff")
+    latin_ext = sum(1 for c in chars if "\u00c0" <= c <= "\u024f")
+    ascii_sym = sum(1 for c in chars if c in ASCII_SYMBOLS)
+    if (total >= 30 and bad_ctrl / total > 0.05) or (total >= 20 and cjk / total < 0.05 and bad_ctrl >= 5):
+        return True
+    if total >= 40 and (ascii_sym + latin_ext + bad_ctrl) / total > 0.30:
+        return True
+    if total >= 40 and cjk / total < 0.05 and (ascii_sym / total > 0.22 or latin_ext / total > 0.04):
+        return True
+    return False
 
 
 @lru_cache(maxsize=1)
@@ -66,7 +86,7 @@ def extract(source: Path, destination: Path, file_format: str):
                     with closing(document[index]) as page:
                         with closing(page.get_textpage()) as text_page:
                             lines = [line.strip() for line in text_page.get_text_bounded().splitlines() if line.strip()]
-                        if sum(c.isalnum() for line in lines for c in line) < 12:
+                        if needs_ocr(lines):
                             width, height = page.get_size()
                             with closing(page.render(scale=min(2.5, 2800 / max(width, height)))) as bitmap:
                                 scanned = ocr_image(bitmap.to_pil())

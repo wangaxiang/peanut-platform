@@ -94,8 +94,14 @@ class KnowledgeService {
     }
 
     ImportResult csv(MultipartFile file) {
+        return csv(file, null);
+    }
+
+    ImportResult csv(MultipartFile file, String documentTitle) {
         try {
-            return csv(file.getInputStream(), MAX_BATCH_SIZE);
+            String sourceFile = baseName(file.getOriginalFilename());
+            String title = resolveCsvDocumentTitle(documentTitle, sourceFile);
+            return csv(file.getInputStream(), MAX_BATCH_SIZE, title, sourceFile);
         } catch (IOException error) {
             throw badRequest("CSV 文件无法读取");
         }
@@ -107,7 +113,11 @@ class KnowledgeService {
     }
 
     ImportResult csv(InputStream input, int limit) {
-        List<NumberedChunk> chunks = readCsv(input, limit);
+        return csv(input, limit, null, null);
+    }
+
+    ImportResult csv(InputStream input, int limit, String documentTitle, String sourceFile) {
+        List<NumberedChunk> chunks = readCsv(input, limit, documentTitle, sourceFile);
         List<Long> ids = new ArrayList<>();
         List<ImportFailure> failures = new ArrayList<>();
         for (NumberedChunk chunk : chunks) {
@@ -143,7 +153,7 @@ class KnowledgeService {
         return result.map(entry -> entry.withSources(titles));
     }
 
-    private List<NumberedChunk> readCsv(InputStream input, int limit) {
+    private List<NumberedChunk> readCsv(InputStream input, int limit, String documentTitle, String sourceFile) {
         var decoder = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, decoder))) {
@@ -162,6 +172,13 @@ class KnowledgeService {
                         throw badRequest("本次剩余可导入 " + limit + " 条知识片段，请拆分 CSV");
                     }
                     ObjectNode metadata = json.createObjectNode();
+                    if (documentTitle != null && !documentTitle.isBlank()) {
+                        metadata.put("documentTitle", documentTitle);
+                        metadata.put("format", "csv");
+                    }
+                    if (sourceFile != null && !sourceFile.isBlank()) {
+                        metadata.put("sourceFile", sourceFile);
+                    }
                     for (String name : CSV_COLUMNS.subList(2, CSV_COLUMNS.size())) {
                         if (row.isSet(name) && !row.get(name).isBlank()) {
                             metadata.put(name, row.get(name).strip());
@@ -176,6 +193,30 @@ class KnowledgeService {
         } catch (IOException | UncheckedIOException | IllegalArgumentException error) {
             throw badRequest("CSV 无法解析，请检查 UTF-8 编码和引号格式");
         }
+    }
+
+    private static String baseName(String filename) {
+        if (filename == null || filename.isBlank()) {
+            return null;
+        }
+        String normalized = filename.replace('\\', '/').strip();
+        int slash = normalized.lastIndexOf('/');
+        String name = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        return name.isBlank() ? null : name;
+    }
+
+    private static String resolveCsvDocumentTitle(String explicitTitle, String sourceFile) {
+        String candidate = explicitTitle != null && !explicitTitle.isBlank() ? explicitTitle.strip() : sourceFile;
+        if (candidate == null || candidate.isBlank()) {
+            return null;
+        }
+        if (candidate.toLowerCase(java.util.Locale.ROOT).endsWith(".csv")) {
+            candidate = candidate.substring(0, candidate.length() - 4).strip();
+        }
+        if (candidate.isBlank()) {
+            return null;
+        }
+        return candidate.length() > 200 ? candidate.substring(0, 200) : candidate;
     }
 
     private ChunkRequest readChunk(JsonNode body) {
