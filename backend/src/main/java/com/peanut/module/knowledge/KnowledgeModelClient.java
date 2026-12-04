@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.Map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -110,7 +111,7 @@ class KnowledgeModelClient {
                 "metadata", chunk.metadata() == null ? json.createObjectNode() : chunk.metadata());
     }
 
-    ModelAnswer answer(Question request, Map<String,Object> context) {
+    private ObjectNode questionBody(Question request, Map<String,Object> context) {
         ObjectNode body = json.createObjectNode().put("question", request.question());
         if (request.fieldId() != null) {
             body.put("field_id", request.fieldId());
@@ -119,7 +120,39 @@ class KnowledgeModelClient {
             body.set("history", json.valueToTree(request.history()));
         }
         if (context != null) body.set("field_context", json.valueToTree(context));
-        ModelAnswer response = post("/qa", body, ModelAnswer.class);
+        return body;
+    }
+
+    ModelAnswer stream(Question request, Map<String,Object> context,
+                       java.util.function.BiConsumer<String, JsonNode> events) {
+        return client.post().uri("/qa/stream").accept(MediaType.TEXT_EVENT_STREAM)
+                .body(questionBody(request,context)).exchange((out,response) -> {
+                    if (!response.getStatusCode().is2xxSuccessful()) throw unavailable("本地问答服务暂不可用");
+                    try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(response.getBody(),
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                        String name = "", line;
+                        while (!Thread.currentThread().isInterrupted() && (line = reader.readLine()) != null) {
+                            if (line.startsWith("event: ")) name = line.substring(7);
+                            if (!line.startsWith("data: ")) continue;
+                            JsonNode data = json.readTree(line.substring(6));
+                            switch (name) {
+                                case "stage" -> { if (!"profile".equals(data.path("phase").asText())) events.accept(name,data); }
+                                case "delta" -> events.accept(name,data);
+                                case "done" -> { return valid(json.treeToValue(data, ModelAnswer.class)); }
+                                case "error" -> throw unavailable(data.path("message").asText("本地问答服务暂不可用"));
+                                default -> { }
+                            }
+                        }
+                    }
+                    throw unavailable("问答流提前结束");
+                });
+    }
+
+    ModelAnswer answer(Question request, Map<String,Object> context) {
+        return valid(post("/qa", questionBody(request,context), ModelAnswer.class));
+    }
+
+    private ModelAnswer valid(ModelAnswer response) {
         if (response == null || response.answer() == null || response.answer().isBlank() || response.sources() == null) {
             throw unavailable("问答服务没有返回有效内容");
         }

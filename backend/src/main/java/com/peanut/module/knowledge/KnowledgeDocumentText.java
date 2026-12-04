@@ -35,7 +35,7 @@ final class KnowledgeDocumentText {
 
     static boolean render(Path source, String format, Writer out, ObjectMapper json) throws IOException {
         switch (format) {
-            case "txt", "md" -> {
+            case "txt", "md", "manual" -> {
                 try (var reader = decoded(source)) {
                     reader.transferTo(out);
                 }

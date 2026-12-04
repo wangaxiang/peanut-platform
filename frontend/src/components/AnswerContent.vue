@@ -1,9 +1,10 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { Collection } from '@element-plus/icons-vue'
+import { Collection, CopyDocument, Download } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import { getCitation } from '../api/knowledge'
 
-const props = defineProps({ answer: String, sources: Array })
+const props = defineProps({ answer: String, sources: Array, actions: Boolean })
 const uniqueSources = computed(() => {
   const titles = new Set()
   return (props.sources ?? []).filter(source => {
@@ -44,6 +45,7 @@ async function open(source, event) {
     const citation = await getCitation(source.chunkId)
     if (current === request) preview.value = {
       title: citation.sourceTitle || source.sourceTitle, content: citation.content,
+      metadata: citation.metadata, documentId: citation.documentId,
     }
   } catch (error) {
     if (current === request) preview.value = { title: source.sourceTitle,
@@ -51,6 +53,22 @@ async function open(source, event) {
   }
 }
 
+async function copy() {
+  try {
+    await navigator.clipboard.writeText(props.answer)
+    ElMessage.success('建议已复制')
+  } catch { ElMessage.error('复制失败，可以选中回答手动复制') }
+}
+function exportMarkdown() {
+  const citations=uniqueSources.value.map(source=>'- '+source.sourceTitle)
+  const markdown=['# 农艺建议',props.answer,...(citations.length?['## 引用资料',citations.join('\n')]:[])].join('\n\n')
+  const url=URL.createObjectURL(new Blob([markdown],{type:'text/markdown;charset=utf-8'}))
+  const link=document.createElement('a')
+  link.href=url
+  link.download='农艺建议.md'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
 function restoreFocus() {
   request++
   preview.value = null
@@ -78,18 +96,39 @@ function restoreFocus() {
         @click="open(source, $event)"><Collection aria-hidden="true" />{{ source.sourceTitle }}</button>
       <dialog ref="dialog" class="citation-dialog" aria-label="引用原文" @cancel.stop @close.stop="restoreFocus">
         <section v-if="preview" class="citation-preview">
-          <header><strong>{{ preview.title }}</strong></header>
+          <header><strong>{{ preview.title }}</strong>
+            <div v-if="preview.metadata" class="citation-tags">
+              <el-tag v-if="preview.metadata.category" size="small">{{ preview.metadata.category }}</el-tag>
+              <el-tag v-if="preview.metadata.growthStage" size="small" type="warning">{{ preview.metadata.growthStage }}</el-tag>
+            </div>
+          </header>
           <p v-if="preview.loading" role="status">正在读取原文…</p>
           <p v-else-if="preview.error" role="alert">{{ preview.error }}</p>
           <p v-else>{{ preview.content }}</p>
-          <el-button size="small" @click="dialog.close()">收起原文</el-button>
+          <footer class="answer-tools">
+            <el-button size="small" @click="dialog.close()">收起原文</el-button>
+            <a v-if="preview.documentId" :href="`#/knowledge/chunks?documentId=${preview.documentId}`"
+              target="_blank" rel="noopener">在知识库中查看整篇文档</a>
+          </footer>
         </section>
       </dialog>
+    </div>
+    <div v-if="actions" class="answer-tools">
+      <el-button link type="primary" :icon="CopyDocument" @click="copy">复制建议</el-button>
+      <el-button link type="primary" :icon="Download" @click="exportMarkdown">导出 Markdown</el-button>
     </div>
   </div>
 </template>
 
+<style>
+.rag-stage { display:flex; gap:8px; align-items:center; width:fit-content; padding:4px 10px; font-size:.82rem;
+  color:#156144; background:#edf7ef; border:1px solid #cde7d7; border-radius:999px; margin:0 0 8px; }
+.rag-stage span { font-weight:600; }
+</style>
 <style scoped>
+.answer-tools,.citation-tags { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; margin-top:8px; }
+.answer-tools a { color:#156144; font-size:.84rem; }
+.answer-tools .el-button + .el-button { margin-left:0; }
 .answer-content :is(ol, ul) { margin: .5rem 0; padding-inline-start: 1.4rem; }
 .answer-content li + li, .answer-content p + p { margin-top: .4rem; }
 .answer-citations { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }

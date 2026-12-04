@@ -73,7 +73,7 @@ class KnowledgeFileImportService {
                 format = "url";
             } else {
                 filename = input.title() == null || input.title().isBlank() ? "粘贴的农技资料" : input.title().strip();
-                format = "txt";
+                format = "manual";
                 title = input.title() == null ? "" : input.title();
                 Files.writeString(source, input.text());
             }

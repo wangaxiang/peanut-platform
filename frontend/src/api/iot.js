@@ -69,12 +69,13 @@ export const telemetryHeaders = () => {
   return token ? { Authorization: 'Bearer ' + token } : {}
 }
 client.interceptors.request.use(config => {
-  if (!config.sessionRequest && new RegExp('^/(iot(/|$)|patrol/(devices|device-types|device-groups|maintenance)(/|$)|patrol/tasks/(legacy-bindings|[0-9]+/drone)$)').test(config.url)) {
+  if (!config.sessionRequest && new RegExp('^/(iot(/|$)|patrol/(devices|device-types|device-groups|maintenance)(/|$)|patrol/tasks(/|$))').test(config.url)) {
     Object.assign(config.headers, telemetryHeaders())
   }
   return config
 })
 
+export const getNotifications = params => client.get('/iot/notifications',{params}).then(data)
 export const getAlerts = params => client.get('/iot/alerts',{params}).then(data)
 export const alertStats = params => client.get('/iot/alerts/stats',{params}).then(data)
 export const getAlert = id => client.get('/iot/alerts/'+id).then(data)
@@ -98,5 +99,6 @@ export function resetIotSession() {
   fields.value = null
   accessToken = ''
 }
+export const clearSimulatorKit = fieldId => client.delete('/iot/simulator/kits/' + fieldId).then(data)
 export const deploySimulatorKit = fieldId => client.post('/iot/simulator/kits/' + fieldId).then(data)
 export const getDeviceConnection = id => client.post('/patrol/devices/' + id + '/connection').then(data)

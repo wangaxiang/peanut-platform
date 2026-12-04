@@ -39,3 +39,6 @@ docker-compose.override.yml
 
 # Local runtime data
 .local/
+/docs/knowledge-pack*/
+/docs/archive-*/
+/docs/.one_click_import_progress.json

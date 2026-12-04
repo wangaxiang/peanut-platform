@@ -26,7 +26,8 @@ public final class PatrolDeviceRequests {
             @Min(5) @Max(86400) Integer sampleIntervalSeconds,
             @DecimalMin("-180") @DecimalMax("180") Double longitude,
             @DecimalMin("-90") @DecimalMax("90") Double latitude,
-            @Size(max=64) List<String> metricCodes, @Size(max=20) List<@NotBlank @Size(max=40) String> tags) {}
+            @Size(max=64) List<String> metricCodes, @Size(max=20) List<@NotBlank @Size(max=40) String> tags,
+            @Min(0) @Max(3650) Integer maintenanceIntervalDays, Instant nextMaintenanceAt) {}
 
     record StatusInput(@NotBlank @Pattern(regexp = "active|inactive|maintenance") String status) {}
 

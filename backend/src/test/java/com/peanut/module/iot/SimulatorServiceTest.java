@@ -25,6 +25,14 @@ class SimulatorServiceTest {
         assertEquals(45.0, service.value(moisture, profile("sensor_stuck", 5, 0.8)));
     }
 
+    @Test
+    void calibratedMoistureUsesSeventyTwoPercentOfHoldingCapacity() {
+        var tuning=json.createObjectNode().put("baseline",37);
+        assertEquals(17.3, SimulatorService.baseline("soil_moisture_vwc_pct",tuning,24.0));
+        assertEquals(21.6, SimulatorService.baseline("soil_moisture_vwc_pct",tuning,30.0));
+        assertEquals(37.0, SimulatorService.baseline("soil_moisture_vwc_pct",tuning,null));
+    }
+
     private SimulatorService.Profile profile(String scenario, long step, double noise) {
         var config = json.createObjectNode();
         config.putObject("metrics").putObject(moisture.code()).put("baseline", 45).put("noise", noise);

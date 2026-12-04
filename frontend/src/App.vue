@@ -1,9 +1,12 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, Bell, ChatDotRound, Close, DataBoard, Document, Expand, Fold, Location, MapLocation, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, Fold, Location, MapLocation, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
 import { alertStats, iotSession, resetIotSession } from './api/iot'
+import WeatherCapsule from './components/WeatherCapsule.vue'
+import NotificationCapsule from './components/NotificationCapsule.vue'
+import IotAccessPanel from './components/IotAccessPanel.vue'
 import LoginView from './views/LoginView.vue'
 import CopilotConversation from './components/CopilotConversation.vue'
 import EmptyState from './components/common/EmptyState.vue'
@@ -34,9 +37,11 @@ const selectedField = ref('')
 const fieldChoices = ref([])
 const copilotField = computed(() => fieldChoices.value.find(field => field.id === selectedField.value))
 const weather = ref(null)
+const weatherField = computed(() => copilotField.value ?? fieldChoices.value[0])
 const alertCount = ref(null)
 const drawer = ref(null)
 const copilotButton = ref(null)
+const iotAccessPanel = ref(null)
 let returnFocus
 let drawerCloseTimer
 let headerRequest = 0
@@ -61,7 +66,7 @@ async function loadFieldChoices() {
       entries.push(...result.content)
     } while (page < result.totalPages)
     fieldChoices.value = entries
-    if (!selectedField.value) loadHeader()
+    loadHeader()
   } catch {
     fieldChoices.value = []
   }
@@ -72,7 +77,7 @@ async function loadHeader() {
   alertCount.value = null
   weather.value = null
   await Promise.allSettled([
-    (id || fieldChoices.value[0]?.id) && getWeather(id || fieldChoices.value[0].id).then(value => { if (request === headerRequest) weather.value = value }),
+    weatherField.value && getWeather(weatherField.value.id).then(value => { if (request === headerRequest) weather.value = value }),
     alertStats(id ? { fieldId: id } : {}).then(value => { if (request === headerRequest) alertCount.value = value.open }),
   ])
 }
@@ -82,6 +87,8 @@ watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], (
     iotSession().then(loadHeader, loadHeader)
   } else {
     drawer.value?.close()
+    headerRequest++
+    weather.value = null
     resetIotSession()
     fieldChoices.value = []
   }
@@ -110,6 +117,10 @@ function openCopilot() {
   if (!drawer.value) return
   returnFocus = document.activeElement
   drawer.value.showModal()
+}
+function openFieldCopilot(field) {
+  selectMapField(field)
+  if (!drawer.value?.open) openCopilot()
 }
 function closeCopilot() {
   const panel = drawer.value
@@ -237,17 +248,14 @@ onBeforeUnmount(() => {
       <header class="bp-top">
         <span class="bp-breadcrumb">{{ current.title }}<template v-if="patrolPage"> / {{ patrolPage.title }}</template></span>
         <div class="bp-controls">
+          <IotAccessPanel ref="iotAccessPanel" />
           <el-select v-model="selectedField" class="bp-field-chooser" aria-label="全局地块"
                      placeholder="全部地块" filterable :persistent="false" @change="chooseField">
             <el-option label="全部地块" value="" />
             <el-option v-for="field in fieldChoices" :key="field.id" :value="field.id" :label="field.name" />
           </el-select>
-          <span class="bp-weather" :title="weather ? (weather.source === 'open-meteo' ? 'Open-Meteo ' : '气象站 ') + weather.time : undefined">
-            {{ weather ? weather.value.toFixed(1) + ' °C · ' + weather.condition : '天气暂不可用' }}
-          </span>
-          <a class="bp-control" href="#/patrol/alerts" aria-label="告警中心">
-            <Bell aria-hidden="true" /><span v-if="alertCount !== null" class="bp-alert-count">{{ alertCount }}</span>
-          </a>
+          <WeatherCapsule :field="weatherField" :weather="weather" />
+          <NotificationCapsule :field-id="selectedField || undefined" :count="alertCount" />
           <button ref="copilotButton" class="bp-control" type="button" aria-haspopup="dialog" @click="openCopilot">
             <ChatDotRound aria-hidden="true" />Agri-Copilot
           </button>
@@ -258,9 +266,9 @@ onBeforeUnmount(() => {
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView }">
-        <component v-if="patrolPage" :is="patrolPage.component" :key="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" />
+        <component v-if="patrolPage" :is="patrolPage.component" :key="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" />
         <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :key="hash" :dark="dark"
-                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openCopilot" />
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openFieldCopilot" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
                    :field-id="selectedField || undefined" :fields="fieldChoices" @update:field-id="selectedField = $event" />
         <component v-else :is="current.component" />
@@ -269,10 +277,10 @@ onBeforeUnmount(() => {
     <dialog ref="drawer" class="bp-drawer" aria-labelledby="copilot-title" @cancel.prevent="closeCopilot" @close="restoreFocus">
       <div class="bp-drawer-head">
         <div class="copilot-brand-icon"><ChatDotRound aria-hidden="true" /></div>
-        <div class="copilot-title"><h2 id="copilot-title">Agri-Copilot</h2><p>农艺问答模式 · 模块七将解锁自动执行</p></div>
+        <div class="copilot-title"><h2 id="copilot-title">Agri-Copilot</h2><p>结合地块画像、实时监测与权威文献库提供精准农艺决策</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Copilot" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <CopilotConversation :field="copilotField" />
+      <CopilotConversation :field="copilotField" :route="patrolPage?.href ?? current.href" />
     </dialog>
   </div>
 </template>

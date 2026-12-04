@@ -133,10 +133,13 @@ class PatrolDeviceRepository {
     Optional<Long> insert(DeviceInput input) {
         return jdbc.sql("""
                 INSERT INTO patrol_device(device_type,device_sn,device_name,brand,model,field_id,parent_device_id,
-                    capabilities,installed_at,remark)
-                VALUES (:type,:sn,:name,:brand,:model,:field,:parent,CAST(:cap AS jsonb),:installed,:remark)
+                    capabilities,installed_at,remark,maintenance_interval_days,next_maintenance_at,altitude_m,current_phase)
+                VALUES (:type,:sn,:name,:brand,:model,:field,:parent,CAST(:cap AS jsonb),coalesce(:installed,now()),:remark,
+                    :maintenanceInterval,:nextMaintenance,CASE WHEN :simDrone THEN 0.0 END,
+                    CASE WHEN :simDrone THEN '地面待命' END)
                 ON CONFLICT (device_sn) DO NOTHING RETURNING id
                 """).param("type", input.deviceType()).param("sn", input.deviceSn()).params(metadata(input))
+                .param("simDrone","drone".equals(input.deviceType()) && "simulated".equals(input.accessMode()))
                 .query(Long.class).optional();
     }
 
@@ -171,7 +174,13 @@ class PatrolDeviceRepository {
                 UPDATE patrol_device SET device_name=:name,brand=:brand,model=:model,field_id=:field,
                     latest_metrics=CASE WHEN field_id IS DISTINCT FROM CAST(:field AS bigint) THEN '{}'::jsonb ELSE latest_metrics END,
                     last_telemetry_at=CASE WHEN field_id IS DISTINCT FROM CAST(:field AS bigint) THEN NULL ELSE last_telemetry_at END,
-                    parent_device_id=:parent,capabilities=CAST(:cap AS jsonb),installed_at=:installed,
+                    parent_device_id=:parent,capabilities=CAST(:cap AS jsonb),installed_at=coalesce(:installed,installed_at),
+                    next_maintenance_at=CASE WHEN CAST(:nextMaintenance AS timestamptz) IS NOT NULL THEN :nextMaintenance
+                       WHEN CAST(:maintenanceInterval AS integer) IS NOT NULL AND :maintenanceInterval<>maintenance_interval_days THEN
+                         CASE WHEN :maintenanceInterval>0 THEN coalesce(last_maintenance_at,:installed,installed_at,created_at)
+                            + :maintenanceInterval*interval '24 hours' END
+                       ELSE next_maintenance_at END,
+                    maintenance_interval_days=coalesce(:maintenanceInterval,maintenance_interval_days),
                     remark=:remark,updated_at=now() WHERE id=:id
                 """).param("id", id).params(metadata(input)).update();
     }
@@ -186,6 +195,8 @@ class PatrolDeviceRepository {
         values.put("cap", input.capabilities() == null || input.capabilities().isNull() ? "{}" : input.capabilities().toString());
         values.put("installed", PatrolRepository.timestamp(input.installedAt()));
         values.put("remark", input.remark());
+        values.put("maintenanceInterval",input.maintenanceIntervalDays());
+        values.put("nextMaintenance",PatrolRepository.timestamp(input.nextMaintenanceAt()));
         return values;
     }
 
@@ -222,6 +233,69 @@ class PatrolDeviceRepository {
                 """).param("id", id).param("status", status).update();
     }
 
+    void disableCredentials(long id) {
+        jdbc.sql("UPDATE iot_device_credential SET enabled=false WHERE device_id=:id AND enabled")
+                .param("id",id).update();
+    }
+
+    List<Long> simulatorIds(long fieldId) {
+        return jdbc.sql("SELECT id FROM patrol_device WHERE field_id=:field AND access_mode='simulated' ORDER BY id")
+                .param("field",fieldId).query(Long.class).list();
+    }
+
+    List<Long> taskFields(long id) {
+        return jdbc.sql("SELECT DISTINCT field_id FROM patrol_task WHERE drone_device_id=:id AND status<>'deleted'")
+                .param("id",id).query(Long.class).list();
+    }
+
+    List<Long> simulationFields(long id) {
+        return jdbc.sql("""
+                SELECT field_id FROM patrol_task WHERE drone_device_id=:id
+                UNION SELECT field_id FROM patrol_flight WHERE drone_device_id=:id
+                """).param("id",id).query(Long.class).list();
+    }
+
+    boolean hasRunningFlight(long id) {
+        return jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM patrol_flight p JOIN patrol_task t ON t.id=p.task_id
+                JOIN patrol_device d ON d.id=:id
+                WHERE (p.drone_device_id=:id OR (p.drone_device_id IS NULL
+                    AND (t.drone_device_id=:id OR (t.drone_device_id IS NULL AND t.drone_sn=d.device_sn))))
+                    AND p.status IN ('pending','dispatching','flying','processing'))
+                """).param("id",id).query(Boolean.class).single();
+    }
+
+    boolean hasActiveChildren(long id) {
+        return jdbc.sql("SELECT EXISTS(SELECT 1 FROM patrol_device WHERE parent_device_id=:id AND status<>'retired')")
+                .param("id",id).query(Boolean.class).single();
+    }
+
+    void unbindTasks(long id) {
+        jdbc.sql("""
+                UPDATE patrol_task SET status='paused',drone_device_id=NULL
+                WHERE drone_device_id=:id AND status<>'deleted'
+                """).param("id",id).update();
+    }
+
+    boolean hasProtectedHistory(long id) {
+        return jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM patrol_flight p JOIN patrol_task t ON t.id=p.task_id
+                    JOIN patrol_device d ON d.id=:id
+                    WHERE p.drone_device_id=:id OR (p.drone_device_id IS NULL
+                        AND (t.drone_device_id=:id OR t.drone_sn=d.device_sn)))
+                    OR EXISTS (SELECT 1 FROM patrol_device_maintenance WHERE device_id=:id AND status='completed')
+                """).param("id",id).query(Boolean.class).single();
+    }
+
+    void clearSimulatedPatrol(long id) {
+        jdbc.sql("DELETE FROM patrol_flight WHERE drone_device_id=:id").param("id",id).update();
+        jdbc.sql("""
+                DELETE FROM patrol_task t WHERE t.drone_device_id=:id
+                AND NOT EXISTS (SELECT 1 FROM patrol_flight p WHERE p.task_id=t.id)
+                """).param("id",id).update();
+        jdbc.sql("UPDATE patrol_task SET status='deleted' WHERE drone_device_id=:id").param("id",id).update();
+    }
+
     void purge(long id) {
         // Completed mission and flight records remain readable after equipment removal.
         jdbc.sql("UPDATE patrol_task SET drone_device_id=NULL WHERE drone_device_id=:id").param("id", id).update();
@@ -236,11 +310,8 @@ class PatrolDeviceRepository {
     }
 
     boolean hasActiveReferences(long id) {
-        return jdbc.sql("""
+        return hasRunningFlight(id) || hasActiveChildren(id) || jdbc.sql("""
                 SELECT EXISTS (SELECT 1 FROM patrol_task WHERE drone_device_id=:id AND status='active')
-                    OR EXISTS (SELECT 1 FROM patrol_flight WHERE drone_device_id=:id
-                        AND status IN ('pending','dispatching','flying','processing'))
-                    OR EXISTS (SELECT 1 FROM patrol_device WHERE parent_device_id=:id AND status<>'retired')
                 """).param("id", id).query(Boolean.class).single();
     }
 
@@ -311,7 +382,7 @@ class PatrolDeviceRepository {
                         org.springframework.http.HttpStatus.NOT_FOUND,"维护工单不存在"));
     }
 
-    Maintenance saveMaintenance(long id, Long order, MaintenanceInput input, Instant start, Instant completedAt) {
+    Maintenance saveMaintenance(long id, Long order, MaintenanceInput input, Instant start, Instant completedAt, Instant next) {
         var query=order==null?"""
                 INSERT INTO patrol_device_maintenance(device_id,maintenance_type,status,description,operator_name,
                     started_at,completed_at,next_maintenance_at,priority,assigned_to,due_at,resolution)
@@ -326,18 +397,43 @@ class PatrolDeviceRepository {
         var statement=jdbc.sql(query).param("id",id).param("type",input.maintenanceType()).param("status",input.status())
                 .param("description",input.description().strip()).param("operator",input.operatorName())
                 .param("start",PatrolRepository.timestamp(start)).param("completed",PatrolRepository.timestamp(completedAt))
-                .param("next",PatrolRepository.timestamp(input.nextMaintenanceAt())).param("priority",java.util.Objects.requireNonNullElse(input.priority(),"normal"))
+                .param("next",PatrolRepository.timestamp(next)).param("priority",java.util.Objects.requireNonNullElse(input.priority(),"normal"))
                 .param("assigned",input.assignedTo()).param("due",PatrolRepository.timestamp(input.dueAt()))
                 .param("resolution",input.resolution());
         if (order!=null) statement.param("order",order);
         Maintenance record=statement.query(this::maintenanceRow).single();
-        if (order==null || completedAt!=null) jdbc.sql("""
+        if (completedAt!=null) jdbc.sql("""
                 UPDATE patrol_device SET last_maintenance_at=greatest(last_maintenance_at,CAST(:completed AS timestamptz)),
                     next_maintenance_at=coalesce(CAST(:next AS timestamptz),next_maintenance_at),updated_at=now()
-                WHERE id=:id
+                WHERE id=:id AND (last_maintenance_at IS NULL OR last_maintenance_at<=:completed)
                 """).param("id",id).param("completed",PatrolRepository.timestamp(completedAt))
-                .param("next",PatrolRepository.timestamp(input.nextMaintenanceAt())).update();
+                .param("next",PatrolRepository.timestamp(next)).update();
         return record;
+    }
+
+    int recordOverdueMaintenance() {
+        return jdbc.sql("""
+                WITH overdue AS (
+                    SELECT id,field_id,next_maintenance_at,ceil(extract(epoch FROM(now()-next_maintenance_at))/86400)::int AS days
+                    FROM patrol_device WHERE status='active' AND maintenance_interval_days>0 AND next_maintenance_at<=now()
+                    FOR UPDATE SKIP LOCKED
+                )
+                INSERT INTO iot_device_event(device_id,field_id,event_type,level,summary,payload,actor)
+                SELECT id,field_id,'maintenance_due','warning','定检逾期 · 超' || days || '天',
+                  jsonb_build_object('cycle',extract(epoch FROM next_maintenance_at)::text,
+                                     'nextMaintenanceAt',next_maintenance_at),'系统定检'
+                FROM overdue ON CONFLICT DO NOTHING
+                """).update();
+    }
+
+    boolean setSimulatedFlight(long id, boolean flying, boolean completed) {
+        return jdbc.sql("""
+                UPDATE patrol_device SET altitude_m=:altitude,current_phase=:phase,updated_at=now()
+                WHERE id=:id AND access_mode='simulated' AND device_type='drone'
+                  AND (NOT :flying OR coalesce(altitude_m,0)=0)
+                """).param("altitude",flying?65.0:0.0)
+                .param("phase",flying?"航线巡检中":completed?"返航待命（上次巡航 65m）":"地面待命")
+                .param("id",id).param("flying",flying).update()==1;
     }
 
     private Maintenance maintenanceRow(ResultSet rs, int row) throws SQLException {
@@ -363,7 +459,7 @@ class PatrolDeviceRepository {
                 PatrolRepository.time(rs,"updated_at"),rs.getString("device_type_name"),rs.getString("access_mode"),
                 rs.getString("protocol"),rs.getString("install_location"),rs.getObject("sample_interval_seconds",Integer.class),
                 number(rs,"signal_strength_pct"),PatrolRepository.time(rs,"last_telemetry_at"),readJson(rs,"metric_codes"),
-                readJson(rs,"tags_json"),readJson(rs,"latest_metrics"),PatrolRepository.time(rs,"retired_at"),rs.getString("retired_reason"));
+                readJson(rs,"tags_json"),readJson(rs,"latest_metrics"),PatrolRepository.time(rs,"retired_at"),rs.getString("retired_reason"),rs.getInt("maintenance_interval_days"));
     }
 
     private static Double number(ResultSet rs, String column) throws SQLException {

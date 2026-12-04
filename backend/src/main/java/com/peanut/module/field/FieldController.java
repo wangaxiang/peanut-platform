@@ -2,6 +2,7 @@ package com.peanut.module.field;
 
 import com.peanut.common.ApiResult;
 import jakarta.validation.Valid;
+import java.util.List;
 import jakarta.servlet.http.HttpServletRequest;
 import com.peanut.module.auth.AuthHttp;
 import org.springframework.data.domain.Page;
@@ -23,10 +24,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class FieldController {
     private final FieldService fields;
     private final FieldWeather weather;
+    private final FieldOverview overview;
 
-    public FieldController(FieldService fields, FieldWeather weather) {
+    public FieldController(FieldService fields, FieldWeather weather, FieldOverview overview) {
         this.fields = fields;
         this.weather = weather;
+        this.overview = overview;
     }
 
     @GetMapping("/{id}/weather")
@@ -34,6 +37,20 @@ public class FieldController {
         AuthHttp.requireField(request, id, false);
         if (!fields.exists(id)) throw FieldService.fieldNotFound(id);
         return ApiResult.ok(weather.current(id));
+    }
+
+    @GetMapping("/map-metrics")
+    public ApiResult<List<FieldOverview.Metrics>> mapMetrics(HttpServletRequest request) {
+        return ApiResult.ok(overview.metrics(AuthHttp.fields(request)));
+    }
+
+    @GetMapping("/{id}/summary")
+    public ApiResult<FieldOverview.Summary> summary(@PathVariable long id, HttpServletRequest request) {
+        AuthHttp.requireField(request, id, false);
+        var metrics = overview.metrics(List.of(id)).stream().findFirst()
+                .orElseThrow(() -> FieldService.fieldNotFound(id));
+        return ApiResult.ok(new FieldOverview.Summary(metrics,
+                weather.daily(id, fields.get(id).currentGrowthStage(), metrics.relativeFcPct())));
     }
 
     @PostMapping

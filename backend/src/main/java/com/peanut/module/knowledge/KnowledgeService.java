@@ -131,22 +131,54 @@ class KnowledgeService {
     }
 
     Answer answer(Question request) {
+        var question = normalized(request);
+        return save(question,model.answer(question, profile(question)));
+    }
+
+    Answer stream(Question request, java.util.function.BiConsumer<String,JsonNode> events) {
+        var question = normalized(request);
+        var reply = model.stream(question,profile(question),events);
+        if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+        return save(question,reply);
+    }
+
+    private Map<String,Object> profile(Question question) {
+        return question.fieldId()==null ? null : context.load(question.fieldId());
+    }
+
+    private Question normalized(Question request) {
         if (request.fieldId() != null && !records.fieldExists(request.fieldId())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "所选地块不存在");
         }
-        Question question = new Question(request.question().strip(), request.fieldId(), request.history());
-        ModelAnswer reply = model.answer(question, request.fieldId() == null ? null : context.load(request.fieldId()));
+        return new Question(request.question().strip(), request.fieldId(), request.history());
+    }
+
+    private Answer save(Question question, ModelAnswer reply) {
         Set<Long> distinctIds = new java.util.LinkedHashSet<>(reply.sources());
         Map<Long, String> titles = records.titles(distinctIds);
         List<Long> sources = distinctIds.stream().filter(titles::containsKey).toList();
         return records.saveAnswer(question, reply.answer(), sources).withSources(titles);
     }
 
+    void deleteHistory(long id, List<Long> fields) {
+        if (!records.deleteHistory(id, fields)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"问答记录不存在或不在当前地块范围内");
+        }
+    }
+
+    Page<Chunk> citedDocument(long id, Pageable page) {
+        return records.chunks(newest(page),"","","","",id);
+    }
+
     Page<Answer> history(Long fieldId, Pageable page) {
+        return history(fieldId, "", page);
+    }
+
+    Page<Answer> history(Long fieldId, String keyword, Pageable page) {
         if (fieldId != null && fieldId <= 0) {
             throw badRequest("地块编号必须为正数");
         }
-        Page<LoggedAnswer> result = records.history(fieldId, newest(page));
+        Page<LoggedAnswer> result = records.history(fieldId, keyword, newest(page));
         Set<Long> ids = new HashSet<>();
         result.forEach(entry -> ids.addAll(entry.sourceIds()));
         Map<Long, String> titles = records.titles(ids);

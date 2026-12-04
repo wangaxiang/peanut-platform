@@ -1,6 +1,7 @@
 import math
 import os
 from contextlib import closing
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -69,6 +70,70 @@ class AnswerTest(TestCase):
             retrieve.assert_not_called()
             self.assertEqual(response.sources, [])
             self.assertNotIn("未检索到", response.answer)
+
+    def test_prompt_uses_beijing_date_and_regional_calendar_without_hits(self):
+        request = main.QARequest(question="现在可以种花生吗？")
+        with patch.object(main, "datetime") as calendar, patch.object(main, "retrieve", return_value=[]), \
+                patch.object(main, "ollama") as model:
+            calendar.now.side_effect = lambda tz: datetime(2026, 11, 30, 17, tzinfo=timezone.utc).astimezone(tz)
+            model.return_value.chat.return_value = SimpleNamespace(
+                done_reason="stop", message=SimpleNamespace(content="北方露地当前通常不适合播种。"))
+            response = main.answer(request)
+            prompt = model.return_value.chat.call_args.kwargs["messages"][0]["content"]
+            self.assertIn("2026年12月01日", prompt)
+            self.assertIn("当前月份 12 月，气象季节 冬季", prompt)
+            self.assertIn("北方露地春播多在4–5月", prompt)
+            self.assertEqual(response.sources, [])
+
+    def test_follow_up_combines_question_even_if_retrieval_has_hits(self):
+        request = main.QARequest(question="河南呢？", history=[
+            {"question": "现在能种花生吗？", "answer": "要看所在产区。"}
+        ])
+        with patch.object(main, "retrieve", return_value=[(3, "河南播期", "当地播期")]) as retrieve:
+            self.assertEqual(main.passages_for(request)[0][0][0], 3)
+            retrieve.assert_called_once_with("现在能种花生吗？ 河南呢？")
+
+    def test_prompt_carries_weather_objects_and_forecast_risks(self):
+        request = main.QARequest(question="根据天气如何安排农事？", field_id=7, field_context={
+            "实时天气": {"气温": 19.5, "相对湿度": 65, "来源": "Open-Meteo"},
+            "未来3天天气": {"风险提示": ["预报有连续降雨，提前检查田间排水。"]}
+        })
+        prompt = main.prompt_messages(request, [])[-1]["content"]
+        self.assertIn('"气温":19.5', prompt)
+        self.assertIn('"相对湿度":65', prompt)
+        self.assertIn("提前检查田间排水", prompt)
+
+    def test_weather_diagnosis_does_not_confuse_capacity_with_observed_moisture(self):
+        field = {
+            "田间持水量": {"值": 24, "单位": "%VWC"},
+            "近7天相对田间持水量": [{"均值": 72, "单位": "%FC", "来源": "模拟数据"}],
+        }
+        weather = main.QARequest(question="根据近期天气和墒情，这块田接下来应优先做什么？", field_context=field)
+        self.assertFalse(main.field_facts_only(weather.question))
+        prompt = main.prompt_messages(weather, [])[-1]["content"]
+        self.assertNotIn('"值":24', prompt)
+        self.assertNotIn('"均值":72', prompt)
+        self.assertIn("暂无实测（已有读数为模拟数据", prompt)
+        reading = main.QARequest(question="当前地块相对田间持水量读数多少？", field_context=field)
+        self.assertIn('"均值":72', main.prompt_messages(reading, [])[-1]["content"])
+        capacity = main.QARequest(question="这块田登记的田间持水量是多少？", field_context=field)
+        self.assertIn('"值":24', main.prompt_messages(capacity, [])[-1]["content"])
+
+    def test_stream_reports_stages_and_only_returns_used_sources(self):
+        with patch.object(main, "retrieve", return_value=[(3, "手册", "正文"), (7, "另一份资料", "正文")]), \
+                patch.object(main, "ollama") as model:
+            def parts():
+                yield SimpleNamespace(done_reason=None, message=SimpleNamespace(content="先复核墒情"))
+                yield SimpleNamespace(done_reason="stop", message=SimpleNamespace(content="【资料 2】。"))
+
+            model.return_value.chat.return_value = parts()
+            frames = list(main.stream_answer(main.QARequest(question="如何复核墒情？")))
+            self.assertEqual([frame.splitlines()[0] for frame in frames],
+                             ["event: stage"] * 4 + ["event: delta"] * 2 + ["event: sources", "event: done"])
+            self.assertIn("命中 2 条", frames[2])
+            self.assertIn("data: [7]", frames[-2])
+            self.assertIn("先复核墒情。", frames[-1])
+            self.assertTrue(model.return_value.chat.call_args.kwargs["stream"])
 
     def test_length_limit_never_returns_an_unfinished_sowing_date(self):
         cases = [

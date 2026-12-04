@@ -52,21 +52,31 @@ class KnowledgeDocuments {
     record WriteResult(int imported, int skipped) {}
 
     Page<Document> list(Pageable page, String keyword) {
-        var params = Map.of("limit", page.getPageSize(), "offset", page.getOffset(), "keyword", keyword);
-        var result = jdbc.query("""
+        return list(page,keyword,"","");
+    }
+
+    Page<Document> list(Pageable page, String keyword,String category,String format) {
+        var params = Map.of("limit",page.getPageSize(),"offset",page.getOffset(),"keyword",keyword,
+                "category",category,"format",format);
+        String filtered = """
+                WITH grouped AS (
                 SELECT d.id, d.title, d.format, d.created_at, count(c.id) AS chunks,
                        mode() WITHIN GROUP(ORDER BY nullif(c.metadata->>'category', '')) AS category,
                        mode() WITHIN GROUP(ORDER BY nullif(c.metadata->>'growthStage', '')) AS stage
                 FROM knowledge_document d JOIN knowledge_chunk c ON c.document_id=d.id
-                WHERE strpos(lower(d.title), lower(:keyword)) > 0 OR :keyword = ''
-                GROUP BY d.id ORDER BY d.created_at DESC, d.id DESC LIMIT :limit OFFSET :offset
+                WHERE (strpos(lower(d.title), lower(:keyword)) > 0 OR :keyword = '')
+                  AND (:format='' OR d.format=:format)
+                GROUP BY d.id
+                )
+                """;
+        var result = jdbc.query(filtered+"""
+                SELECT * FROM grouped WHERE (:category='' OR category=:category)
+                ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset
                 """, params, (row, index) -> new Document(row.getLong("id"), row.getString("title"), row.getString("format"),
                 row.getLong("chunks"), row.getString("category"), row.getString("stage"),
                 row.getObject("created_at", OffsetDateTime.class)));
-        long count = jdbc.queryForObject("""
-                SELECT count(*) FROM knowledge_document d WHERE (strpos(lower(d.title), lower(:keyword)) > 0 OR :keyword='')
-                  AND EXISTS (SELECT 1 FROM knowledge_chunk c WHERE c.document_id=d.id)
-                """, params, Long.class);
+        long count = jdbc.queryForObject(filtered+
+                "SELECT count(*) FROM grouped WHERE (:category='' OR category=:category)",params,Long.class);
         return new PageImpl<>(result, page, count);
     }
 
@@ -100,6 +110,16 @@ class KnowledgeDocuments {
         transaction.executeWithoutResult(status -> {
             lock();
             if (jdbc.update("DELETE FROM knowledge_document WHERE id=:id", Map.of("id", id)) == 0) throw missing();
+        });
+    }
+
+    int deleteBatch(List<Long> ids) {
+        List<Long> selection=ids.stream().distinct().sorted().toList();
+        return transaction.execute(status -> {
+            lock();
+            int deleted=jdbc.update("DELETE FROM knowledge_document WHERE id IN (:ids)",Map.of("ids",selection));
+            if (deleted!=selection.size()) throw missing();
+            return deleted;
         });
     }
 

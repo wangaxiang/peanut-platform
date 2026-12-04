@@ -1,6 +1,7 @@
 <script setup>
 import { Search } from '@element-plus/icons-vue'
 defineProps({
+  metrics: Map,
   fields: { type: Array, required: true },
   selectedId: Number,
   loading: Boolean,
@@ -9,7 +10,7 @@ defineProps({
   keyword: String,
 })
 defineEmits(['update:keyword', 'update:page', 'select'])
-const stages = { 苗期: 'seedling', 花针期: 'flowering', 结荚期: 'pod', 饱果期: 'mature' }
+const stages = { 苗期: 'seedling', 花针期: 'flowering', 结荚期: 'pod', 饱果期: 'mature', 收获期: 'harvest', 待播种: 'pending', 未播种: 'pending' }
 const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
 </script>
 
@@ -35,10 +36,20 @@ const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDig
           <strong>{{ field.name }}</strong>
           <span class="field-measure">{{ area(field.areaMu) }} 亩<span v-if="field.variety"> · {{ field.variety }}</span></span>
         </span>
-        <span class="stage-tag" :class="stages[field.currentGrowthStage]">{{ field.currentGrowthStage }}</span>
+        <i v-if="metrics?.get(field.id)?.activeAlertCount" class="plot-alert-dot" role="img"
+          :aria-label="`${metrics.get(field.id).activeAlertCount} 条活动告警`" :title="`${metrics.get(field.id).activeAlertCount} 条活动告警`" />
+        <span class="stage-tag" :class="stages[field.currentGrowthStage]">{{ field.daysAfterSow < 0 ? '计划播种 · 距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage==='未播种'?'待播种':field.currentGrowthStage }}</span>
       </button>
     </div>
     <el-pagination v-if="total > 20" small layout="prev, pager, next" :total="total" :page-size="20"
       :current-page="page + 1" :pager-count="5" @current-change="$emit('update:page', $event - 1)" />
   </aside>
 </template>
+
+<style scoped>
+.command-map .stage-tag.harvest { background:#fce8c4; color:#783e07; }
+.command-map .stage-tag.pending { background:#e8edf2; color:#384f63; }
+.command-map.is-dark .stage-tag.harvest { background:#5e3d19; color:#ffe0a1; }
+.command-map.is-dark .stage-tag.pending { background:#344650; color:#d9e9f5; }
+.plot-alert-dot { width:8px; height:8px; flex:0 0 8px; background:#dc2626; border-radius:50%; margin-inline:4px; }
+</style>

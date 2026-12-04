@@ -104,8 +104,10 @@ watch(page, refresh, { immediate: true })
             <el-option v-for="(label, value) in types" :key="value" :label="label" :value="value" /></el-select></div>
           <div><label for="maint-status">记录状态</label><el-select id="maint-status" v-model="form.status">
             <el-option v-for="value in editing?transitions[editing.status]:Object.keys(statuses)" :key="value" :label="statuses[value]" :value="value" /></el-select></div>
-          <label>优先级<select v-model="form.priority" aria-label="优先级"><option v-for="(name,key) in priorities" :key="key" :value="key">{{ name }}</option></select></label>
-          <label>负责人<input v-model="form.assignedTo" maxlength="100"></label>
+          <div><label for="maint-priority">优先级</label><el-select id="maint-priority" v-model="form.priority">
+            <el-option v-for="(name,key) in priorities" :key="key" :value="key" :label="name" />
+          </el-select></div>
+          <div><label for="maint-assigned">负责人</label><el-input id="maint-assigned" v-model="form.assignedTo" maxlength="100" /></div>
           <div><label for="maint-due">截止时间</label><el-date-picker id="maint-due" v-model="form.dueAt" type="datetime" placeholder="可选" /></div>
           <div><label for="maint-start">开始时间</label><el-date-picker id="maint-start" v-model="form.startedAt" type="datetime" placeholder="可选" /></div>
           <div v-if="form.status === 'completed'"><label for="maint-end">完成时间</label>
@@ -115,7 +117,9 @@ watch(page, refresh, { immediate: true })
         </div>
         <label for="maint-description">维护内容</label>
         <el-input id="maint-description" v-model="form.description" type="textarea" :rows="4" maxlength="4000" />
-        <label v-if="editing||form.status==='completed'">处理结果<textarea v-model="form.resolution" rows="3" maxlength="4000" :required="!!editing&&form.status==='completed'"></textarea></label>
+        <template v-if="editing||form.status==='completed'">
+          <label for="maint-resolution">处理结果</label><el-input id="maint-resolution" v-model="form.resolution" type="textarea" :rows="3" maxlength="4000" :required="!!editing&&form.status==='completed'" />
+        </template>
         <p v-if="formError" class="monitor-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions">
           <el-button :disabled="saving" @click="open = false">取消</el-button>

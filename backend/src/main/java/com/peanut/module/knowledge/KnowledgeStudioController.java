@@ -37,9 +37,10 @@ class KnowledgeStudioController {
 
     @GetMapping("/documents")
     ApiResult<Page<KnowledgeDocuments.Document>> documents(Pageable page, @RequestParam(defaultValue = "") String keyword,
+            @RequestParam(defaultValue = "") String category,@RequestParam(defaultValue = "") String format,
                                                             HttpServletRequest request) {
         access.requireAdmin(request);
-        return ApiResult.ok(documents.list(KnowledgeDocuments.page(page), keyword.strip()));
+        return ApiResult.ok(documents.list(KnowledgeDocuments.page(page), keyword.strip(), category.strip(), format.strip()));
     }
 
     @GetMapping("/documents/{id}/chunks")
@@ -53,6 +54,15 @@ class KnowledgeStudioController {
         access.requireAdmin(request);
         documents.rename(id, body.title());
         return ApiResult.ok(null);
+    }
+
+    record DocumentSelection(@jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max=100)
+                             java.util.List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> ids) {}
+
+    @PostMapping("/documents/batch-delete")
+    ApiResult<Integer> deleteSelected(@Valid @RequestBody DocumentSelection selection, HttpServletRequest request) {
+        access.requireAdmin(request);
+        return ApiResult.ok(documents.deleteBatch(selection.ids()));
     }
 
     @DeleteMapping("/documents/{id}")

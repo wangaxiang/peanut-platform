@@ -2,7 +2,16 @@
 import { computed } from 'vue'
 import { ElTag } from 'element-plus'
 
-const props = defineProps({ device: { type: Object, required: true } })
+const props = defineProps({ device: { type: Object, required: true }, maintenanceOnly: Boolean, showScheduled: Boolean })
+const maintenance=computed(()=>{
+  const row=props.device
+  if(row.status!=='active'||!(row.maintenanceIntervalDays>0)||!row.nextMaintenanceAt) return null
+  const remaining=Date.parse(row.nextMaintenanceAt)-Date.now()
+  if(!Number.isFinite(remaining)) return null
+  if(remaining<=0) return {label:`定检逾期 · 超${Math.ceil(-remaining/86400000)}天`,tone:'danger'}
+  if(remaining<=7*86400000) return {label:`定检临期 · 剩${Math.ceil(remaining/86400000)}天`,tone:'warning'}
+  return props.showScheduled ? {label:`剩 ${Math.ceil(remaining/86400000)} 天`,tone:'success'} : null
+})
 const health = computed(() => {
   const row = props.device
   if (row.status !== 'active') return { label: '关注', tone: 'info', reason: '设备当前未启用' }
@@ -20,5 +29,10 @@ const health = computed(() => {
 </script>
 
 <template>
-  <ElTag :type="health.tone" effect="plain" size="small" round :title="health.reason">{{ health.label }}</ElTag>
+  <ElTag v-if="!maintenanceOnly" :type="health.tone" effect="plain" size="small" round :title="health.reason">{{ health.label }}</ElTag>
+  <ElTag v-if="maintenance" class="device-maintenance-tag" :type="maintenance.tone" effect="light" size="small" round>{{ maintenance.label }}</ElTag>
 </template>
+
+<style scoped>
+.device-maintenance-tag { margin-inline-start:4px; }
+</style>

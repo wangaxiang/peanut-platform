@@ -109,7 +109,21 @@ class FieldPostgisTest {
                 "INSERT INTO patrol_task (field_id, task_name) VALUES (?, '测试巡田') RETURNING id", Long.class, id);
         jdbc.update("INSERT INTO patrol_flight (task_id, field_id) VALUES (?, ?)", taskId, id);
 
+        long qaId=jdbc.queryForObject("INSERT INTO qa_log(question,answer,field_id) VALUES ('问题','答案',?) RETURNING id",Long.class,id);
+        jdbc.update("INSERT INTO pest_detection(field_id,source,image_url,detections) VALUES (?,'manual_upload','test','[]')",id);
+        jdbc.update("INSERT INTO prescription_map(field_id,map_type,zones) VALUES (?,'spray','{}')",id);
+        long irrigationField=createField("灌溉设备测试地块","花育25号",120);
+        long irrigation=jdbc.queryForObject("INSERT INTO irrigation_device(field_id,device_sn) VALUES (?,'FK-V12') RETURNING id",
+                Long.class,irrigationField);
+        jdbc.update("INSERT INTO irrigation_task(field_id,device_id,zone_ids,trigger_type) VALUES (?,?,ARRAY[1],'manual')",id,irrigation);
+
         http.perform(delete("/api/fields/{id}", id)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT field_id FROM qa_log WHERE id=?",Long.class,qaId)).isNull();
+        assertThat(jdbc.queryForObject("SELECT answer FROM qa_log WHERE id=?",String.class,qaId)).isEqualTo("答案");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM pest_detection WHERE field_id=?",Long.class,id)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM prescription_map WHERE field_id=?",Long.class,id)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM irrigation_task WHERE field_id=?",Long.class,id)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM irrigation_device WHERE id=?",Long.class,irrigation)).isOne();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM farm_event WHERE field_id = ?", Long.class, id)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_task WHERE field_id = ?", Long.class, id)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_flight WHERE field_id = ?", Long.class, id)).isZero();
@@ -227,6 +241,43 @@ class FieldPostgisTest {
         http.perform(delete("/api/fields/{id}", id)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.msg").value("该地块已绑定 2 台设备，请先解绑或迁移后再删除"));
         http.perform(get("/api/fields/{id}", id)).andExpect(status().isOk());
+    }
+
+    @Test
+    void cachesFiveFutureWeatherDaysAndBuildsFarmTips() throws Exception {
+        long id=createField("天气缓存测试地块","花育25号",100);
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/v1/forecast",exchange->{
+            calls.incrementAndGet();
+            var body="""
+                    {"current":{"time":"2026-12-03T14:00","temperature_2m":25,"relative_humidity_2m":68,"weather_code":0},
+                     "daily":{"time":["2026-12-03","2026-12-04","2026-12-05","2026-12-06","2026-12-07","2026-12-08"],
+                              "weather_code":[0,61,61,0,1,1],"temperature_2m_max":[25,25,27,36,30,28],
+                              "temperature_2m_min":[16,18,19,26,20,19],"precipitation_probability_max":[0,90,95,5,5,null],
+                              "precipitation_sum":[0,6,5,0,0,0],"wind_speed_10m_max":[12,23,10,11,13,14]}}
+                    """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,body.length);
+            try(var response=exchange.getResponseBody()) { response.write(body); }
+        });
+        server.start();
+        try {
+            var clock=java.time.Clock.fixed(java.time.Instant.parse("2026-12-03T06:15:00Z"),java.time.ZoneOffset.UTC);
+            var weather=new FieldWeather(org.mockito.Mockito.mock(com.peanut.module.iot.AgronomyTelemetry.class),
+                    org.springframework.jdbc.core.simple.JdbcClient.create(jdbc),clock,
+                    "http://127.0.0.1:"+server.getAddress().getPort());
+            assertThat(weather.current(id).value()).isEqualTo(25);
+            assertThat(weather.current(id).humidityPct()).isEqualTo(68);
+            var forecast=weather.daily(id,"收获期",52.0);
+            assertThat(forecast.days()).hasSize(5);
+            assertThat(forecast.days().getFirst().date()).isEqualTo(java.time.LocalDate.of(2026,12,4));
+            assertThat(forecast.days().getLast().precipitationProbabilityPct()).isNull();
+            assertThat(forecast.tips()).hasSize(3).anyMatch(tip->tip.contains("霉变"));
+            assertThat(calls.get()).isOne();
+        } finally {
+            server.stop(0);
+        }
     }
 
     private long createField(String name, String variety, int widthMeters) throws Exception {

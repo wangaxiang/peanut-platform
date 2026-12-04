@@ -27,6 +27,7 @@ class FieldPermissionsPostgisTest {
     @Autowired MockMvc http;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper json;
+    @Autowired com.peanut.module.patrol.PatrolDeviceService patrolDevices;
 
     @Test
     void enforcesFieldScopeAndAllowsOperatorsToManageEvents() throws Exception {
@@ -50,6 +51,12 @@ class FieldPermissionsPostgisTest {
                 .andExpect(status().isForbidden());
         http.perform(delete("/api/fields/{id}/events/{eventId}", own, eventId).header("Authorization", operator))
                 .andExpect(status().isOk());
+        http.perform(post("/api/fields/{id}/events", own).header("Authorization", operator)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"eventType\":\"inspect\",\"eventDate\":\"2026-05-03\",\"remark\":\"告警巡检\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.eventType").value("inspect"));
+        http.perform(get("/api/fields/{id}/events", own).header("Authorization", viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[0].eventType").value("inspect"));
         http.perform(delete("/api/fields/{id}", own).header("Authorization", operator)).andExpect(status().isForbidden());
         http.perform(get("/api/knowledge/chunks").header("Authorization", viewer)).andExpect(status().isForbidden());
         http.perform(get("/api/knowledge/chunks").header("Authorization", token("ADMIN", own))).andExpect(status().isOk());
@@ -98,6 +105,175 @@ class FieldPermissionsPostgisTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_device WHERE id=?",Long.class,device)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iot_alert_operation WHERE alert_id=?",Long.class,alert)).isZero();
         assertThat(jdbc.queryForObject("SELECT drone_device_id FROM patrol_task WHERE id=?",Long.class,mission)).isNull();
+    }
+
+    @Test
+    void retiresAndUnbindsOnlyAfterRunningFlightsFinish() throws Exception {
+        long field = field("退役验证地块");
+        String admin = token("ADMIN", field);
+        long device = lifecycleDrone(field);
+        long task = mission(field, device);
+        long flight = flight(field, device, task, "pending");
+        jdbc.update("""
+                INSERT INTO iot_device_credential(device_id,credential_name,secret_hash)
+                VALUES (?,'test','unused-integration-hash')
+                """,device);
+
+        http.perform(post("/api/patrol/devices/{id}/retire",device).param("unbindTasks","true")
+                .header("Authorization",admin)).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT enabled FROM iot_device_credential WHERE device_id=?",
+                Boolean.class,device)).isTrue();
+        jdbc.update("UPDATE patrol_flight SET status='done' WHERE id=?",flight);
+        http.perform(post("/api/patrol/devices/{id}/retire",device).param("unbindTasks","true")
+                .header("Authorization",admin)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT enabled FROM iot_device_credential WHERE device_id=?",
+                Boolean.class,device)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status FROM patrol_task WHERE id=?",String.class,task)).isEqualTo("paused");
+        assertThat(jdbc.queryForObject("SELECT drone_device_id FROM patrol_task WHERE id=?",Long.class,task)).isNull();
+        http.perform(delete("/api/patrol/devices/{id}/permanent",device).header("Authorization",admin))
+                .andExpect(status().isConflict());
+        long maintained = lifecycleDrone(field);
+        jdbc.update("""
+                INSERT INTO patrol_device_maintenance(device_id,maintenance_type,status,description)
+                VALUES (?,'inspection','completed','验证')
+                """,maintained);
+        http.perform(delete("/api/patrol/devices/{id}/permanent",maintained).header("Authorization",admin))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void clearsOnlySimulatedDevicesAndTheirPendingFlightsFromSelectedField() throws Exception {
+        long field = field("模拟套件验证地块");
+        String admin = token("ADMIN", field);
+        long real = lifecycleDrone(field);
+        http.perform(post("/api/patrol/devices/batch").header("Authorization",admin)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"action\":\"purge_simulated\",\"deviceIds\":["+real+"]}")).andExpect(status().isConflict());
+        long simulated = lifecycleDrone(field);
+        jdbc.update("UPDATE patrol_device SET access_mode='simulated',protocol='simulator' WHERE id=?",simulated);
+        String sn = jdbc.queryForObject("SELECT device_sn FROM patrol_device WHERE id=?",String.class,simulated);
+        long task = mission(field, simulated);
+        long flight = flight(field, simulated, task, "pending");
+        http.perform(delete("/api/iot/simulator/kits/{fieldId}",field).header("Authorization",admin))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_device WHERE device_sn=?",Long.class,sn)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_device WHERE id=?",Long.class,real)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_task WHERE id=?",Long.class,task)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM patrol_flight WHERE id=?",Long.class,flight)).isZero();
+    }
+
+    @Test
+    void editsAndSoftDeletesTasksWithoutDeletingFlightHistory() throws Exception {
+        long field = field("巡田任务验证地块");
+        String admin = token("ADMIN",field);
+        long drone = lifecycleDrone(field);
+        long replacement = lifecycleDrone(field);
+        long task = mission(field,drone);
+        long flight = flight(field,drone,task,"pending");
+        var payload = json.createObjectNode().put("taskName","更新后的航线").put("droneDeviceId",replacement)
+                .put("scheduleCron","0 8 * * *").set("routeGeojson",json.readTree("""
+                        {"type":"FeatureCollection","features":[
+                          {"type":"Feature","geometry":{"type":"Point","coordinates":[116,39]}},
+                          {"type":"Feature","geometry":{"type":"Point","coordinates":[116.001,39.001]}}
+                        ]}
+                        """));
+
+        http.perform(put("/api/patrol/tasks/{id}",task).header("Authorization",admin)
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString())).andExpect(status().isConflict());
+        http.perform(delete("/api/patrol/tasks/{id}",task).header("Authorization",admin))
+                .andExpect(status().isConflict());
+        jdbc.update("UPDATE patrol_flight SET status='done' WHERE id=?",flight);
+        http.perform(put("/api/patrol/tasks/{id}",task).header("Authorization",admin)
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.taskName").value("更新后的航线"))
+                .andExpect(jsonPath("$.data.droneDeviceId").value(replacement));
+        http.perform(delete("/api/patrol/tasks/{id}",task).header("Authorization",admin)).andExpect(status().isOk());
+        http.perform(get("/api/patrol/tasks").param("fieldId",Long.toString(field)).header("Authorization",admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+        assertThat(jdbc.queryForObject("SELECT status FROM patrol_task WHERE id=?",String.class,task)).isEqualTo("deleted");
+        assertThat(jdbc.queryForObject("SELECT drone_device_id FROM patrol_flight WHERE id=?",Long.class,flight))
+                .isEqualTo(drone);
+    }
+
+    @Test
+    void mapSnapshotReturnsOnlyAuthorizedFieldsAndTheLatestGoodReadings() throws Exception {
+        long field=field("地图指标验证");
+        long other=field("地图越权验证");
+        String viewer=token("VIEWER",field);
+        long device=lifecycleDrone(field);
+        jdbc.update("UPDATE field SET field_capacity_vwc=30 WHERE id=?",field);
+        jdbc.update("""
+                UPDATE patrol_device SET online=true,latest_metrics='{
+                  "soil_moisture_vwc_pct":{"value":18,"quality":"good","timestamp":"2026-05-01T05:03:00Z"},
+                  "soil_temp_c":{"value":24,"quality":"good","timestamp":"2026-05-01T05:02:00Z"}
+                }' WHERE id=?
+                """,device);
+        long task=mission(field,device);
+        long flight=flight(field,device,task,"done");
+        jdbc.update("UPDATE patrol_flight SET ndvi_stats='{ \"mean\":0.63 }' WHERE id=?",flight);
+        jdbc.update("""
+                INSERT INTO iot_alert(device_id,field_id,alert_type,source,severity,dedupe_key,title,message,status)
+                VALUES (?,?,'offline','real','warning','map-snapshot-open','告警','测试','active'),
+                       (?,?,'offline','real','warning','map-snapshot-resolved','告警','测试','resolved')
+                """,device,field,device,field);
+        http.perform(get("/api/fields/map-metrics").header("Authorization",viewer)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].fieldId").value(field))
+                .andExpect(jsonPath("$.data[0].relativeFcPct").value(60))
+                .andExpect(jsonPath("$.data[0].soilTempC").value(24))
+                .andExpect(jsonPath("$.data[0].ndviStats.mean").value(0.63))
+                .andExpect(jsonPath("$.data[0].onlineDeviceCount").value(1))
+                .andExpect(jsonPath("$.data[0].activeAlertCount").value(1))
+                .andExpect(jsonPath("$.data[0].unclosedAlertCount").value(2));
+        http.perform(get("/api/fields/{id}/summary",other).header("Authorization",viewer)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void registersWeatherStationAndCompletesPeriodicInspection() throws Exception {
+        long field=field("定检隔离地块");
+        String admin=token("ADMIN",field);
+        String viewer=token("VIEWER",field);
+        var payload=json.createObjectNode().put("deviceType","weather_station").put("deviceName","定检测试站")
+                .put("deviceSn","STEP1-"+UUID.randomUUID()).put("fieldId",field)
+                .put("accessMode","simulated").put("protocol","simulator");
+        payload.putArray("metricCodes").add("air_temp_c");
+        var response=http.perform(post("/api/patrol/devices").header("Authorization",admin)
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.maintenanceIntervalDays").value(60))
+                .andExpect(jsonPath("$.data.installedAt").isNotEmpty()).andReturn();
+        long id=json.readTree(response.getResponse().getContentAsString()).path("data").path("id").asLong();
+        http.perform(post("/api/iot/simulator/devices/{id}/start",id).header("Authorization",admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"scenario\":\"soil_dry\"}"))
+                .andExpect(status().isBadRequest());
+        http.perform(post("/api/patrol/devices/{id}/maintenance/complete-inspection",id)
+                .header("Authorization",viewer)).andExpect(status().isForbidden());
+        http.perform(post("/api/patrol/devices/{id}/maintenance/complete-inspection",id)
+                .header("Authorization",admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("completed"));
+        assertThat(jdbc.queryForObject("""
+                SELECT extract(epoch FROM (next_maintenance_at-last_maintenance_at))::bigint
+                FROM patrol_device WHERE id=?
+                """,Long.class,id)).isEqualTo(60L*86400);
+        jdbc.update("UPDATE patrol_device SET next_maintenance_at=now()-interval '1 day' WHERE id=?",id);
+        for (int i=0;i<2;i++) org.springframework.test.util.ReflectionTestUtils.invokeMethod(patrolDevices,"reviewMaintenance");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iot_device_event WHERE device_id=? AND event_type='maintenance_due'",
+                Long.class,id)).isOne();
+        http.perform(get("/api/iot/devices/map").param("fieldId",Long.toString(field)).header("Authorization",admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.devices[0].maintenanceIntervalDays").value(60));
+    }
+
+    private long mission(long field, long drone) {
+        return jdbc.queryForObject("""
+                INSERT INTO patrol_task(field_id,drone_device_id,status,task_name)
+                VALUES (?,?,'active','隔离测试任务') RETURNING id
+                """,Long.class,field,drone);
+    }
+
+    private long flight(long field, long drone, long task, String status) {
+        return jdbc.queryForObject("""
+                INSERT INTO patrol_flight(task_id,field_id,drone_device_id,status)
+                VALUES (?,?,?,?) RETURNING id
+                """,Long.class,task,field,drone,status);
     }
 
     private long lifecycleDrone(long field) {

@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Box, MapLocation, Moon, Plus, Sunny } from '@element-plus/icons-vue'
+import { Aim, Box, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
-import { basemapName, imagery } from '../api/basemap'
-import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, updateEvent, updateField } from '../api/fields'
+import { basemapName, imagery, labels, labelLayer } from '../api/basemap'
+import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, getMapMetrics, lookupRegion, searchPlaces, updateEvent, updateField } from '../api/fields'
 import { getDeviceMap } from '../api/iot'
 import { useAuthStore } from '../stores/auth'
 import { useFields } from '../stores/fields'
@@ -15,6 +15,8 @@ import FieldForm from '../components/FieldForm.vue'
 import FieldList from '../components/FieldList.vue'
 import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMarkers'
 
+import { addMetricScale, mapMotion, useMapPosition } from '../composables/mapNavigation'
+
 const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, dark: Boolean })
 const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot'])
 const fields = useFields()
@@ -22,6 +24,85 @@ const auth = useAuthStore()
 const canWrite = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
 const canDelete = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
 const mapElement = ref(null)
+const toolbar = ref(null), panelTop = ref(88), showLabels = ref(true)
+const query = ref(''), results = ref([]), searching = ref(false), searchMessage = ref('')
+const center = ref(null), region = ref('')
+let toolbarObserver, regionTimer, regionRequest = 0, regionKey
+const { locatePosition, positionMessage, positionPending } = useMapPosition(() => map)
+
+function updateCenter() {
+  center.value = map.getCenter().wrap()
+}
+
+function updateRegion() {
+  updateCenter()
+  const { lng, lat } = center.value
+  const key = lng.toFixed(2) + ',' + lat.toFixed(2)
+  if (key === regionKey) return
+  regionKey = key
+  region.value = ''
+  const request = ++regionRequest
+  clearTimeout(regionTimer)
+  regionTimer = setTimeout(async () => {
+    try {
+      const place = await lookupRegion(Number(lng.toFixed(2)), Number(lat.toFixed(2)))
+      if (request === regionRequest) region.value = place?.label || '行政区暂无'
+    } catch {
+      if (request === regionRequest) {
+        regionKey = null
+        region.value = '行政区暂不可用'
+      }
+    }
+  }, 800)
+}
+
+function jumpToPlace(longitude, latitude) {
+  results.value = []
+  map.flyTo({ center: [longitude, latitude], zoom: 14, duration: mapMotion() })
+}
+
+async function findPlace() {
+  const value = query.value.trim()
+  if (!mapReady.value || !value || searching.value) return
+  searchMessage.value = ''
+  results.value = []
+  if (/^[\d+.,，\s-]+$/.test(value)) {
+    const parts = value.split(/[,，]/).map(part => part.trim())
+    const [lon, lat] = parts.map(Number)
+    if (parts.length !== 2 || parts.some(part => !part) || !Number.isFinite(lon) || !Number.isFinite(lat) ||
+        Math.abs(lon) > 180 || Math.abs(lat) > 85.051129) {
+      searchMessage.value = '请输入有效的经度, 纬度，例如 115.61, 36.14。'
+      return
+    }
+    jumpToPlace(lon, lat)
+    return
+  }
+  searching.value = true
+  try {
+    const places = await searchPlaces(value)
+    if (query.value.trim() !== value) return
+    results.value = places
+    if (!places.length) searchMessage.value = '未找到匹配地点，请加上省市名称或输入经纬度。'
+  } catch {
+    searchMessage.value = '地点搜索暂不可用，请稍后重试或输入经纬度。'
+  } finally {
+    searching.value = false
+  }
+}
+
+function resetView() {
+  if (selected.value) return locate(selected.value)
+  const bounds = new maplibregl.LngLatBounds()
+  for (const field of fields.mapRows) {
+    for (const point of field.geometry.coordinates[0]) bounds.extend(point)
+  }
+  if (bounds.isEmpty()) map.flyTo({ center: [115.6107, 36.1367], zoom: 14.8, duration: mapMotion() })
+  else fitFields(bounds)
+}
+
+watch(showLabels, visible => {
+  if (mapReady.value) map.setLayoutProperty('place-labels', 'visibility', visible ? 'visible' : 'none')
+})
 const mapReady = ref(false)
 const mapFailure = ref('')
 const drawing = ref(false)
@@ -46,6 +127,59 @@ const deviceLayer = ref(props.initialDeviceLayer)
 const deviceLoading = ref(false)
 const deviceNotice = ref('')
 const deviceError = ref('')
+const mapMetrics = ref(new Map())
+const theme = ref('standard')
+const hover = ref(null)
+const unknownColor = '#aeb8b6'
+const themes = {
+  standard: { label:'标准边界', legend:[['已登记地块','#8ae9a2']] },
+  stage: { label:'生育期分布', legend:[
+    ['待播种','#aab7c6'],['苗期','#9fd885'],['花针期','#eed169'],['结荚期','#43c299'],['饱果期','#4d91bb'],['收获期','#e99f58'],
+  ] },
+  moisture: { label:'墒情旱涝(%FC)', legend:[['偏旱 <60%','#e08f46'],['适宜 60–90%','#48b67d'],['偏湿 >90%','#57a8e7'],['暂无数据',unknownColor]] },
+  ndvi: { label:'NDVI长势', legend:[['低 <0.30','#e47065'],['中 0.30–<0.60','#eebc52'],['高 ≥0.60','#56c784'],['暂无数据',unknownColor]] },
+  alerts: { label:'活动告警', legend:[['无活动告警','#66bb93'],['1–2 条','#f2a642'],['3 条及以上','#ee6b64'],['暂无数据',unknownColor]] },
+}
+const hoverField = computed(()=>hover.value && fields.mapRows.find(row=>row.id===hover.value.id))
+const hoverMetrics = computed(()=>mapMetrics.value.get(hover.value?.id))
+const numeric = (value,digits=1,unit='') => Number.isFinite(value) ? value.toFixed(digits)+unit : '暂无'
+const displayStage=stage=>stage==='未播种'?'待播种':stage
+function plotBands(field) {
+  const metrics=mapMetrics.value.get(field.id)
+  const fc=metrics?.relativeFcPct, mean=metrics?.ndviStats?.mean, count=metrics?.activeAlertCount
+  return {
+    stage: themes.stage.legend.findIndex(([label])=>label===displayStage(field.currentGrowthStage)),
+    moisture: !Number.isFinite(fc)?3:fc<60?0:fc<=90?1:2,
+    ndvi: !Number.isFinite(mean)?3:mean<0.3?0:mean<0.6?1:2,
+    alerts: count==null?3:count===0?0:count<3?1:2,
+  }
+}
+const fillLayer = key => key==='standard'?'field-fill':'field-fill-'+key
+function applyTheme() {
+  if(!mapReady.value) return
+  for (const key of Object.keys(themes)) {
+    map.setPaintProperty(fillLayer(key),'fill-opacity',key===theme.value?(key==='standard'?0.28:0.54):0)
+  }
+  map.setPaintProperty('field-selected','fill-opacity',theme.value==='standard'?0.39:0)
+}
+function moveHover(event) {
+  if(drawing.value||fieldForm.value||event.originalEvent?.pointerType==='touch') return
+  const id=event.features[0]?.properties.id
+  if(!id) return
+  hover.value={id,x:Math.max(8,Math.min(event.point.x+12,mapElement.value.clientWidth-246)),
+    y:Math.max(8,Math.min(event.point.y+12,mapElement.value.clientHeight-126))}
+}
+let metricsTimer, metricsRequest=0
+async function refreshMetrics() {
+  const current=++metricsRequest
+  try {
+    const result=await getMapMetrics()
+    if(current===metricsRequest) mapMetrics.value=new Map(result.map(row=>[row.fieldId,row]))
+  } catch { /* Keep the last successful snapshot if the refresh is interrupted. */ }
+}
+function diagnoseSelected() {
+  if(selected.value) emit('copilot',selected.value)
+}
 
 const formattedArea = computed(() => fields.stats
   ? Number(fields.stats.totalAreaMu).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -68,7 +202,7 @@ const fieldCollection = () => ({
     id: field.id,
     type: 'Feature',
     geometry: field.geometry,
-    properties: { id: field.id },
+    properties: { id: field.id, ...plotBands(field) },
   })),
 })
 function updateLabels() {
@@ -97,7 +231,7 @@ function updateLabels() {
       }
     }
     const coordinates=width<0?rings[0][0]:[longitude,latitude]
-    const text=[field.name,field.currentGrowthStage].filter(Boolean).join(' · ')
+    const text=[field.name,displayStage(field.currentGrowthStage)].filter(Boolean).join(' · ')
     const key='plot-title-'+field.id
     activeImages.add(key)
     if (labelImages.get(key)!==text) {
@@ -131,6 +265,7 @@ const selectedFilter = () => ['==', ['get', 'id'], selected.value?.id ?? -1]
 
 onMounted(() => {
   refreshFields()
+  metricsTimer=setInterval(()=>{if(!document.hidden) refreshMetrics()},30000)
   try {
     Object.assign(MapboxDraw.constants.classes, {
       CANVAS: 'maplibregl-canvas',
@@ -146,25 +281,41 @@ onMounted(() => {
       attributionControl: { compact: true },
       style: {
         version: 8,
-        sources: { imagery },
+        sources: { imagery, labels },
         layers: [
           { id: 'map-background', type: 'background', paint: { 'background-color': '#425747' } },
           { id: 'imagery', type: 'raster', source: 'imagery',
             paint: { 'raster-saturation': -0.16, 'raster-brightness-max': 0.9 } },
+          labelLayer,
         ],
       },
     })
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
+    addMetricScale(map)
+    map.on('move', updateCenter)
+    map.on('moveend', updateRegion)
+    toolbarObserver = new ResizeObserver(() => {
+      if (toolbar.value) panelTop.value = toolbar.value.offsetTop + toolbar.value.offsetHeight + 10
+      map.resize()
+    })
+    toolbarObserver.observe(toolbar.value)
+    toolbarObserver.observe(mapElement.value)
     draw = new MapboxDraw({ displayControlsDefault: false })
     map.addControl(draw, 'top-right')
     map.on('load', () => {
       map.addSource('fields', { type: 'geojson', data: fieldCollection() })
-      map.addLayer({ id: 'field-fill', type: 'fill', source: 'fields',
-        paint: { 'fill-color': '#8ae9a2', 'fill-opacity': 0.28 } })
+      const transition={duration:matchMedia('(prefers-reduced-motion: reduce)').matches?0:220}
+      for (const [key,{legend}] of Object.entries(themes)) {
+        const color=key==='standard'?legend[0][1]:
+          ['match',['get',key],...legend.flatMap(([,fill],index)=>[index,fill]),unknownColor]
+        map.addLayer({id:fillLayer(key),type:'fill',source:'fields',paint:{
+          'fill-color':color,'fill-opacity':key==='standard'?0.28:0,'fill-opacity-transition':transition,
+        }})
+      }
       map.addLayer({ id: 'field-line', type: 'line', source: 'fields',
         paint: { 'line-color': '#9bffad', 'line-width': 2 } })
       map.addLayer({ id: 'field-selected', type: 'fill', source: 'fields', filter: selectedFilter(),
-        paint: { 'fill-color': '#ffe77d', 'fill-opacity': 0.39 } })
+        paint: { 'fill-color': '#ffe77d', 'fill-opacity': 0.39, 'fill-opacity-transition':transition } })
       map.addLayer({ id: 'field-selected-line', type: 'line', source: 'fields', filter: selectedFilter(),
         paint: { 'line-color': '#ffe77d', 'line-width': 3 } })
       map.addSource('field-labels',{type:'geojson',data:{type:'FeatureCollection',features:[]}})
@@ -172,13 +323,18 @@ onMounted(() => {
         layout:{'icon-image':['get','label'],'icon-padding':3,'icon-anchor':'center'}})
       updateLabels()
       map.on('mouseenter', 'field-fill', () => { if (!drawing.value) map.getCanvas().style.cursor = 'pointer' })
-      map.on('mouseleave', 'field-fill', () => { if (!drawing.value) map.getCanvas().style.cursor = '' })
+      map.on('mousemove','field-fill',moveHover)
+      map.on('mouseleave', 'field-fill', () => {
+        if (!drawing.value) map.getCanvas().style.cursor = ''
+        hover.value=null
+      })
       map.on('click', 'field-fill', event => {
         if (drawing.value || fieldForm.value) return
         const row = fields.mapRows.find(field => field.id === event.features[0].properties.id)
         if (row) selectField(row, false)
       })
       mapReady.value = true
+      updateRegion()
       if (selected.value) locate(selected.value)
     })
     map.on('draw.create', event => {
@@ -204,6 +360,9 @@ watch(() => fields.mapRows, () => {
   map?.getSource('fields')?.setData(fieldCollection())
   updateLabels()
 })
+watch(mapMetrics,()=>map?.getSource('fields')?.setData(fieldCollection()))
+watch(theme,applyTheme)
+watch([drawing,fieldForm],()=>{ hover.value=null })
 watch([mapReady, () => fields.mapRows], () => {
   if (!mapReady.value || !props.initialFieldId || initialFieldOpened || selected.value) return
   const field = fields.mapRows.find(row => row.id === props.initialFieldId)
@@ -227,6 +386,11 @@ watch(keyword, () => {
 watch([mapReady, deviceLayer, drawing, fieldForm, () => selected.value?.id], loadDevices)
 onBeforeUnmount(() => {
   clearTimeout(keywordTimer)
+  clearTimeout(regionTimer)
+  regionRequest++
+  toolbarObserver?.disconnect()
+  clearInterval(metricsTimer)
+  metricsRequest++
   deviceRequest++
   removeDeviceMarkers(deviceMarkers)
   map?.remove()
@@ -280,7 +444,7 @@ function showDevice(row, coordinates) {
 
 async function refreshFields() {
   try {
-    await Promise.all([loadList(), fields.loadOverview()])
+    await Promise.all([loadList(), fields.loadOverview(), refreshMetrics()])
   } catch (error) {
     listError.value = message(error, '无法获取地块统计，请重试。')
   }
@@ -337,10 +501,14 @@ function locate(field) {
   if (!mapReady.value) return
   const ring = field.geometry.coordinates[0]
   const bounds = ring.reduce((box, point) => box.extend(point), new maplibregl.LngLatBounds(ring[0], ring[0]))
+  fitFields(bounds)
+}
+
+function fitFields(bounds) {
   const camera = map.cameraForBounds(bounds, {
     padding: mapElement.value.clientWidth > 850
-      ? { top: 105, left: 285, bottom: 65, right: 345 }
-      : { top: 125, left: 28, bottom: 110, right: 28 },
+      ? { top: panelTop.value, left: 270, bottom: 65, right: 324 }
+      : { top: panelTop.value, left: 28, bottom: 110, right: 28 },
     maxZoom: 17,
   })
   if (camera) map.flyTo({ ...camera, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320 })
@@ -445,7 +613,7 @@ async function saveField(values) {
 async function removeField() {
   const field = selected.value
   if (!field) return
-  if (!await confirmRemoval(`删除「${field.name}」及其农事记录？`)) return
+  if (!await confirmRemoval(`删除「${field.name}」及关联的农事、巡田、病虫害、处方和灌溉任务记录？问答记录会保留。`)) return
   try {
     await deleteField(field.id)
     if (selected.value?.id === field.id) closeDetails()
@@ -518,9 +686,9 @@ async function saveEvent(values) {
 
 <template>
   <div class="command-map" :class="{ 'is-dark': dark }">
-    <main class="map-workspace" :class="{ 'field-device-layer': deviceLayer }" aria-label="地块地图">
+    <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}" :class="{ 'field-device-layer': deviceLayer }" aria-label="地块地图">
         <div ref="mapElement" class="map-canvas"></div>
-        <div class="command-map-tools" role="group" aria-label="地图工具">
+        <div ref="toolbar" class="command-map-tools" role="group" aria-label="地图工具">
           <div class="command-map-stat"><MapLocation aria-hidden="true" /><span>地块总数 <strong>{{ fields.stats?.totalCount ?? '—' }}</strong> 块</span></div>
           <div class="command-map-stat"><span>种植面积 <strong>{{ formattedArea }}</strong> 亩</span></div>
           <button class="map-primary" type="button" :disabled="!mapReady || drawing || fieldForm" v-if="!auth.enabled || auth.user?.role === 'ADMIN'" @click="startDrawing">
@@ -531,11 +699,36 @@ async function saveEvent(values) {
           <button type="button" :aria-pressed="dark" @click="emit('toggle-theme')">
             <component :is="dark ? Sunny : Moon" aria-hidden="true" />{{ dark ? '浅色地图' : '暗绿指挥模式' }}
           </button>
+          <button type="button" :disabled="!mapReady" :aria-pressed="showLabels" @click="showLabels = !showLabels">
+            <MapLocation aria-hidden="true" /> 地名路网
+          </button>
+          <button type="button" :disabled="!mapReady || positionPending" @click="locatePosition">
+            <Location aria-hidden="true" /> 我的位置
+          </button>
+          <button type="button" :disabled="!mapReady" @click="resetView"><Aim aria-hidden="true" /> 回到地块</button>
+          <form class="map-search" role="search" @submit.prevent="findPlace">
+            <el-input v-model="query" maxlength="100" clearable aria-label="地点或经纬度" placeholder="地点 / 经度, 纬度"
+              @update:model-value="results = []; searchMessage = ''" />
+            <button type="submit" aria-label="搜索地点" :disabled="!mapReady || searching || !query.trim()"><Search aria-hidden="true" /></button>
+            <div v-if="results.length" class="map-search-results" aria-label="地点搜索结果">
+              <button v-for="place in results" :key="place.label + place.longitude + place.latitude" type="button"
+                @click="jumpToPlace(place.longitude, place.latitude)">{{ place.label }}</button>
+            </div>
+          </form>
+          <div class="map-themes" role="group" aria-label="地图专题">
+            <button v-for="(item,key) in themes" :key="key" type="button" :aria-pressed="theme===key"
+              :disabled="!mapReady" @click="theme=key">{{ item.label }}</button>
+          </div>
         </div>
-        <FieldList :fields="fields.rows" :selected-id="selected?.id" :loading="fields.loading"
+        <FieldList :fields="fields.rows" :metrics="mapMetrics" :selected-id="selected?.id" :loading="fields.loading"
           :total="fields.total" :page="page" v-model:keyword="keyword"
           @update:page="changePage" @select="selectField" />
-        <div class="map-caption"><span class="map-dot"></span>{{ basemapName }}</div>
+        <div class="map-caption map-region">
+          <span class="map-dot"></span><span>{{ region || basemapName }}</span>
+          <span v-if="center">{{ center.lng.toFixed(5) }}, {{ center.lat.toFixed(5) }}</span>
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>
+        </div>
+        <p v-if="positionMessage || searchMessage" class="map-position-message" role="status">{{ searchMessage || positionMessage }}</p>
         <div v-if="deviceLoading || deviceNotice || deviceError" class="field-device-tools">
           <span v-if="deviceLoading" role="status">正在读取设备…</span>
           <span v-else-if="deviceNotice" role="status">{{ deviceNotice }}</span>
@@ -550,16 +743,54 @@ async function saveEvent(values) {
           <button type="button" @click="finishDrawing">完成绘制</button>
           <button type="button" @click="cancelDrawing">取消绘制</button>
         </div>
-        <FieldDetail @copilot="emit('copilot')" :field="selected" :events="events" :total="eventTotal" :page="eventPage"
+        <FieldDetail @copilot="diagnoseSelected" :field="selected" :events="events" :total="eventTotal" :page="eventPage"
           :loading="eventsLoading" :error="eventLoadError" @close="closeDetails" @edit="editField"
           @add-event="openEventForm()" @edit-event="openEventForm" @delete-event="removeEvent" @delete="removeField"
           :can-write="canWrite" :can-delete="canDelete" @change-page="loadEventPage" />
         <div class="map-key" aria-label="地图图例">
-          <span><i></i> 已登记地块</span><span><i></i> 已选中</span>
+          <span v-for="[label,color] in themes[theme].legend" :key="label"><i :style="{background:color}"></i>{{ label }}</span>
+          <span v-if="selected"><i style="background:#ffe77d"></i>已选中</span>
         </div>
+        <Transition name="map-hover">
+          <aside v-if="hoverField" class="map-hover-card" :style="{left:hover.x+'px',top:hover.y+'px'}" role="tooltip">
+            <strong>{{ hoverField.name }}</strong>
+            <p>{{ numeric(Number(hoverField.areaMu),2) }} 亩 · {{ hoverField.variety || '品种未登记' }} · {{ displayStage(hoverField.currentGrowthStage) }}</p>
+            <p>墒情 {{ numeric(hoverMetrics?.relativeFcPct,1,'% FC') }}<span v-if="hoverMetrics?.moistureSource==='simulated'">（模拟）</span> · 地温 {{ numeric(hoverMetrics?.soilTempC,1,' °C') }}</p>
+            <p>NDVI {{ numeric(hoverMetrics?.ndviStats?.mean,2) }} · 活动告警 {{ hoverMetrics?.activeAlertCount ?? '暂无' }}</p>
+          </aside>
+        </Transition>
     </main>
     <FieldForm :model-value="fieldForm" :field="editing" :saving="fieldSaving" :error="fieldError"
       :preserve-values="redrawingBoundary" @update:model-value="setFieldForm" @submit="saveField" @redraw="redrawBoundary" />
     <FarmEventForm v-model="eventForm" :event="editingEvent" :saving="eventSaving" :error="eventError" @submit="saveEvent" />
   </div>
 </template>
+
+<style scoped>
+.command-map .command-map-tools { max-width:calc(100% - 66px); }
+.map-search { position:relative; display:flex; gap:4px; flex:0 1 232px; min-width:0; }
+.map-search-results { position:absolute; top:calc(100% + 6px); right:0; z-index:1; display:grid; gap:4px; width:min(330px,80vw); padding:6px; border-radius:12px; background:var(--command-frost); box-shadow:0 6px 18px #123b2b38; }
+.map-search-results button { text-align:left; }
+.map-region { gap:6px; font-variant-numeric:tabular-nums; white-space:nowrap; max-width:calc(100% - 36px); }
+.map-region span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; }
+.map-region a { color:inherit; font-size:.68rem; }
+.map-position-message { position:absolute; bottom:80px; left:18px; z-index:4; margin:0; max-width:calc(100% - 36px); padding:8px 12px; border-radius:12px; background:var(--command-frost); color:var(--command-ink); }
+.map-themes { display:flex; flex-wrap:nowrap; max-width:100%; overflow-x:auto; gap:5px; }
+.map-themes button { flex:none; white-space:nowrap; border-radius:999px; }
+.command-map .map-key { inset:auto auto 48px 18px; flex-wrap:wrap; max-width:calc(100% - 36px); border-radius:14px; gap:6px 12px; }
+.command-map .map-key i { flex:none; margin-inline-end:4px; border:1px solid var(--command-line); }
+.map-hover-card { position:absolute; z-index:4; pointer-events:none; width:234px; padding:9px 11px; border:1px solid var(--command-line);
+  border-radius:12px; background:var(--command-frost); color:var(--command-ink); box-shadow:0 5px 18px #182e2250; }
+.map-hover-card p { margin:3px 0 0; font-size:.78rem; }
+.map-hover-enter-active,.map-hover-leave-active { transition:opacity 140ms ease,transform 140ms ease; }
+.map-hover-enter-from,.map-hover-leave-to { opacity:0; transform:translateY(4px); }
+@media (max-width:900px) {
+  .command-map .map-key { left:9px; bottom:55px; max-width:calc(100% - 18px); }
+  .map-region { bottom:24px; }
+  .map-search { flex:1 1 100%; }
+  .map-search :deep(input) { font-size:16px; min-height:44px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .map-hover-enter-active,.map-hover-leave-active { transition:none; }
+}
+</style>

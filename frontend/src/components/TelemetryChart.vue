@@ -7,8 +7,10 @@ const props=defineProps({
   unit: { type:String, required:true },
   series: { type:Array, required:true },
   bounds: { type:Array, required:true },
+  title: String,
+  band: Object,
+  hint: String,
 })
-const label=props.unit ? '传感器历史曲线（'+props.unit+'）' : '传感器历史曲线'
 const plot=ref()
 const zoom=ref(1)
 let chart, drag
@@ -16,6 +18,20 @@ let previousBounds
 const tick=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
 const colors=['#156144','#b77924','#377f66','#8766a8','#637739','#b45538','#35676a','#735b2f']
 
+const agronomyBackground = {
+  id: 'agronomy-background',
+  beforeDatasetsDraw({ctx, chartArea, scales}) {
+    if (!props.band || !chartArea) return
+    const {left,right,top,bottom}=chartArea
+    const upper=Math.max(top,scales.y.getPixelForValue(props.band.max))
+    const lower=Math.min(bottom,scales.y.getPixelForValue(props.band.min))
+    if (lower<=upper) return
+    ctx.save()
+    ctx.fillStyle='rgba(34, 139, 84, 0.14)'
+    ctx.fillRect(left,upper,right-left,lower-upper)
+    ctx.restore()
+  },
+}
 function render() {
   if (!chart) return
   const reset=!previousBounds || Math.abs(previousBounds[1]-previousBounds[0]-(props.bounds[1]-props.bounds[0]))>1500
@@ -33,11 +49,16 @@ function render() {
     })
   }
   chart.data.datasets=datasets
-  if (props.unit === '%VWC') {
+  const y=chart.options.scales.y
+  y.suggestedMin=props.band?.min
+  y.suggestedMax=props.band?.max
+  if (props.unit === '%VWC' || props.unit === '%FC') {
+    y.min=undefined
+    y.max=undefined
     const values = props.series.flatMap(series => series.data.map(point => point.y)).filter(Number.isFinite)
     const references = props.series.flatMap(series => series.thresholds)
       .filter(threshold => threshold.agronomy).map(threshold => threshold.value)
-    const visible = [...values, ...references]
+    const visible = [...values, ...references, ...(props.band ? [props.band.min,props.band.max] : [])]
     if (visible.length) {
       const { min, max } = visible.reduce(({ min, max }, value) =>
         ({ min: Math.min(min, value), max: Math.max(max, value) }), { min: Infinity, max: -Infinity })
@@ -88,7 +109,7 @@ function finish(event) {
 }
 onMounted(()=>{
   chart=new Chart(plot.value,{
-    type:'line',data:{datasets:[]},options:{
+    type:'line',data:{datasets:[]},plugins:[agronomyBackground],options:{
       animation:false, responsive:true, maintainAspectRatio:false, parsing:false,
       interaction:{mode:'nearest',intersect:false},
       scales:{x:{type:'linear',ticks:{maxTicksLimit:7,callback:value=>tick.format(value)}},
@@ -102,12 +123,17 @@ onMounted(()=>{
   })
   render()
 })
-watch([()=>props.series,()=>props.bounds],render)
+watch([()=>props.series,()=>props.bounds,()=>props.band],render)
 onBeforeUnmount(()=>chart?.destroy())
 </script>
 
 <template>
   <section class="monitor-panel telemetry-chart">
+    <div v-if="title||band||hint" class="chart-context">
+      <h3 v-if="title">{{ title }}</h3>
+      <p v-if="band" class="chart-band"><span aria-hidden="true" />{{ band.text }}</p>
+      <p v-else-if="hint">{{ hint }}</p>
+    </div>
     <div class="telemetry-chart-actions">
       <el-button size="small" @click="adjust(0.5)">放大</el-button>
       <el-button size="small" :disabled="zoom<=1" @click="adjust(2)">缩小</el-button>
@@ -116,7 +142,14 @@ onBeforeUnmount(()=>chart?.destroy())
       <el-button size="small" :disabled="zoom<=1" @click="range(...bounds)">重置视图</el-button>
     </div>
     <div class="telemetry-canvas">
-      <canvas ref="plot" role="img" :aria-label="label" @pointerdown="start" @pointerup="finish" @pointerleave="drag=undefined" />
+      <canvas ref="plot" role="img" :aria-label="[title ?? '传感器历史曲线',unit,band?.text].filter(Boolean).join(' · ')" @pointerdown="start" @pointerup="finish" @pointerleave="drag=undefined" />
     </div>
   </section>
 </template>
+
+<style scoped>
+.chart-context { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.chart-context h3, .chart-context p { margin: 0; }
+.chart-context p { font-size: 0.8125rem; color: #335b48; }
+.chart-band span { display: inline-block; width: .8em; height: .65em; margin-right: .4em; background: #cfe8d9; border: 1px solid #86b99c; border-radius: 2px; }
+</style>

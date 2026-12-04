@@ -1,19 +1,25 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElIcon, ElMessageBox, ElRadioButton, ElRadioGroup, ElTag } from 'element-plus'
+import { ElCheckbox, ElIcon, ElMessageBox, ElRadioButton, ElRadioGroup, ElTag } from 'element-plus'
 import { DataAnalysis, Document, Picture, Search, Tickets, UploadFilled } from '@element-plus/icons-vue'
 import KnowledgeImportDrawer from '../components/KnowledgeImportDrawer.vue'
 import KnowledgeRetrieveDrawer from '../components/KnowledgeRetrieveDrawer.vue'
-import { deleteChunk, deleteDocument, getChunks, getDocumentChunks, getDocuments, insertChunk, renameDocument, updateChunk } from '../api/knowledge'
+import { deleteChunk, deleteDocument, deleteDocuments, getCitedDocument, getChunks, getDocumentChunks, getDocuments, insertChunk, renameDocument, updateChunk } from '../api/knowledge'
 
 const chunks = ref([])
 const total = ref(0)
 const page = ref(0)
 const loading = ref(false)
-const view = ref('documents')
+const linkedId = Number(new URLSearchParams(location.hash.split('?')[1]).get('documentId'))
+const readOnly = Number.isSafeInteger(linkedId)&&linkedId>0
+const view = ref(readOnly?'chunks':'documents')
+const categories=['栽培技术','水肥管理','病虫害防治','气象防灾','品种特性']
+const stages=['苗期','花针期','结荚期','饱果期','收获期']
+const formats={pdf:'PDF',csv:'CSV',docx:'DOCX',manual:'手动录入'}
+const documentFilters=reactive({keyword:'',category:'',format:''})
+const checked=ref([])
 const documents = ref([])
 const selectedDocument = ref(null)
-const documentKeyword = ref('')
 const importOpen = ref(false)
 const searchOpen = ref(false)
 const formatIcons = { xlsx: Tickets, xls: Tickets, csv: Tickets, jpg: Picture, jpeg: Picture, png: Picture, webp: Picture }
@@ -38,16 +44,18 @@ async function load(value) {
   const request = ++loadRequest
   loading.value = true
   try {
-    const result = view.value === 'documents'
-      ? await getDocuments(value, adminToken.value, documentKeyword.value)
+    const result = readOnly ? await getCitedDocument(linkedId,value) : view.value === 'documents'
+      ? await getDocuments(value, adminToken.value, documentFilters)
       : selectedDocument.value
         ? await getDocumentChunks(selectedDocument.value.id, value, adminToken.value)
         : await getChunks(value, adminToken.value, filters)
     if (request === loadRequest) {
       needsKey.value = false
       error.value = ''
-      if (view.value === 'documents') documents.value = result.content
-      else chunks.value = result.content
+      if (view.value === 'documents') {
+        documents.value = result.content
+        checked.value=[]
+      } else chunks.value = result.content
       total.value = result.totalElements
       page.value = value
     }
@@ -158,6 +166,28 @@ async function removeWhole(doc) {
   }
 }
 
+function checkDocument(id,enabled) {
+  checked.value=enabled?[...checked.value,id]:checked.value.filter(item=>item!==id)
+}
+async function removeBatch() {
+  const ids=[...checked.value]
+  if(!ids.length||deleting.value) return
+  deleting.value=true
+  try {
+    const confirmed=await ElMessageBox.confirm(`删除所选 ${ids.length} 篇文档及其切片？`,'批量删除文档',{
+      type:'warning',confirmButtonText:'删除文档与切片',cancelButtonText:'取消',
+    }).then(()=>true,()=>false)
+    if(!confirmed) return
+    const count=await deleteDocuments(ids,adminToken.value)
+    notice.value=`已删除 ${count} 篇文档及其切片`
+    await load(documents.value.length===ids.length&&page.value>0?page.value-1:page.value)
+  } catch(errorResponse) {
+    error.value=errorResponse.response?.data?.msg??'批量删除失败'
+  } finally {
+    deleting.value=false
+  }
+}
+
 function imported({ written, skipped }) {
   notice.value = `已写入 ${written} 个切片 · 跳过 ${skipped} 个重复切片`
   changeView('documents')
@@ -166,9 +196,11 @@ function imported({ written, skipped }) {
 
 <template>
   <main class="knowledge-workspace knowledge-admin">
-    <header class="knowledge-heading">
-      <div><h1>知识库管理</h1><p>录入农技资料，供智能问答检索与引用。</p></div>
-      <div class="knowledge-field studio-header-actions">
+    <header class="workbench-hero">
+      <div><h1>{{ readOnly?'知识库文档':'知识库管理' }}</h1>
+        <p v-if="readOnly">{{ chunks[0]?.metadata?.documentTitle ?? chunks[0]?.sourceTitle }}</p>
+        <p v-else>录入农技资料，供智能问答检索与引用。</p></div>
+      <div v-if="!readOnly" class="iot-actions studio-header-actions">
         <el-button :icon="DataAnalysis" :disabled="needsKey" @click="searchOpen = true">检索命中测试沙盒</el-button>
         <el-button :icon="UploadFilled" type="primary" :disabled="needsKey" @click="importOpen = true">智能导入中心</el-button>
       </div>
@@ -180,36 +212,60 @@ function imported({ written, skipped }) {
     </form>
     <p v-if="notice" class="knowledge-success" role="status">{{ notice }}</p>
     <p v-if="error" class="knowledge-error" role="alert">{{ error }}</p>
-    <div class="studio-toolbar" v-if="!needsKey">
+    <div class="studio-toolbar" v-if="!needsKey && !readOnly">
       <el-radio-group :model-value="view" @change="changeView" aria-label="知识库管理视图">
         <el-radio-button value="documents">按文档管理</el-radio-button>
         <el-radio-button value="chunks">按切片明细</el-radio-button>
       </el-radio-group>
       <el-button v-if="view === 'chunks'" :icon="Document" @click="showEditor()">录入知识片段</el-button>
       <form v-else class="document-search" @submit.prevent="load(0)">
-        <el-input v-model="documentKeyword" clearable aria-label="文档标题" placeholder="搜索文档标题" />
+        <el-input v-model="documentFilters.keyword" clearable aria-label="文档标题" placeholder="搜索文档标题" />
+        <el-select v-model="documentFilters.category" aria-label="主分类" placeholder="全部分类" clearable @change="load(0)">
+          <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
+        </el-select>
+        <el-select v-model="documentFilters.format" aria-label="文件格式" placeholder="全部格式" clearable @change="load(0)">
+          <el-option v-for="(label,value) in formats" :key="value" :label="label" :value="value" />
+        </el-select>
         <el-button native-type="submit" :icon="Search" :loading="loading">搜索</el-button>
+        <el-button v-if="checked.length" type="danger" plain :disabled="deleting" @click="removeBatch">删除所选 {{ checked.length }} 篇</el-button>
       </form>
     </div>
     <div v-if="selectedDocument" class="studio-toolbar">
       <el-button text @click="changeView('documents')">返回文档列表</el-button>
       <strong>{{ selectedDocument.title }}</strong>
     </div>
-    <form v-if="!needsKey && view === 'chunks' && !selectedDocument" class="chunk-filters" @submit.prevent="load(0)">
+    <form v-if="!needsKey && !readOnly && view === 'chunks' && !selectedDocument" class="chunk-filters" @submit.prevent="load(0)">
       <el-input v-model="filters.keyword" clearable aria-label="关键词" placeholder="标题或正文" />
-      <el-input v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类" />
+      <el-select v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类">
+        <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
+      </el-select>
       <el-input v-model="filters.variety" clearable aria-label="品种筛选" placeholder="品种" />
-      <el-input v-model="filters.growthStage" clearable aria-label="生育期筛选" placeholder="生育期" />
+      <el-select v-model="filters.growthStage" clearable aria-label="生育期筛选" placeholder="生育期">
+        <el-option v-for="value in stages" :key="value" :label="value" :value="value" />
+      </el-select>
       <el-button native-type="submit" type="primary" :loading="loading">搜索</el-button>
     </form>
     <section v-if="!needsKey && view === 'documents'" class="chunk-panel" aria-label="文档列表">
-      <div class="chunk-table-wrap">
+      <div class="chunk-table-wrap workbench-scroll">
         <table class="chunk-table document-table">
           <caption>文档 <span>{{ total }} 篇</span></caption>
-          <thead><tr><th>文档标题</th><th>切片数</th><th>主要标签</th><th>导入时间</th><th>操作</th></tr></thead>
+          <colgroup>
+            <col class="document-selection-col" />
+            <col />
+            <col class="document-count-col" />
+            <col class="document-tags-col" />
+            <col class="document-date-col" />
+            <col class="document-actions-col" />
+          </colgroup>
+          <thead><tr><th>选择</th><th>文档标题</th><th>切片数</th><th>主要标签</th><th>导入时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-if="!documents.length"><td colspan="5">{{ loading ? '正在加载…' : '暂无文档' }}</td></tr>
+            <tr v-if="!documents.length"><td colspan="6"><div class="workbench-empty">
+              <Document aria-hidden="true" /><strong>{{ loading ? '正在加载文档…' : '暂无符合条件的文档' }}</strong>
+              <p v-if="!loading">可调整分类和格式筛选，或导入农技资料。</p>
+            </div></td></tr>
             <tr v-for="doc in documents" :key="doc.id">
+              <td><ElCheckbox :aria-label="'选择 '+doc.title" :disabled="deleting" :model-value="checked.includes(doc.id)"
+                @change="checkDocument(doc.id,$event)" /></td>
               <td><div class="document-identity">
                 <span class="document-icon"><el-icon><component :is="formatIcons[doc.format] || Document" /></el-icon></span>
                 <span><strong>{{ doc.title }}</strong><small>{{ { legacy: '历史资料', manual: '手动录入', url: '网页' }[doc.format] || doc.format.toUpperCase() }}</small></span>
@@ -234,18 +290,21 @@ function imported({ written, skipped }) {
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
     <section v-if="!needsKey && view === 'chunks'" class="chunk-panel" aria-label="知识片段列表">
-      <div class="chunk-table-wrap">
+      <div class="chunk-table-wrap workbench-scroll">
         <table class="chunk-table">
           <caption>知识片段 <span>{{ total }} 条</span></caption>
-          <thead><tr><th>来源标题</th><th>分类</th><th>品种</th><th>生育期</th><th>操作</th></tr></thead>
+          <thead><tr><th>来源标题</th><th>分类</th><th>品种</th><th>生育期</th><th v-if="!readOnly">操作</th></tr></thead>
           <tbody>
-            <tr v-if="!chunks.length"><td colspan="5">{{ loading ? '正在加载…' : '暂无知识片段' }}</td></tr>
+            <tr v-if="!chunks.length"><td :colspan="readOnly?4:5"><div class="workbench-empty">
+              <Document aria-hidden="true" /><strong>{{ loading ? '正在加载切片…' : '暂无知识片段' }}</strong>
+              <p v-if="!loading&&!selectedDocument&&!readOnly">可清除部分筛选条件，扩大查询范围。</p>
+            </div></td></tr>
             <tr v-for="chunk in chunks" :key="chunk.id">
               <td><strong>{{ chunk.sourceTitle || '未命名资料' }}</strong><p>{{ chunk.content }}</p></td>
               <td>{{ chunk.metadata?.category || '—' }}</td>
               <td>{{ chunk.metadata?.variety || '—' }}</td>
               <td>{{ chunk.metadata?.growthStage || '—' }}</td>
-              <td>
+              <td v-if="!readOnly">
                 <el-button link type="primary" @click="showEditor(chunk)">编辑</el-button>
                 <el-button link type="danger" :disabled="deleting" @click="remove(chunk)">删除</el-button>
               </td>
@@ -266,11 +325,17 @@ function imported({ written, skipped }) {
         <label for="chunk-body">资料正文 <span class="required">*</span></label>
         <el-input id="chunk-body" v-model="form.content" type="textarea" :rows="4" maxlength="5000" />
         <div class="form-pair">
-          <div><label for="chunk-category">分类</label><el-input id="chunk-category" v-model="form.category" /></div>
+          <div><label for="chunk-category">分类</label><el-select id="chunk-category" v-model="form.category" clearable>
+            <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
+            <el-option v-if="form.category && !categories.includes(form.category)" :label="form.category" :value="form.category" />
+          </el-select></div>
           <div><label for="chunk-variety">品种</label><el-input id="chunk-variety" v-model="form.variety" /></div>
         </div>
         <label for="chunk-stage">生育期</label>
-        <el-input id="chunk-stage" v-model="form.growthStage" />
+        <el-select id="chunk-stage" v-model="form.growthStage" clearable>
+          <el-option v-for="value in stages" :key="value" :label="value" :value="value" />
+          <el-option v-if="form.growthStage && !stages.includes(form.growthStage)" :label="form.growthStage" :value="form.growthStage" />
+        </el-select>
         <p v-if="formError" class="knowledge-error" role="alert">{{ formError }}</p>
         <div class="dialog-actions">
           <el-button :disabled="saving" @click="editor = false">取消</el-button>
@@ -282,18 +347,28 @@ function imported({ written, skipped }) {
   </main>
 </template>
 <style scoped>
-.chunk-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 8px; }
-@media (max-width: 700px) { .chunk-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.chunk-filters { display:grid; grid-template-columns:repeat(4,minmax(126px,1fr)) auto; gap:8px; }
+@media (max-width: 900px) { .chunk-filters { grid-template-columns:repeat(2,minmax(126px,1fr)); } }
 .studio-toolbar, .studio-header-actions, .document-search, .document-tags, .document-identity {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }
 .studio-toolbar { justify-content: space-between; }
-.document-search { flex-wrap: nowrap; }
+.document-search { flex-wrap:wrap; }
+.document-search > .el-input { width:min(220px,100%); }
+.document-search > .el-select { width:138px; min-width:126px; }
 .document-identity { flex-wrap: nowrap; gap: 12px; }
 .document-identity small { display: block; margin-top: 2px; color: #586b64; }
 .document-icon { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border-radius: 10px; background: #eaf4ee; color: #156144; }
 .document-date, .document-actions { white-space: nowrap; }
-.document-table td:first-child { width: 39%; }
+.knowledge-admin .document-table { table-layout: fixed; min-inline-size: 900px; }
+.document-selection-col { width: 58px; }
+.document-count-col { width: 72px; }
+.document-tags-col { width: 116px; }
+.document-date-col { width: 178px; }
+.document-actions-col { width: 212px; }
+.document-table :is(th, td):first-child { text-align: center; }
+.document-table :is(th, td):nth-child(3) { text-align: right; white-space: nowrap; }
+.document-identity > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .document-table td { vertical-align: middle; }
 @media (max-width: 600px) {
   .studio-header-actions .el-button, .studio-toolbar .el-button { min-height: 44px; }

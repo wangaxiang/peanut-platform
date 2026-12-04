@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, watch } from 'vue'
 
-const props = defineProps({ modelValue: Boolean, event: Object, saving: Boolean, error: String })
+const props = defineProps({ modelValue: Boolean, event: Object, defaults: Object, saving: Boolean, error: String })
 const emit = defineEmits(['update:modelValue', 'submit'])
 const types = [
   { value: 'sow', label: '播种', unit: 'kg' },
@@ -9,6 +9,12 @@ const types = [
   { value: 'spray', label: '打药', unit: 'L' },
   { value: 'harvest', label: '收获', unit: 'kg' },
   { value: 'irrigate', label: '灌溉', unit: 'm³' },
+  { value: 'inspect', label: '巡检', unit: '' },
+  { value: 'clearing', label: '清棵蹲苗', unit: '亩' },
+  { value: 'growth_control', label: '化控防旺长', unit: 'L' },
+  { value: 'foliar_calcium', label: '追钙与叶面肥', unit: 'L' },
+  { value: 'mulch_weed', label: '起垄除草覆膜', unit: '亩' },
+  { value: 'drying', label: '晾晒归仓', unit: 'kg' },
 ]
 const values = reactive({ eventType: '', eventDate: '', amount: null, unit: '', operator: '', remark: '' })
 const hasAmount = computed(() => values.amount !== undefined && values.amount !== null)
@@ -17,10 +23,12 @@ watch(() => props.modelValue, open => {
   const now = new Date()
   const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
   Object.assign(values, { eventType: '', eventDate: date, amount: null, unit: '', operator: '', remark: '' })
-  if (props.event) {
+  const initial = props.event ?? props.defaults
+  if (initial) {
     for (const key of Object.keys(values)) {
-      if (props.event[key] != null) values[key] = props.event[key]
+      if (initial[key] != null) values[key] = initial[key]
     }
+    if (initial.eventType && initial.unit == null) selectType(initial.eventType)
   }
 })
 
@@ -68,6 +76,7 @@ function submit() {
       <el-input id="event-operator" v-model="values.operator" maxlength="50" />
       <label for="event-remark">备注</label>
       <el-input id="event-remark" v-model="values.remark" type="textarea" :rows="2" />
+      <slot />
       <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon />
       <div class="dialog-actions">
         <el-button :disabled="saving" @click="emit('update:modelValue', false)">取消</el-button>

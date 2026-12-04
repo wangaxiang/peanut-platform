@@ -111,6 +111,23 @@ class PatrolRepository {
                 .query(Long.class).single();
     }
 
+    void updateTask(long id, PatrolService.UpdateTask input, String cron) {
+        jdbc.sql("""
+                UPDATE patrol_task SET task_name=:name, schedule_cron=:cron, scheduled_at=:scheduledAt,
+                    drone_device_id=:drone, requires_dock=:dock, route_geojson=CAST(:route AS jsonb)
+                WHERE id=:id AND status<>'deleted'
+                """).param("id",id).param("name",input.taskName().strip()).param("cron",cron)
+                .param("scheduledAt",timestamp(input.scheduledAt())).param("drone",input.droneDeviceId())
+                .param("dock",input.requiresDock()).param("route",input.routeGeojson().toString()).update();
+    }
+
+    boolean hasRunningFlight(long taskId) {
+        return jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM patrol_flight WHERE task_id=:task
+                  AND status IN ('pending','dispatching','flying','processing'))
+                """).param("task",taskId).query(Boolean.class).single();
+    }
+
     boolean updateTask(long id, String status) {
         return jdbc.sql("UPDATE patrol_task SET status = :status WHERE id = :id AND status <> 'deleted'")
                 .param("id", id).param("status", status).update() == 1;

@@ -34,7 +34,9 @@ import java.util.zip.ZipOutputStream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
@@ -94,6 +96,34 @@ class KnowledgePostgisTest {
     }
 
     @Test
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void streamsAndPersistsOneAnswerThatCanBeSearchedAndDeleted() throws Exception {
+        String prompt="流式测试-"+java.util.UUID.randomUUID();
+        when(model.stream(any(),any(),any())).thenAnswer(call -> {
+            java.util.function.BiConsumer<String,com.fasterxml.jackson.databind.JsonNode> events=call.getArgument(2);
+            events.accept("stage",json.createObjectNode().put("phase","retrieved").put("hits",2));
+            events.accept("delta",json.createObjectNode().put("text","先复核墒情。"));
+            return new KnowledgeModels.ModelAnswer("先复核墒情。",List.of());
+        });
+        try {
+            var result=http.perform(post("/api/knowledge/qa/stream").contentType(MediaType.APPLICATION_JSON)
+                            .content(json.createObjectNode().put("question",prompt).toString()))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.request().asyncStarted())
+                    .andReturn();
+            String stream=http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(result))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+            assertThat(stream).containsSubsequence("event:stage","event:stage","event:delta","event:sources","event:done");
+            long id=jdbc.queryForObject("SELECT id FROM qa_log WHERE question=?",Long.class,prompt);
+            http.perform(get("/api/knowledge/qa/history").param("keyword",prompt)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.totalElements").value(1));
+            http.perform(delete("/api/knowledge/qa/history/{id}",id)).andExpect(status().isOk());
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM qa_log WHERE id=?",Long.class,id)).isZero();
+        } finally {
+            jdbc.update("DELETE FROM qa_log WHERE question=?",prompt);
+        }
+    }
+
+    @Test
     void validatesAdminAccessAndReportsCsvFailuresPerRow() throws Exception {
         when(model.embed(any())).thenAnswer(call -> {
             KnowledgeModels.ChunkRequest chunk = call.getArgument(0);
@@ -137,13 +167,46 @@ class KnowledgePostgisTest {
     }
 
     @Test
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void filtersAndDeletesDocumentBatchAtomically() throws Exception {
+        String title="文档批量测试-"+java.util.UUID.randomUUID();
+        long pdf=jdbc.queryForObject("INSERT INTO knowledge_document(title,format) VALUES (?,'pdf') RETURNING id",
+                Long.class,title+" PDF");
+        long manual=jdbc.queryForObject("INSERT INTO knowledge_document(title,format) VALUES (?,'manual') RETURNING id",
+                Long.class,title+" 手录");
+        try {
+            for (long id : List.of(pdf,manual)) {
+                jdbc.update("""
+                        INSERT INTO knowledge_chunk(document_id,source_title,content,metadata)
+                        VALUES (?,?,?,'{"category":"栽培技术","growthStage":"苗期"}')
+                        """,id,title,title+id);
+            }
+            http.perform(get("/api/knowledge/documents").header(ADMIN,TOKEN).param("keyword",title)
+                            .param("category","栽培技术").param("format","pdf"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
+                    .andExpect(jsonPath("$.data.content[0].id").value(pdf));
+            http.perform(post("/api/knowledge/documents/batch-delete").header(ADMIN,TOKEN)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"ids\":["+pdf+",9223372036854775807]}"))
+                    .andExpect(status().isNotFound());
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM knowledge_document WHERE id=?",Long.class,pdf)).isOne();
+            http.perform(post("/api/knowledge/documents/batch-delete").header(ADMIN,TOKEN)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"ids\":["+pdf+","+manual+"]}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(2));
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM knowledge_chunk WHERE document_id IN (?,?)",Long.class,pdf,manual))
+                    .isZero();
+        } finally {
+            jdbc.update("DELETE FROM knowledge_document WHERE id IN (?,?)",pdf,manual);
+        }
+    }
+
+    @Test
     void scheduledReportUsesExistingDataAndProducesPdf() throws Exception {
         LocalDate date = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         long fieldId = addField(date.minusDays(35));
         jdbc.update("""
                 INSERT INTO farm_event (field_id, event_type, event_date, amount, unit, remark)
                 VALUES (?, 'fertilize', ?, 12.5, 'kg', '样例施肥')
-                """, fieldId, date.minusDays(1));
+                """, fieldId, date);
 
         reports.generate(date);
         String url = jdbc.queryForObject("SELECT pdf_url FROM growth_report WHERE field_id = ?",
@@ -152,6 +215,9 @@ class KnowledgePostgisTest {
         byte[] pdf = http.perform(get("/api/reports/growth/{id}/pdf", fieldId).param("date", date.toString()))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
         assertThat(new String(pdf, 0, 5, StandardCharsets.US_ASCII)).isEqualTo("%PDF-");
+        try (var document = Loader.loadPDF(pdf)) {
+            assertThat(new PDFTextStripper().getText(document)).contains("样例施肥", "相对田间持水量", "最新 NDVI 均值");
+        }
     }
 
     @Test

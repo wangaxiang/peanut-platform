@@ -10,7 +10,13 @@ public enum FarmEventType {
     FERTILIZE("fertilize"),
     SPRAY("spray"),
     HARVEST("harvest"),
-    IRRIGATE("irrigate");
+    IRRIGATE("irrigate"),
+    INSPECT("inspect"),
+    CLEARING("clearing"),
+    GROWTH_CONTROL("growth_control"),
+    FOLIAR_CALCIUM("foliar_calcium"),
+    MULCH_WEED("mulch_weed"),
+    DRYING("drying");
 
     private final String value;
 

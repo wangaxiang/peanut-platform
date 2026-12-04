@@ -1,4 +1,24 @@
-/* Shared layout for the patrol and IoT workbenches. */
+/* Shared workbench surfaces. */
+.workbench-scroll { max-block-size: min(58dvh, 650px); min-width: 0; overflow: auto; scrollbar-gutter: stable;
+  border: 1px solid #e5ece8; border-radius: 12px; font-variant-numeric: tabular-nums; }
+.workbench-scroll table { border-collapse: separate; border-spacing: 0; }
+.knowledge-admin .workbench-scroll table { min-inline-size: 620px; }
+.workbench-scroll thead th,.workbench-scroll .alert-list-head { position: sticky; top: 0; z-index: 2;
+  background: #edf4ef; color: #315845; box-shadow: 0 1px 0 #dce8df; }
+.workbench-scroll tbody tr:hover > td,.alert-records li.alert-row:hover { background: #f4f8f5; }
+.workbench-empty { display: grid; justify-items: center; gap: 6px; padding: 26px 14px; text-align: center; color: #345b47; }
+.workbench-empty svg { width: 22px; height: 22px; margin-bottom: 3px; }
+.workbench-empty p { margin: 0; color: #546a61; }
+.alert-records .alert-row { padding-inline: 10px; }
+.alert-records .alert-list { margin: 0; }
+.alert-records .alert-row > :last-child { min-width: 58px; }
+.alert-list-head { font-size: .82rem; font-weight: 650; }
+@media (max-width:1050px) { .alert-records .alert-list-head { display:none; } }
+.knowledge-workspace .workbench-hero { margin-bottom: 14px; }
+.knowledge-workspace .workbench-hero .knowledge-field { margin:0; color:#eef7f0; }
+.knowledge-workspace .workbench-hero .knowledge-field .el-select { width:min(190px,100%); }
+.knowledge-workspace .workbench-hero .report-link { color:#154d36; }
+
 .iot-workbench { display:grid; align-content:start; gap:16px; min-width:0; min-height:0; padding:0; font-variant-numeric:tabular-nums; }
 .workbench-hero, .ops-page .workbench-hero.ops-hero { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
   box-sizing:border-box; min-height:78px; padding:11px 20px; border-radius:16px; background:linear-gradient(112deg,#0f2e22,#19563c); color:#fff; }
@@ -88,7 +108,7 @@
 .mission-map-toolbar { position:absolute; top:14px; left:14px; right:52px; width:max-content; max-width:calc(100% - 65px); display:flex; align-items:center; gap:9px; flex-wrap:wrap;
   color:#edf7f0; background:rgba(12,28,21,.88); border:1px solid rgba(110,231,183,.2); padding:8px 12px; border-radius:12px; }
 .mission-map-toolbar span { display:flex; align-items:center; gap:5px; }
-.mission-flight-summary { position:absolute; right:13px; bottom:22px; width:min(310px,calc(100% - 26px)); padding:13px; background:#fff; }
+.mission-flight-summary { position:absolute; right:13px; bottom:36px; width:min(310px,calc(100% - 26px)); padding:13px; background:#fff; }
 .mission-flight-summary h2 { font-size:1rem; }
 .mission-waypoints { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .mission-waypoints h3 { margin:0 4px 0 0; font-size:.94rem; }
@@ -129,6 +149,14 @@
 .analytics-workbench .botanical-chart-toggle[aria-pressed="true"] { background:#156144; border-color:#156144; color:#fff; }
 .drought-toggle { display:inline-flex; gap:6px; align-items:center; font-size:.8rem; }
 .drought-toggle input { accent-color:#156144; }
+.device-readonly { margin:0; padding:10px 14px; border:1px solid #dbe9df; border-radius:12px; background:#eff6f1; color:#234c3a; }
+.device-retired-row { color:#606866; background:#f1f3f2; }
+.mission-task-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.mission-task-actions .el-button { margin:0; }
+.ndvi-compare { padding:14px; margin-bottom:12px; overflow-x:auto; }
+.ndvi-compare h2 { margin:0; }
+.ndvi-compare table { width:100%; border-collapse:collapse; text-align:left; }
+.ndvi-compare th,.ndvi-compare td { padding:8px; border-bottom:1px solid #dde9df; }
 .archive-count { padding:1px 6px; border-radius:10px; background:#e7eee9; color:#154d36; font-size:.75rem; }
 .device-batch-bar { position:fixed; inset-inline:12px; bottom:16px; z-index:20; display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; width:fit-content; max-width:calc(100% - 24px); margin:0 auto; padding:10px 14px; border:1px solid #d9e8df; border-radius:16px; background:rgba(247,252,248,.96); box-shadow:0 5px 24px #0f362529; }
 .device-batch-bar .el-button, .device-row-actions .el-button { margin:0; }

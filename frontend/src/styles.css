@@ -260,7 +260,7 @@ h2, h3, p { margin: 0; }
 .chunk-table caption span { color: var(--muted); font-weight: 400; margin-left: 6px; font-size: .84rem; }
 .chunk-table th { background: #eaf2e9; color: #2c513e; font-size: .88rem; }
 .chunk-table th, .chunk-table td { padding: 11px 10px; border-bottom: 1px solid var(--line); }
-.chunk-table td:first-child { width: 56%; }
+.chunk-table:not(.document-table) td:first-child { width: 56%; }
 .chunk-table td p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--muted); font-size: .85rem; margin-top: 6px; overflow-wrap: anywhere; }
 @media (max-width: 800px) {
   .knowledge-workspace { padding: 14px; }

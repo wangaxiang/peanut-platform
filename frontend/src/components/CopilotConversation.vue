@@ -1,65 +1,27 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowRight, ChatDotRound, Location, Position } from '@element-plus/icons-vue'
 import AnswerContent from './AnswerContent.vue'
-import { askQuestion } from '../api/knowledge'
+import { stageQuestions, useKnowledgeConversation } from '../composables/useKnowledgeConversation'
 
-const props = defineProps({ field: Object })
-const prompts = [
-  '分析当前地块近期墒情与管理建议',
-  '当前生育期需要注意哪些病虫害？',
-  '汇总该地块最近农事建议',
-]
-const question = ref('')
-const turns = ref([])
-const pending = ref('')
-const error = ref('')
+const props = defineProps({ field: Object, route: String })
 const timeline = ref(null)
+const {question,turns,pending,send,stop,reset}=useKnowledgeConversation(()=>props.field?.id??null,timeline)
+const routePrompts = {
+  '#/fields': ['根据近期天气和墒情，这块田接下来应优先做什么？','如何检查当前地块播种和出苗情况？'],
+  '#/patrol/overview': ['哪些实时监测指标值得优先巡查？','如何区分异常读数和真实农情变化？'],
+  '#/patrol/devices': ['土壤墒情传感器安装在什么位置更有代表性？','如何现场复核土壤温湿度探头的读数？'],
+  '#/patrol/analytics': ['如何结合墒情和地温趋势判断是否需要补水？','遇到持续低墒情告警，应先核实哪些情况？'],
+  '#/patrol/missions': ['如何结合历史航次的 NDVI 变化安排地面巡查？','雨后或大风时如何判断是否适合无人机巡田？'],
+  '#/knowledge': ['花针期补钙有哪些文献依据？','如何比较不同资料里的花生灌溉建议？'],
+  '#/knowledge/chunks': ['有哪些权威资料可用于核对花生水肥管理建议？','如何判断一份农技资料是否适用于当前地块？'],
+}
+const prompts=computed(()=>{
+  const byStage=stageQuestions(props.field?.currentGrowthStage)
+  return [...(routePrompts[props.route] ?? []),...byStage].slice(0,4)
+})
 const context = computed(() => props.field ? props.field.name + ' · ' + props.field.currentGrowthStage : '未选择地块')
-let request
-
-function reset() {
-  request?.abort()
-  request = undefined
-  pending.value = ''
-  error.value = ''
-  turns.value = []
-  question.value = ''
-}
 watch(() => props.field?.id, reset)
-onBeforeUnmount(reset)
-
-async function revealLatest() {
-  await nextTick()
-  if (timeline.value) timeline.value.scrollTop = timeline.value.scrollHeight
-}
-
-async function send(text = question.value) {
-  const message = text.trim()
-  if (!message || pending.value) return
-  const active = new AbortController()
-  request = active
-  pending.value = message
-  error.value = ''
-  const history = turns.value.slice(-3).map(({ question, answer }) => ({ question, answer }))
-  question.value = ''
-  revealLatest()
-  try {
-    const answer = await askQuestion({ question: message, fieldId: props.field?.id ?? null, history }, active.signal)
-    if (request === active) turns.value.push(answer)
-  } catch (cause) {
-    if (request === active) {
-      question.value = message
-      error.value = cause.response?.data?.msg || '暂时无法取得回答，请重试'
-    }
-  } finally {
-    if (request === active) {
-      pending.value = ''
-      request = undefined
-      revealLatest()
-    }
-  }
-}
 </script>
 
 <template>
@@ -75,24 +37,25 @@ async function send(text = question.value) {
         <span>{{ prompt }}</span><ArrowRight aria-hidden="true" />
       </button>
     </div>
-    <article v-for="turn in turns" :key="turn.id" class="copilot-turn">
+    <article v-for="(turn,index) in turns" :key="turn.id??index" class="copilot-turn">
       <p class="copilot-user-message">{{ turn.question }}</p>
       <div class="copilot-answer">
         <strong>农艺建议</strong>
-        <AnswerContent :answer="turn.answer" :sources="turn.sources" />
+        <p v-if="turn.pending" class="rag-stage" role="status">{{ turn.stage || '正在连接问答服务' }}
+          <span v-if="turn.hits!=null">命中 {{ turn.hits }} 条</span>
+        </p>
+        <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id" />
+        <p v-if="turn.stopped" role="status">已停止生成</p>
+        <p v-if="turn.error" class="copilot-error" role="alert">{{ turn.error }}</p>
       </div>
-    </article>
-    <article v-if="pending" class="copilot-turn">
-      <p class="copilot-user-message">{{ pending }}</p>
-      <p class="copilot-answer" role="status">正在检索知识与地块资料…</p>
     </article>
   </div>
   <div v-if="turns.length" class="copilot-shortcuts" aria-label="快捷提问">
     <button v-for="prompt in prompts" :key="prompt" type="button" :disabled="!!pending" @click="send(prompt)">{{ prompt }}</button>
   </div>
   <form class="copilot-composer" @submit.prevent="send()">
-    <p v-if="error" class="copilot-error" role="alert">{{ error }}</p>
     <el-input v-model="question" aria-label="向农艺副驾驶提问" placeholder="输入你想了解的种植问题" maxlength="2000" />
-    <button class="copilot-send" type="submit" aria-label="发送提问" :disabled="!!pending || !question.trim()"><Position aria-hidden="true" /></button>
+    <el-button v-if="pending" @click="stop">停止生成</el-button>
+    <button v-else class="copilot-send" type="submit" aria-label="发送提问" :disabled="!question.trim()"><Position aria-hidden="true" /></button>
   </form>
 </template>

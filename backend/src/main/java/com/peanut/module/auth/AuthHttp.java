@@ -64,14 +64,14 @@ public class AuthHttp implements WebMvcConfigurer {
                 if (path.startsWith("/api/iot/") && !path.matches("/api/iot/sensors(?:/.*)?")
                         || path.matches("/api/patrol/(?:devices|device-types|device-groups|maintenance)(?:/.*)?")
                         || path.matches("/api/patrol/(?:tasks|flights)(?:/[0-9]+(?:/(?:status|flights|trigger|image|ndvi/.*))?)?")
-                        || path.matches("/api/knowledge/qa(?:/history)?")
-                        || ("GET".equals(request.getMethod()) && path.matches("/api/knowledge/citations/[0-9]+"))) return true;
+                        || path.matches("/api/knowledge/qa(?:/stream|/history(?:/[0-9]+)?)?")
+                        || ("GET".equals(request.getMethod()) && path.matches("/api/knowledge/citations/(?:documents/)?[0-9]+"))) return true;
                 if (path.matches("/api/reports/growth/[0-9]{1,18}(?:/pdf)?") && "GET".equals(request.getMethod())) {
                     user.checkField(Long.parseLong(path.split("/")[4]));
                     return true;
                 }
-                if (path.matches("/api/fields(?:/stats)?") && "GET".equals(request.getMethod())) return true;
-                if (path.matches("/api/fields/[0-9]{1,18}(?:/events(?:/[0-9]{1,18})?|/weather)?")) {
+                if (path.matches("/api/fields(?:/stats|/map-metrics|/geocode(?:/reverse)?)?") && "GET".equals(request.getMethod())) return true;
+                if (path.matches("/api/fields/[0-9]{1,18}(?:/events(?:/[0-9]{1,18})?|/weather|/summary)?")) {
                     user.checkField(Long.parseLong(path.split("/")[3]));
                     if ("GET".equals(request.getMethod()) || ("OPERATOR".equals(user.role()) && (!"DELETE".equals(request.getMethod()) || path.contains("/events/")))) return true;
                 }

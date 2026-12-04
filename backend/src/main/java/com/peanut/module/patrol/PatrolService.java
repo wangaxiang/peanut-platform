@@ -8,6 +8,7 @@ import java.time.temporal.ChronoUnit;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.peanut.module.iot.IotCatalog;
+import com.peanut.module.iot.IotAccess;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Null;
@@ -61,6 +62,37 @@ class PatrolService {
     }
 
     @Transactional
+    public PatrolTask update(long id, UpdateTask input, IotAccess.Actor actor) {
+        actor.require(IotAccess.Role.OPERATOR);
+        registry.lockRegistry();
+        var previous=task(id);
+        actor.checkField(previous.fieldId());
+        rejectRunningFlights(id);
+        String cron = java.util.Objects.equals(input.scheduledAt(),previous.scheduledAt())
+                && java.util.Objects.equals(input.scheduleCron(),previous.scheduleCron())
+                ? previous.scheduleCron() : validateSchedule(input.scheduleCron(),input.scheduledAt());
+        validateRoute(input.routeGeojson());
+        devices.requireDrone(input.droneDeviceId(),previous.fieldId(),input.requiresDock(),false);
+        repository.updateTask(id,input,cron);
+        return task(id);
+    }
+
+    @Transactional
+    public void delete(long id, IotAccess.Actor actor) {
+        actor.require(IotAccess.Role.OPERATOR);
+        registry.lockRegistry();
+        actor.checkField(task(id).fieldId());
+        rejectRunningFlights(id);
+        repository.updateTask(id,"deleted");
+    }
+
+    private void rejectRunningFlights(long taskId) {
+        if (repository.hasRunningFlight(taskId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"任务仍有待起飞或执行中的航班，请在航班结束后再修改或删除");
+        }
+    }
+
+    @Transactional
     public PatrolTask setStatus(long id, String status) {
         registry.lockRegistry();
         PatrolTask task = task(id);
@@ -103,13 +135,21 @@ class PatrolService {
         try {
             if ("simulated".equals(dispatch.drone().accessMode())) {
                 String image=demo.generate(dispatch.task().fieldId(),id);
-                repository.handleDroneReport(id,dispatch.drone().id(),dispatch.drone().deviceSn(),"done",image,null);
+                transactions.executeWithoutResult(status -> {
+                    registry.lockRegistry();
+                    repository.handleDroneReport(id,dispatch.drone().id(),dispatch.drone().deviceSn(),"done",image,null);
+                    registry.setSimulatedFlight(dispatch.drone().id(),false,true);
+                });
                 return flight(id);
             }
             mqtt.publish(dispatch.task(), dispatch.drone().deviceSn(), id);
         } catch (Exception e) {
             if ("simulated".equals(dispatch.drone().accessMode())) {
-                repository.dispatchFailed(id,"演示影像生成失败");
+                transactions.executeWithoutResult(status -> {
+                    registry.lockRegistry();
+                    repository.dispatchFailed(id,"演示影像生成失败");
+                    registry.setSimulatedFlight(dispatch.drone().id(),false,false);
+                });
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"演示影像生成失败，请重试",e);
             }
             repository.dispatchFailed(id,"MQTT 指令未确认，请查询设备状态");
@@ -134,6 +174,9 @@ class PatrolService {
         if (!repository.startFlight(id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "仅启用任务的待起飞记录可下发");
         }
+        if ("simulated".equals(drone.accessMode()) && !registry.setSimulatedFlight(drone.id(),true,false)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"模拟无人机正在执行巡田");
+        }
         return new Dispatch(task,drone);
     }
 
@@ -143,7 +186,7 @@ class PatrolService {
         Instant slot = minute.toInstant();
         for (PatrolTask task : repository.activeTasks(slot)) {
             if (slot.equals(task.scheduledAt())) {
-                createScheduledFlight(task.id(),slot);
+                createScheduledFlight(task,slot);
                 continue;
             }
             if (task.scheduleCron() == null || (task.createdAt() != null && task.createdAt().isAfter(slot))) {
@@ -151,7 +194,7 @@ class PatrolService {
             }
             try {
                 if (PatrolCron.parse(task.scheduleCron()).matches(minute)) {
-                    createScheduledFlight(task.id(),slot);
+                    createScheduledFlight(task,slot);
                 }
             } catch (IllegalArgumentException e) {
                 LOG.warn("Ignoring invalid cron for patrol task {}", task.id());
@@ -167,10 +210,13 @@ class PatrolService {
         }
     }
 
-    private void createScheduledFlight(long id, Instant slot) {
+    private void createScheduledFlight(PatrolTask planned, Instant slot) {
         transactions.executeWithoutResult(status -> {
             registry.lockRegistry();
-            repository.insertFlight(id,slot);
+            repository.task(planned.id()).filter(task -> "active".equals(task.status())
+                    && java.util.Objects.equals(task.scheduledAt(),planned.scheduledAt())
+                    && java.util.Objects.equals(task.scheduleCron(),planned.scheduleCron()))
+                    .ifPresent(task -> repository.insertFlight(task.id(),slot));
         });
     }
 
@@ -230,6 +276,9 @@ class PatrolService {
     record CreateTask(@NotNull @Positive Long fieldId, @NotBlank @Size(max = 100) String taskName,
             @Size(max = 50) String scheduleCron, Instant scheduledAt,
             @NotNull @Positive Long droneDeviceId, @Null String droneSn, boolean requiresDock, @NotNull JsonNode routeGeojson) {}
+
+    record UpdateTask(@NotBlank @Size(max = 100) String taskName, @Size(max = 50) String scheduleCron,
+            Instant scheduledAt, @NotNull @Positive Long droneDeviceId, boolean requiresDock, @NotNull JsonNode routeGeojson) {}
 
     private record Dispatch(PatrolTask task, PatrolDevice drone) {}
 }

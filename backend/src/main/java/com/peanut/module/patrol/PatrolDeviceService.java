@@ -109,29 +109,40 @@ public class PatrolDeviceService {
     }
 
     @Transactional
-    public PatrolDevice retire(long id, String reason, String actor) {
+    public PatrolDevice retire(long id, String reason, boolean unbindTasks, IotAccess.Actor actor) {
         devices.lockRegistry();
+        devices.lockDevice(id);
         PatrolDevice device = get(id);
+        actor.checkField(device.fieldId());
         if ("retired".equals(device.status())) {
+            devices.disableCredentials(id);
             return device;
         }
-        if (devices.hasActiveReferences(id)) {
-            throw conflict("设备仍关联启用任务、未结束飞行或在用无人机，暂不能退役");
+        if (unbindTasks) {
+            if (devices.hasRunningFlight(id) || devices.hasActiveChildren(id)) {
+                throw conflict("设备仍关联未结束飞行或在用子设备，暂不能退役");
+            }
+            devices.taskFields(id).forEach(actor::checkField);
+            devices.unbindTasks(id);
+        } else if (devices.hasActiveReferences(id)) {
+            throw conflict("设备仍关联启用任务、未结束飞行或在用子设备，可在无运行航班时选择暂停并解绑任务");
         }
         devices.setStatus(id,"retired",reason);
-        catalog.event(id,device.fieldId(),"device_retired","设备退役",actor,null);
+        devices.disableCredentials(id);
+        catalog.event(id,device.fieldId(),"device_retired","设备退役",actor.name(),null);
+        events.publishEvent(new StatusChanged(id));
         return get(id);
     }
 
     @Transactional
-    public PatrolDevice reactivate(long id, boolean enable, IotAccess.Actor actor) {
+    public PatrolDevice reactivate(long id, IotAccess.Actor actor) {
         devices.lockRegistry();
         devices.lockDevice(id);
         var device = get(id);
         actor.checkField(device.fieldId());
         if (!"retired".equals(device.status())) throw conflict("仅可恢复已退役设备");
-        if (enable && !catalog.type(device.deviceType()).enabled()) throw bad("请先启用设备类型");
-        devices.reactivate(id, enable ? "active" : "inactive");
+        devices.disableCredentials(id);
+        devices.reactivate(id, "inactive");
         catalog.event(id, device.fieldId(), "device_reactivated", "恢复退役设备", actor.name(), null);
         events.publishEvent(new StatusChanged(id));
         return get(id);
@@ -143,8 +154,15 @@ public class PatrolDeviceService {
         devices.lockDevice(id);
         var device = get(id);
         actor.checkField(device.fieldId());
-        if (devices.hasActiveReferences(id)) {
-            throw conflict("设备仍关联启用巡田任务、未结束飞行或在用子设备，请先解除关联后再彻底删除");
+        if ("simulated".equals(device.accessMode())) {
+            devices.simulationFields(id).forEach(actor::checkField);
+            devices.setStatus(id, "inactive", null);
+            devices.clearSimulatedPatrol(id);
+        } else {
+            if (devices.hasProtectedHistory(id)) {
+                throw conflict("真实设备已有飞行历史或已完成维保，请使用退役保留历史档案");
+            }
+            if (devices.hasActiveReferences(id)) throw conflict("设备关联在用任务或子设备，请先解除关联或退役");
         }
         devices.purge(id);
     }
@@ -161,12 +179,24 @@ public class PatrolDeviceService {
             switch (action) {
                 case "enable" -> setStatus(id, "active", actor.name());
                 case "disable" -> setStatus(id, "inactive", actor.name());
-                case "retire" -> retire(id, null, actor.name());
-                case "purge" -> purge(id, actor);
+                case "retire" -> retire(id, null, false, actor);
+                case "purge", "purge_simulated" -> {
+                    if (!"simulated".equals(get(id).accessMode())) throw conflict("批量彻底删除仅支持模拟设备");
+                    purge(id, actor);
+                }
                 default -> throw bad("不支持的设备操作");
             }
         }
         return selection.size();
+    }
+
+    @Transactional
+    public int clearSimulators(long fieldId, IotAccess.Actor actor) {
+        actor.require(IotAccess.Role.ADMIN);
+        actor.checkField(fieldId);
+        devices.lockRegistry();
+        if (!patrol.fieldExists(fieldId)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "地块不存在");
+        return batchLifecycle(devices.simulatorIds(fieldId), "purge_simulated", actor);
     }
 
     Page<Maintenance> maintenance(long id, Pageable page) {
@@ -207,7 +237,11 @@ public class PatrolDeviceService {
         if (input.nextMaintenanceAt() != null && completed != null && input.nextMaintenanceAt().isBefore(completed)) {
             throw bad("下次维护时间必须晚于或等于完成时间");
         }
-        var work=devices.saveMaintenance(id,order,input,start,completed);
+        Instant next=input.nextMaintenanceAt();
+        if (next==null && completed!=null && device.maintenanceIntervalDays()>0) {
+            next=completed.plus(device.maintenanceIntervalDays(),java.time.temporal.ChronoUnit.DAYS);
+        }
+        var work=devices.saveMaintenance(id,order,input,start,completed,next);
         var audit=json.createObjectNode().put("workOrderId",work.id()).put("status",work.status()).put("priority",work.priority());
         if (previous!=null) audit.put("previousStatus",previous.status());
         catalog.event(id,device.fieldId(),order==null?"maintenance_created":"maintenance_updated",
@@ -215,9 +249,27 @@ public class PatrolDeviceService {
         return work;
     }
 
+    @Transactional
+    public Maintenance completeInspection(long id,IotAccess.Actor actor) {
+        actor.require(IotAccess.Role.OPERATOR);
+        if ("simulated".equals(get(id).accessMode())) actor.require(IotAccess.Role.ADMIN);
+        Instant now=Instant.now();
+        return saveMaintenance(id,null,new MaintenanceInput("inspection","completed","例行巡检清洁",
+                actor.name(),now,now,null,"normal",null,null,"完成外观检查、清洁及连接状态复核"),actor);
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(initialDelay=5000,fixedDelay=3600000)
+    void reviewMaintenance() {
+        devices.recordOverdueMaintenance();
+    }
+
     long maintenanceDevice(long order) { return devices.maintenanceById(order).deviceId(); }
 
     PatrolDevice requireDrone(Long id, long fieldId, boolean requiresDock) {
+        return requireDrone(id,fieldId,requiresDock,true);
+    }
+
+    PatrolDevice requireDrone(Long id, long fieldId, boolean requiresDock, boolean requireOnline) {
         if (id == null) {
             throw conflict("历史任务须先核对并绑定已登记的无人机");
         }
@@ -229,7 +281,7 @@ public class PatrolDeviceService {
         if (drone.fieldId() != null && drone.fieldId() != fieldId) {
             throw conflict("无人机绑定的地块与巡田地块不一致");
         }
-        if (!isOnline(drone)) {
+        if (requireOnline && !isOnline(drone)) {
             throw conflict("无人机离线，请等待设备上报");
         }
         if (requiresDock) {
@@ -238,7 +290,7 @@ public class PatrolDeviceService {
                 throw conflict("自动起降任务需要先绑定机库");
             }
             PatrolDevice dock = get(drone.parentDeviceId());
-            if (!"active".equals(dock.status()) || !"real".equals(dock.accessMode()) || !isOnline(dock)) {
+            if (!"active".equals(dock.status()) || !"real".equals(dock.accessMode()) || (requireOnline && !isOnline(dock))) {
                 throw conflict("自动起降所需机库未启用或离线");
             }
             if (dock.fieldId() != null && dock.fieldId() != fieldId) {

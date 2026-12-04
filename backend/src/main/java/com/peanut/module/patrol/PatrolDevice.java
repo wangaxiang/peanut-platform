@@ -11,4 +11,4 @@ public record PatrolDevice(long id, String deviceType, String deviceSn, String d
         Instant lastMaintenanceAt, Instant nextMaintenanceAt, String remark, Instant createdAt, Instant updatedAt,
         String deviceTypeName, String accessMode, String protocol, String installLocation, Integer sampleIntervalSeconds,
         Double signalStrengthPct, Instant lastTelemetryAt, JsonNode metricCodes, JsonNode tags,
-        JsonNode latestMetrics, Instant retiredAt, String retiredReason) {}
+        JsonNode latestMetrics, Instant retiredAt, String retiredReason, int maintenanceIntervalDays) {}

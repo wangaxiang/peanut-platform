@@ -5,7 +5,7 @@
     <title>花生地块生长报告</title>
     <style type="text/css">
         @page { size: A4; margin: 17mm 16mm 18mm; }
-        body { font-family: SimSun, "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif; color: #243a30; font-size: 11pt; margin: 0; }
+        body { font-family: SimSun, SimHei, "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif; color: #243a30; font-size: 11pt; margin: 0; }
         h1 { margin: 5px 0 11px; font-size: 25pt; color: #173f32; }
         h2 { margin: 23px 0 7px; font-size: 14pt; color: #173f32; }
         p { margin: 4px 0; line-height: 1.55; }
@@ -45,6 +45,12 @@
 <table class="summary"><tbody><tr>
     <td><span>土壤平均温度</span><strong th:text="${temp}">暂无数据</strong></td>
     <td><span>土壤平均含水量</span><strong th:text="${moisture}">暂无数据</strong></td>
+    <td><span>相对田间持水量</span><strong th:text="${relativeFc}">暂无数据</strong></td>
+</tr></tbody></table>
+<h2>长势与待处置告警</h2>
+<table class="summary"><tbody><tr>
+    <td><span>最新 NDVI 均值</span><strong th:text="${ndvi}">暂无数据</strong></td>
+    <td><span>当前未处置物联网告警</span><strong th:text="${openAlerts}">0</strong></td>
 </tr></tbody></table>
 <h2>近七天农事记录</h2>
 <p th:if="${events.isEmpty()}">该时段没有农事记录。</p>

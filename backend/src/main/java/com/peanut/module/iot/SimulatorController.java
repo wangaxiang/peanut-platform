@@ -33,6 +33,11 @@ class SimulatorController {
         return ApiResult.ok(simulator.deploy(fieldId,access.actor(request)));
     }
 
+    @DeleteMapping("/kits/{fieldId}")
+    ApiResult<Integer> clear(@PathVariable long fieldId,HttpServletRequest request) {
+        return ApiResult.ok(simulator.clear(fieldId,access.actor(request)));
+    }
+
     @GetMapping("/templates")
     ApiResult<Map<String,Object>> templates(HttpServletRequest request) {
         access.actor(request);
@@ -67,8 +72,10 @@ class SimulatorController {
         var actor=access.actor(request);
         actor.require(IotAccess.Role.ADMIN);
         for (long id:input.deviceIds()) {
-            actor.checkField(devices.get(id).fieldId());
+            var device=devices.get(id);
+            actor.checkField(device.fieldId());
             simulator.profile(id,false);
+            if (!SimulatorService.allowedScenarios(device).contains(code)) throw IotCatalog.bad("选中的设备不支持此模拟场景");
         }
         return ApiResult.ok(input.deviceIds().stream().distinct()
                 .map(id -> simulator.control(id,"start",new SimulatorService.Control(code,null,null,null),actor)).toList());

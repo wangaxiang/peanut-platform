@@ -82,6 +82,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/peanut
       DB_USER: ${DB_USER:-peanut}
       DB_PASS: ${DB_PASS:-peanut123}
+      GEOCODING_PHOTON_URL: ${GEOCODING_PHOTON_URL:-https://photon.komoot.io}
       INFLUXDB_URL: http://influxdb:8086
       INFLUXDB_TOKEN: ${INFLUXDB_TOKEN:-peanut-token-dev}
       INFLUXDB_ORG: ${INFLUXDB_ORG:-peanut}
@@ -91,7 +92,7 @@ services:
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       PATROL_IMAGE_DIRECTORY: /var/lib/peanut/patrol
       PATROL_ZONE: ${PATROL_ZONE:-Asia/Shanghai}
-      IOT_LOCAL_WRITE: ${IOT_LOCAL_WRITE:-false}
+      IOT_LOCAL_WRITE: ${IOT_LOCAL_WRITE:-true}
       IOT_MQTT_PUBLIC_HOST: ${IOT_MQTT_PUBLIC_HOST:-}
       IOT_MQTT_PUBLIC_PORT: ${IOT_MQTT_PUBLIC_PORT:-1884}
       IOT_ANONYMOUS_READ: ${IOT_ANONYMOUS_READ:-true}

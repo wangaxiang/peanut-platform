@@ -1,9 +1,54 @@
 import { client } from './client'
+import { useAuthStore } from '../stores/auth'
 const data = response => response.data.data
 
 export const askQuestion = (body, signal) => client.post('/knowledge/qa', body, { timeout: 295000, signal }).then(data)
-export const getQuestionHistory = fieldId =>
-  client.get('/knowledge/qa/history', { params: { fieldId: fieldId || undefined, page: 0, size: 20 } }).then(data)
+export const getQuestionHistory = (fieldId, keyword) =>
+  client.get('/knowledge/qa/history', { params: { fieldId, keyword, page: 0, size: 20 } }).then(data)
+export const deleteQuestionHistory = id => client.delete(`/knowledge/qa/history/${id}`).then(data)
+
+export async function streamQuestion(body, signal, onEvent) {
+  const auth=useAuthStore()
+  const send=()=>fetch('/api/knowledge/qa/stream',{
+    method:'POST',signal,headers:{'Content-Type':'application/json',Accept:'text/event-stream',
+      ...(auth.accessToken?{Authorization:'Bearer '+auth.accessToken}:{})},body:JSON.stringify(body),
+  })
+  const token=auth.accessToken
+  let response=await send()
+  if(response.status===401&&auth.enabled&&token) {
+    if(auth.accessToken===token) await auth.refresh()
+    if(auth.accessToken) response=await send()
+  }
+  if(!response.ok) {
+    const error=await response.json().catch(()=>null)
+    throw new Error(error?.msg??'无法启动问答，请稍后重试')
+  }
+  const reader=response.body.getReader()
+  const decoder=new TextDecoder()
+  let buffer=''
+  try {
+    while(true) {
+      const {value,done}=await reader.read()
+      if(done) throw new Error('问答流提前结束，可以重新提问')
+      buffer+=decoder.decode(value,{stream:true})
+      let separator
+      while((separator=/\r?\n\r?\n/.exec(buffer))) {
+        const frame=buffer.slice(0,separator.index).split(/\r?\n/)
+        buffer=buffer.slice(separator.index+separator[0].length)
+        const type=frame.find(line=>line.startsWith('event:'))?.slice(6).trim()
+        const payload=frame.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n')
+        if(!type || !payload) continue
+        const event=JSON.parse(payload)
+        if(type==='error') throw new Error(event.message)
+        if(type==='done') return event
+        onEvent(type,event)
+      }
+    }
+  } finally {
+    await reader.cancel().catch(()=>{})
+    reader.releaseLock()
+  }
+}
 const admin = token => token ? { 'X-Knowledge-Admin-Token': token } : {}
 export const getChunks = (page, token, filters) =>
   client.get('/knowledge/chunks', { params: { ...filters, page, size: 20 }, headers: admin(token) }).then(data)
@@ -12,8 +57,12 @@ export const getCitation = id => client.get(`/knowledge/citations/${id}`).then(d
 export const updateChunk = (id, body, token) =>
   client.put(`/knowledge/chunks/${id}`, body, { headers: admin(token), timeout: 90000 }).then(data)
 export const deleteChunk = (id, token) => client.delete(`/knowledge/chunks/${id}`, { headers: admin(token) }).then(data)
-export const getDocuments = (page, token, keyword) =>
-  client.get('/knowledge/documents', { params: { page, size: 20, keyword }, headers: admin(token) }).then(data)
+export const getDocuments = (page, token, filters) =>
+  client.get('/knowledge/documents', { params: { page, size: 20, ...filters }, headers: admin(token) }).then(data)
+export const deleteDocuments = (ids,token) =>
+  client.post('/knowledge/documents/batch-delete',{ids},{headers:admin(token)}).then(data)
+export const getCitedDocument = (id,page) =>
+  client.get(`/knowledge/citations/documents/${id}`,{params:{page,size:20}}).then(data)
 export const getDocumentChunks = (id, page, token) =>
   client.get(`/knowledge/documents/${id}/chunks`, { params: { page, size: 20 }, headers: admin(token) }).then(data)
 export const renameDocument = (id, title, token) =>

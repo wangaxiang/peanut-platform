@@ -1,7 +1,10 @@
 package com.peanut.module.knowledge;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
+import com.peanut.module.field.Agronomy;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
@@ -24,14 +27,16 @@ class GrowthReportService {
     private final GrowthReportRenderer renderer;
     private final GrowthReportStorage storage;
     private final ZoneId zone;
+    private final Clock clock;
 
     GrowthReportService(NamedParameterJdbcTemplate jdbc, FieldService fields, GrowthReportSensors sensors,
-            GrowthReportRenderer renderer, GrowthReportStorage storage, @Value("${growth-report.zone}") String zone) {
+            GrowthReportRenderer renderer, GrowthReportStorage storage, Clock clock, @Value("${growth-report.zone}") String zone) {
         this.jdbc = jdbc;
         this.fields = fields;
         this.sensors = sensors;
         this.renderer = renderer;
         this.storage = storage;
+        this.clock = clock;
         this.zone = ZoneId.of(zone);
     }
 
@@ -48,13 +53,15 @@ class GrowthReportService {
 
     Report generate(long fieldId, LocalDate date) throws IOException {
         FieldVO field = fields.get(fieldId);
-        LocalDate start = date.minusDays(7);
+        LocalDate start = date.minusDays(6);
         var from = start.atStartOfDay(zone).toInstant();
-        var to = date.atStartOfDay(zone).toInstant();
+        var midnight = date.plusDays(1).atStartOfDay(zone).toInstant();
+        var now = clock.instant();
+        var to = midnight.isBefore(now) ? midnight : now;
         Map<String, Double> averages = sensors.weeklyAverages(fieldId, from, to);
         List<Activity> events = jdbc.query("""
                 SELECT event_type, event_date, amount, unit, remark FROM farm_event
-                WHERE field_id = :fieldId AND event_date >= :start AND event_date < :end
+                WHERE field_id = :fieldId AND event_date >= :start AND event_date <= :end
                 ORDER BY event_date DESC, id DESC
                 """, Map.of("fieldId", fieldId, "start", start, "end", date),
                 (row, index) -> new Activity(row.getObject("event_date", LocalDate.class), eventType(row.getString("event_type")),
@@ -65,13 +72,29 @@ class GrowthReportService {
                 SELECT count(*) FROM pest_detection
                 WHERE field_id = :fieldId AND alert_sent IS TRUE AND created_at >= :start AND created_at < :end
                 """, Map.of("fieldId", fieldId, "start", from.atOffset(java.time.ZoneOffset.UTC),
-                "end", to.atOffset(java.time.ZoneOffset.UTC)), Long.class);
+                "end", to.atOffset(ZoneOffset.UTC)), Long.class);
+        long openAlerts = jdbc.queryForObject("""
+                SELECT count(*) FROM iot_alert WHERE field_id = :fieldId AND status IN ('active', 'acknowledged')
+                """, Map.of("fieldId", fieldId), Long.class);
+        Double ndvi = jdbc.query("""
+                SELECT (ndvi_stats->>'mean')::double precision FROM patrol_flight
+                WHERE field_id = :fieldId AND status = 'done' AND jsonb_typeof(ndvi_stats->'mean') = 'number'
+                  AND COALESCE(end_time,created_at) < :end
+                ORDER BY COALESCE(end_time,created_at) DESC, id DESC LIMIT 1
+                """, Map.of("fieldId", fieldId, "end", to.atOffset(ZoneOffset.UTC)),
+                (rs, row) -> rs.getDouble(1)).stream().findFirst().orElse(null);
+        var capacity = field.fieldCapacityVwc();
+        var fc = Agronomy.relativeFc(Agronomy.VWC_METRIC, averages.get(Agronomy.VWC_METRIC),
+                capacity == null ? null : capacity.doubleValue());
 
         String key = "reports/" + fieldId + "/" + date + ".pdf";
         String url = "/api/reports/growth/" + fieldId + "/pdf?date=" + date;
         byte[] bytes = renderer.render(Map.ofEntries(
-                Map.entry("field", field), Map.entry("start", start), Map.entry("end", date.minusDays(1)),
+                Map.entry("field", field), Map.entry("start", start), Map.entry("end", date),
                 Map.entry("generated", date), Map.entry("events", events), Map.entry("alerts", alerts),
+                Map.entry("openAlerts", openAlerts),
+                Map.entry("ndvi", ndvi == null ? "暂无数据" : String.format(Locale.ROOT, "%.2f", ndvi)),
+                Map.entry("relativeFc", fc.isEmpty() ? "暂无数据" : fcValue(fc.getAsDouble())),
                 Map.entry("temp", sensorValue(averages.getOrDefault("soil_temp_c", averages.get("soil_temp")), "℃")),
                 Map.entry("moisture", averages.containsKey("soil_moisture_vwc_pct")
                         ? sensorValue(averages.get("soil_moisture_vwc_pct"), "%VWC")
@@ -97,6 +120,10 @@ class GrowthReportService {
         }
     }
 
+    private static String fcValue(double value) {
+        return sensorValue(value, "%FC") + " · " + (value < 60 ? "偏旱" : value > 90 ? "偏湿" : "适宜");
+    }
+
     private static String sensorValue(Double value, String unit) {
         return value == null || !Double.isFinite(value) ? "暂无数据" : String.format(Locale.ROOT, "%.1f %s", value, unit);
     }
@@ -108,6 +135,12 @@ class GrowthReportService {
             case "spray" -> "打药";
             case "harvest" -> "收获";
             case "irrigate" -> "灌溉";
+            case "inspect" -> "巡检";
+            case "clearing" -> "清棵蹲苗";
+            case "growth_control" -> "化控防旺长";
+            case "foliar_calcium" -> "追钙与叶面肥";
+            case "mulch_weed" -> "起垄除草覆膜";
+            case "drying" -> "晾晒归仓";
             default -> type;
         };
     }

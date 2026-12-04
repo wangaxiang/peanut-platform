@@ -5,6 +5,8 @@ export const getTasks = params => client.get('/patrol/tasks', { params }).then(d
 export const getLegacyBindings = params => client.get('/patrol/tasks/legacy-bindings', { params }).then(data)
 export const mapLegacyTask = (id, droneDeviceId) => client.put(`/patrol/tasks/${id}/drone`, { droneDeviceId }).then(data)
 export const createTask = body => client.post('/patrol/tasks', body).then(data)
+export const updateTask = (id, body) => client.put(`/patrol/tasks/${id}`, body).then(data)
+export const deleteTask = id => client.delete(`/patrol/tasks/${id}`).then(data)
 export const setTaskStatus = (id, status) => client.put(`/patrol/tasks/${id}/status`, { status }).then(data)
 export const getFlights = params => client.get('/patrol/flights', { params }).then(data)
 export const getFlight = id => client.get(`/patrol/flights/${id}`).then(data)

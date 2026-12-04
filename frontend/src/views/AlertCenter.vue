@@ -1,8 +1,13 @@
 <script setup>
+import { Bell } from '@element-plus/icons-vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElDrawer, ElEmpty, ElMessage, ElMessageBox, ElSkeleton, ElTag } from 'element-plus'
+import { ElCheckbox, ElDrawer, ElEmpty, ElMessage, ElMessageBox, ElSkeleton, ElTag } from 'element-plus'
 import { useStompClient } from '../composables/useStompClient'
 import { getDevices } from '../api/devices'
+import { createEvent } from '../api/fields'
+import { askQuestion } from '../api/knowledge'
+import AnswerContent from '../components/AnswerContent.vue'
+import FarmEventForm from '../components/FarmEventForm.vue'
 import { actOnAlert, alertStats, canEditIot, getAlert, getAlertRules, getAlerts, getDeviceTypes,
   getMetricDefinitions, iotFields, iotRole, isIotAdmin, toggleAlertRule } from '../api/iot'
 import { requestMessage } from '../api/patrol'
@@ -10,7 +15,7 @@ import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import TelemetryChart from '../components/TelemetryChart.vue'
 import AlertRuleForm from '../components/AlertRuleForm.vue'
 
-const props=defineProps({fieldId:Number})
+const props=defineProps({fieldId:Number, embedded:Boolean})
 const kinds={metric_threshold:'指标阈值',offline:'设备离线',low_battery:'设备低电量',low_signal:'设备低信号',
   data_timeout:'上报超时',fault:'设备故障',sensor_stuck:'传感器卡死',data_anomaly:'遥测异常'}
 const severities={info:'提示',warning:'警告',critical:'严重'}
@@ -25,6 +30,11 @@ const page=ref(1), total=ref(0), rows=ref([]), stats=ref(null), metrics=ref([]),
 const listError=ref(''), directoryError=ref(''), loading=ref(false)
 const detailOpen=ref(false), detailId=ref(null), detail=ref(null), detailLoading=ref(false), detailError=ref('')
 const note=ref(''), actionBusy=ref(false)
+const diagnosis=ref(null), diagnosisLoading=ref(false), diagnosisError=ref('')
+let diagnosisRequest
+const eventOpen=ref(false), eventDefaults=ref(null), savingEvent=ref(false), eventError=ref('')
+const resolveAfterSave=ref(false)
+const canResolve=computed(()=>activeActions.value.includes('resolve'))
 const rulesOpen=ref(false), ruleRows=ref([]), rulesLoading=ref(false), rulesError=ref(''), editing=ref(false), draft=ref(null)
 let listRequest=0, detailRequest=0, browserTimer, notificationTimer, filterTimer, socket
 
@@ -89,6 +99,7 @@ async function directory() {
 async function show(id,silent=false) {
   const request=++detailRequest
   if(!silent) {
+    resetDiagnosis()
     detailId.value=id;detail.value=null;note.value=''
     detailOpen.value=true;detailLoading.value=true;detailError.value=''
   }
@@ -122,6 +133,7 @@ async function loadRules() {
   finally{rulesLoading.value=false}
 }
 function openRules() { rulesOpen.value=true;editing.value=false;loadRules() }
+defineExpose({openRules})
 function editRule(rule=null) { draft.value=rule;editing.value=true }
 async function toggle(rule) {
   if(rule.enabled) {
@@ -137,6 +149,88 @@ function duration(row) {
   const end=row.resolvedAt?Date.parse(row.resolvedAt):Date.now()
   const minutes=Math.max(0,Math.floor((end-Date.parse(row.triggeredAt))/60000))
   return minutes<1?'不足 1 分钟':minutes<60?minutes+' 分钟':Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟'
+}
+function resetDiagnosis() {
+  diagnosisRequest?.abort()
+  diagnosisRequest=undefined
+  diagnosis.value=null
+  diagnosisLoading.value=false
+  diagnosisError.value=''
+}
+async function diagnose() {
+  if (diagnosisLoading.value || !detail.value) return
+  const row=detail.value.alert
+  const metric=metricNames.value[row.metric]
+  const reading=value=>Number.isFinite(value)
+    ? [number.format(value),metric?.canonicalUnit??detail.value.chart?.unit].filter(Boolean).join(' ') : '未记录'
+  const context=[
+    '告警：'+row.title,
+    '来源：'+sourceLabels[row.source],
+    '指标：'+(metric?.displayName??row.metric??'不适用'),
+    '观测值：'+reading(row.observed),
+    '阈值：'+reading(row.threshold),
+    '持续时长：'+duration(row),
+  ]
+  const question='请结合地块当前生育期诊断以下花生田告警，给出现场核实、处置建议和复查要点，并引用相关农技资料。请区分模拟与实测。\n'+context.join('；')
+  const current=new AbortController()
+  diagnosisRequest=current
+  diagnosisLoading.value=true
+  diagnosisError.value=''
+  try {
+    const result=await askQuestion({question,fieldId:row.fieldId??null},current.signal)
+    if(diagnosisRequest===current) diagnosis.value=result
+  } catch(error) {
+    if(diagnosisRequest===current) diagnosisError.value=requestMessage(error,'诊断暂未完成，请重试')
+  } finally {
+    if(diagnosisRequest===current) { diagnosisRequest=undefined;diagnosisLoading.value=false }
+  }
+}
+function openFarmEvent() {
+  const row=detail.value?.alert
+  if (!row?.fieldId||!canEditIot.value||savingEvent.value) return
+  const description=[row.title,row.message].filter(Boolean).join(' ')
+  const lowMoisture=row.kind==='metric_threshold'&&row.metric==='soil_moisture_vwc_pct'
+    && Number.isFinite(row.observed)&&Number.isFinite(row.threshold)&&row.observed<row.threshold
+  const irrigation=lowMoisture||/缺水|干旱|墒情偏低|墒情不足/.test(description)
+  const spraying=!irrigation&&/病虫害|病害|虫害|叶斑病|白绢病|蚜虫/.test(description)
+  const suggestion=irrigation?'核对田间墒情并填写实际灌溉情况。':spraying?'核查病虫害并填写实际用药情况。'
+    : /高温|热害/.test(description)?'巡检记录：复核田间高温影响与地温探头。'
+    : /低温|寒害|霜冻/.test(description)?'巡检记录：复核低温影响与地温探头。'
+    : '巡检记录：复核现场及设备状态，填写实际处置情况。'
+  eventDefaults.value={
+    eventType:irrigation?'irrigate':spraying?'spray':'inspect',
+    remark:`来源：${sourceLabels[row.source]}告警 #${row.id}「${row.title}」。${suggestion}`,
+  }
+  eventError.value=''
+  resolveAfterSave.value=false
+  eventOpen.value=true
+}
+async function saveFarmEvent(values) {
+  const row=detail.value?.alert
+  if(!row?.fieldId||!canEditIot.value||savingEvent.value) return
+  const resolve=resolveAfterSave.value&&canResolve.value
+  savingEvent.value=true
+  eventError.value=''
+  try {
+    await createEvent(row.fieldId,values)
+  } catch(error) {
+    eventError.value=requestMessage(error,'农事记录保存失败')
+    savingEvent.value=false
+    return
+  }
+  try {
+    if(resolve) {
+      await actOnAlert(row.id,'resolve','已记录地块农事，请查看对应地块台账。')
+      if(detailId.value===row.id&&detailOpen.value) await show(row.id,true)
+      await load(true)
+    }
+    ElMessage.success(resolve?'农事已保存，告警已解决':'农事已保存')
+  } catch(error) {
+    ElMessage.warning('农事已保存。'+requestMessage(error,'告警未能同步解决，请在告警详情处理。'))
+  } finally {
+    eventOpen.value=false
+    savingEvent.value=false
+  }
 }
 function connect() {
   socket?.deactivate()
@@ -166,7 +260,7 @@ onMounted(()=>{
   browserTimer=setInterval(()=>{if(!document.hidden) load(true)},20000)
 })
 onBeforeUnmount(()=>{
-  listRequest++;detailRequest++
+  listRequest++;detailRequest++;resetDiagnosis()
   removeEventListener('hashchange',hashFilter)
   clearInterval(browserTimer);clearTimeout(notificationTimer);clearTimeout(filterTimer);socket?.deactivate()
 })
@@ -174,9 +268,9 @@ onBeforeUnmount(()=>{
 
 <template>
   <main class="monitor-page iot-page alert-page">
-    <header class="iot-heading">
-      <div><h1>告警中心</h1><p>查看设备异常、处置记录与告警规则。</p></div>
-
+    <header v-if="!embedded" class="workbench-hero">
+      <div><h1>阈值告警中心</h1><p>查看设备异常、处置记录与告警规则。</p></div>
+      <div class="iot-actions"><el-button @click="openRules">规则管理</el-button></div>
     </header>
     <dl class="alert-stats">
       <div class="monitor-panel"><dt>活动告警</dt><dd>{{ stats?.open ?? '—' }}</dd></div>
@@ -184,7 +278,7 @@ onBeforeUnmount(()=>{
     </dl>
     <section class="monitor-panel alert-board" aria-label="告警记录">
       <div class="alert-heading">
-        <h2>告警记录</h2><el-button @click="openRules">规则管理</el-button>
+        <h2>告警记录</h2>
       </div>
       <div class="alert-form-grid alert-filters" aria-label="筛选告警">
         <label>地块<PatrolFieldSelect v-model="filters.fieldId" label="筛选地块" popper-class="alert-options" /></label>
@@ -193,15 +287,21 @@ onBeforeUnmount(()=>{
         <label>严重级别<el-select class="botanical-select" :persistent="false" v-model="filters.severity" aria-label="严重级别" placeholder="全部级别"><el-option value="" label="全部级别" /><el-option v-for="(name,key) in severities" :key="key" :value="key" :label="name" /></el-select></label>
         <label>状态<el-select class="botanical-select" :persistent="false" v-model="filters.status" aria-label="状态" placeholder="全部状态"><el-option value="" label="全部状态" /><el-option value="open" label="活动告警" /><el-option v-for="(name,key) in statuses" :key="key" :value="key" :label="name" /></el-select></label>
         <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="filters.source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option v-for="(name,key) in sourceLabels" :key="key" :value="key" :label="name" /></el-select></label>
-        <label>开始时间（北京时间）<el-input v-model="filters.start" type="datetime-local" /></label>
-        <label>结束时间（北京时间）<el-input v-model="filters.end" type="datetime-local" /></label>
+        <label>开始时间（北京时间）<el-date-picker v-model="filters.start" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择开始时间" aria-label="开始时间（北京时间）" /></label>
+        <label>结束时间（北京时间）<el-date-picker v-model="filters.end" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择结束时间" aria-label="结束时间（北京时间）" /></label>
       </div>
       <div v-if="directoryError||listError" class="monitor-error" role="alert">{{ directoryError||listError }}
         <el-button @click="directoryError?directory():load()">重试</el-button>
       </div>
       <ElSkeleton v-if="loading&&!rows.length" :rows="5" />
-      <ElEmpty v-else-if="!rows.length&&!listError" description="暂无匹配的告警" />
-      <TransitionGroup v-else name="alert-motion" tag="ul" class="alert-list">
+      <div v-else-if="!rows.length&&!listError" class="workbench-empty">
+        <Bell aria-hidden="true" /><strong>暂无匹配的告警</strong><p>可放宽筛选条件，或查看其他设备的历史告警。</p>
+      </div>
+      <div v-else-if="rows.length" class="workbench-scroll alert-records">
+        <div class="alert-row alert-list-head" aria-hidden="true">
+          <span>状态</span><span>告警</span><span>设备与地块</span><span>指标</span><span>触发与处置</span><span>操作</span>
+        </div>
+        <TransitionGroup name="alert-motion" tag="ul" class="alert-list">
         <li v-for="row in rows" :key="row.id" class="alert-row">
           <div class="alert-tags">
             <ElTag :type="row.severity==='critical'?'danger':row.severity==='warning'?'warning':'info'">{{ severities[row.severity] }}</ElTag>
@@ -217,10 +317,11 @@ onBeforeUnmount(()=>{
           <div><time :datetime="row.triggeredAt">{{ formatTime(row.triggeredAt) }}</time><p>{{ duration(row) }} · {{ row.handler ?? '待处理' }}</p></div>
           <el-button :aria-label="'查看 '+row.title" @click="show(row.id)">详情</el-button>
         </li>
-      </TransitionGroup>
+        </TransitionGroup>
+      </div>
       <el-pagination v-if="total>20" v-model:current-page="page" :page-size="20" :pager-count="5" :total="total" layout="prev, pager, next" />
     </section>
-    <ElDrawer v-model="detailOpen" title="告警详情" size="min(100vw, 700px)" class="alert-drawer" @closed="detailRequest++">
+    <ElDrawer v-model="detailOpen" title="告警详情" size="min(100vw, 700px)" class="alert-drawer" @close="resetDiagnosis" @closed="detailRequest++">
       <ElSkeleton v-if="detailLoading" :rows="6" />
       <div v-if="detailError" class="monitor-error" role="alert">{{ detailError }} <el-button @click="show(detailId)">重试</el-button></div>
       <div v-if="detail" class="alert-detail">
@@ -240,6 +341,19 @@ onBeforeUnmount(()=>{
           <div v-if="detail.alert.details.rule"><dt>判定规则</dt><dd>{{ kinds[detail.alert.kind] }} · 持续 {{ detail.alert.details.rule.durationSeconds }} 秒</dd></div>
         </dl>
         <p v-if="detail.alert.details.faultMessage">{{ detail.alert.details.faultMessage }}</p>
+        <section class="alert-response" aria-label="农艺诊断与记录">
+          <div class="alert-actions">
+            <el-button type="primary" plain :loading="diagnosisLoading" @click="diagnose">
+              {{ diagnosis ? '重新诊断' : 'AI 诊断与处置建议' }}
+            </el-button>
+            <el-button v-if="detail.alert.fieldId" :disabled="!canEditIot" @click="openFarmEvent">记入地块农事</el-button>
+          </div>
+          <p v-if="diagnosisError" class="monitor-error" role="alert">{{ diagnosisError }}</p>
+          <div v-if="diagnosis" class="monitor-panel alert-diagnosis" aria-live="polite">
+            <h3>农艺处置建议</h3>
+            <AnswerContent :answer="diagnosis.answer" :sources="diagnosis.sources" />
+          </div>
+        </section>
         <section v-if="detail.chart">
           <h3>触发曲线</h3>
           <TelemetryChart v-if="chartSeries.length" :unit="detail.chart.unit" :series="chartSeries"
@@ -262,6 +376,10 @@ onBeforeUnmount(()=>{
         </section>
       </div>
     </ElDrawer>
+    <FarmEventForm v-model="eventOpen" :defaults="eventDefaults" :saving="savingEvent" :error="eventError"
+      @submit="saveFarmEvent">
+      <ElCheckbox v-if="canResolve" v-model="resolveAfterSave">保存后将此告警标记为已解决</ElCheckbox>
+    </FarmEventForm>
     <ElDrawer v-model="rulesOpen" title="告警规则" size="min(100vw, 720px)" class="alert-drawer">
       <div v-if="rulesError" class="monitor-error" role="alert">{{ rulesError }} <el-button @click="loadRules">重试</el-button></div>
       <AlertRuleForm v-if="editing" :rule="draft" :devices="devices" :types="types" :metrics="metrics" :kinds="kinds"
@@ -283,3 +401,10 @@ onBeforeUnmount(()=>{
     </ElDrawer>
   </main>
 </template>
+
+<style scoped>
+.alert-response { display: grid; gap: 12px; }
+.alert-response .alert-actions { flex-wrap: wrap; }
+.alert-diagnosis { padding: 14px; background: #f4f7f5; }
+.alert-diagnosis h3 { margin: 0 0 8px; }
+</style>

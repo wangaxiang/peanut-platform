@@ -20,7 +20,10 @@ final class KnowledgeModels {
                         @NotBlank @Size(max = 5000) String content, JsonNode metadata) {
     }
 
-    record Chunk(long id, String sourceTitle, String content, JsonNode metadata, OffsetDateTime createdAt) {
+    record Chunk(long id, String sourceTitle, String content, JsonNode metadata, OffsetDateTime createdAt, Long documentId) {
+        Chunk(long id, String sourceTitle, String content, JsonNode metadata, OffsetDateTime createdAt) {
+            this(id,sourceTitle,content,metadata,createdAt,null);
+        }
     }
 
     record ImportResult(int successCount, int failureCount, List<Long> chunkIds, List<ImportFailure> failures) {

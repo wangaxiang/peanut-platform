@@ -48,7 +48,7 @@ class KnowledgeRepository {
                 .addValue("variety", pattern(variety)).addValue("stage", pattern(growthStage));
         if (documentId != null) parameters.addValue("documentId", documentId);
         List<Chunk> chunks = jdbc.query("""
-                SELECT id, source_title, content, metadata, created_at FROM knowledge_chunk
+                SELECT id, source_title, content, metadata, created_at, document_id FROM knowledge_chunk
                 """ + condition + """
                 ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset
                 """, parameters, this::mapChunk);
@@ -57,7 +57,7 @@ class KnowledgeRepository {
     }
 
     java.util.Optional<Chunk> chunk(long id) {
-        return jdbc.query("SELECT id, source_title, content, metadata, created_at FROM knowledge_chunk WHERE id=:id",
+        return jdbc.query("SELECT id, source_title, content, metadata, created_at, document_id FROM knowledge_chunk WHERE id=:id",
                 Map.of("id", id), this::mapChunk).stream().findFirst();
     }
 
@@ -67,7 +67,8 @@ class KnowledgeRepository {
 
     private Chunk mapChunk(ResultSet row, int index) throws SQLException {
         return new Chunk(row.getLong("id"), row.getString("source_title"), row.getString("content"),
-                readMetadata(row.getString("metadata")), row.getObject("created_at", OffsetDateTime.class));
+                readMetadata(row.getString("metadata")), row.getObject("created_at", OffsetDateTime.class),
+                row.getObject("document_id", Long.class));
     }
 
     private static String pattern(String value) {
@@ -90,9 +91,18 @@ class KnowledgeRepository {
                 """, parameters, this::mapAnswer);
     }
 
-    Page<LoggedAnswer> history(Long fieldId, Pageable page) {
-        String condition = fieldId == null ? "" : " WHERE field_id = :fieldId ";
-        MapSqlParameterSource parameters = new MapSqlParameterSource("fieldId", fieldId)
+    boolean deleteHistory(long id, List<Long> fields) {
+        if (fields != null && fields.isEmpty()) return false;
+        var parameters = new MapSqlParameterSource("id", id);
+        if (fields != null) parameters.addValue("fields", fields);
+        return jdbc.update("DELETE FROM qa_log WHERE id=:id" +
+                (fields == null ? "" : " AND field_id IN (:fields)"),parameters) == 1;
+    }
+
+    Page<LoggedAnswer> history(Long fieldId, String keyword, Pageable page) {
+        String condition = " WHERE (question ILIKE :keyword ESCAPE '!' OR answer ILIKE :keyword ESCAPE '!')"
+                + (fieldId == null ? "" : " AND field_id = :fieldId ");
+        MapSqlParameterSource parameters = new MapSqlParameterSource("fieldId", fieldId).addValue("keyword",pattern(keyword))
                 .addValue("limit", page.getPageSize()).addValue("offset", page.getOffset());
         List<LoggedAnswer> answers = jdbc.query("""
                 SELECT id, question, answer, field_id, sources, created_at FROM qa_log

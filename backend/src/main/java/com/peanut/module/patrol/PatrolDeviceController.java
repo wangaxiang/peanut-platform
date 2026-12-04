@@ -76,14 +76,15 @@ class PatrolDeviceController {
 
     @DeleteMapping("/api/patrol/devices/{id}")
     ApiResult<PatrolDevice> delete(@PathVariable long id, HttpServletRequest request) {
-        return retire(id,null,request);
+        return retire(id,null,false,request);
     }
 
     @PostMapping("/api/patrol/devices/{id}/retire")
     ApiResult<PatrolDevice> retire(@PathVariable long id, @Valid @RequestBody(required=false) Retirement input,
-            HttpServletRequest request) {
+            @RequestParam(defaultValue="false") boolean unbindTasks, HttpServletRequest request) {
         var actor = authorized(request,id,Role.ADMIN);
-        return ApiResult.ok(devices.retire(id,input == null ? null : input.reason(),actor.name()));
+        return ApiResult.ok(devices.retire(id,input == null ? null : input.reason(),
+                unbindTasks || (input != null && input.unbindTasks()),actor));
     }
 
     @PostMapping("/api/patrol/devices/{id}/enable")
@@ -97,14 +98,13 @@ class PatrolDeviceController {
     }
 
     @PostMapping("/api/patrol/devices/{id}/reactivate")
-    ApiResult<PatrolDevice> reactivate(@PathVariable long id, @RequestBody(required=false) Reactivation input,
-            HttpServletRequest request) {
+    ApiResult<PatrolDevice> reactivate(@PathVariable long id, HttpServletRequest request) {
         var actor = access.actor(request);
         actor.require(Role.ADMIN);
-        return ApiResult.ok(devices.reactivate(id, input == null || input.enable(), actor));
+        return ApiResult.ok(devices.reactivate(id, actor));
     }
 
-    @DeleteMapping("/api/patrol/devices/{id}/purge")
+    @DeleteMapping({"/api/patrol/devices/{id}/permanent", "/api/patrol/devices/{id}/purge"})
     ApiResult<Void> purge(@PathVariable long id, HttpServletRequest request) {
         var actor = access.actor(request);
         actor.require(Role.ADMIN);
@@ -130,6 +130,11 @@ class PatrolDeviceController {
         return ApiResult.ok(devices.saveMaintenance(id,null,input,authorized(request,id,Role.OPERATOR)));
     }
 
+    @PostMapping("/api/patrol/devices/{id}/maintenance/complete-inspection")
+    ApiResult<Maintenance> completeInspection(@PathVariable long id,HttpServletRequest request) {
+        return ApiResult.ok(devices.completeInspection(id,access.actor(request)));
+    }
+
     @PutMapping("/api/patrol/maintenance/{order}")
     ApiResult<Maintenance> updateMaintenance(@PathVariable long order,@Valid @RequestBody MaintenanceInput input,
             HttpServletRequest request) {
@@ -151,8 +156,7 @@ class PatrolDeviceController {
         return actor;
     }
 
-    record Retirement(@Size(max=1000) String reason) {}
-    record Reactivation(boolean enable) {}
+    record Retirement(@Size(max=1000) String reason, boolean unbindTasks) {}
     record BatchLifecycle(@jakarta.validation.constraints.NotEmpty @Size(max=100)
                           java.util.List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> deviceIds,
                           @jakarta.validation.constraints.NotBlank

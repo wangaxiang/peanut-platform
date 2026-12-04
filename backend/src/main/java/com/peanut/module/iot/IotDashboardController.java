@@ -46,7 +46,9 @@ class IotDashboardController {
     record FieldShape(long id,String name,JsonNode geometry) {}
     record Position(long id,String name,String serial,String type,String typeName,Long fieldId,String fieldName,
                     Double longitude,Double latitude,String locationSource,String status,boolean online,
-                    String source,String freshness,Instant lastSeenAt) {}
+                    String source,String freshness,Instant lastSeenAt,Instant nextMaintenanceAt,int maintenanceIntervalDays) {}
+    record MaintenanceDue(long id,String name,Instant dueAt) {}
+    record Notifications(List<Alert> alerts,List<MaintenanceDue> maintenance) {}
     record MapData(List<FieldShape> fields,List<Position> devices,boolean truncated) {}
 
     IotDashboardController(JdbcClient jdbc,IotAccess access,IotCatalog catalog,IotInflux influx) {
@@ -104,12 +106,36 @@ class IotDashboardController {
                 rows.stream().mapToLong(Count::stale).sum(),rows.stream().mapToLong(Count::never).sum(),rows,metrics,alerts,events));
     }
 
+    @GetMapping("/notifications")
+    ApiResult<Notifications> notifications(HttpServletRequest request,@RequestParam(required=false) Long fieldId) {
+        var scope=scope(access.actor(request),new Filter(fieldId,null,null,null));
+        var alertScope=activity(scope,"a");
+        var alerts=jdbc.sql("""
+                SELECT a.id,a.device_id,a.field_id,a.title,a.severity,a.source,a.last_triggered_at
+                FROM iot_alert a JOIN patrol_device d ON d.id=a.device_id
+                """+alertScope.where()+"""
+                AND a.status IN ('active','acknowledged')
+                ORDER BY a.last_triggered_at DESC,a.id DESC LIMIT 5
+                """).params(alertScope.params()).query((rs,n)->new Alert(rs.getLong("id"),rs.getLong("device_id"),
+                        rs.getObject("field_id",Long.class),rs.getString("title"),rs.getString("severity"),
+                        rs.getString("source"),AlertEngine.instant(rs,"last_triggered_at"))).list();
+        var maintenance=jdbc.sql("""
+                SELECT d.id,d.device_name,d.next_maintenance_at FROM patrol_device d
+                """+scope.where()+"""
+                AND d.status='active' AND d.maintenance_interval_days>0
+                AND d.next_maintenance_at <= now()+interval '7 days'
+                ORDER BY d.next_maintenance_at,d.id LIMIT 5
+                """).params(scope.params()).query((rs,n)->new MaintenanceDue(rs.getLong("id"),
+                        rs.getString("device_name"),AlertEngine.instant(rs,"next_maintenance_at"))).list();
+        return ApiResult.ok(new Notifications(alerts,maintenance));
+    }
+
     @GetMapping("/devices/map")
     ApiResult<MapData> map(HttpServletRequest request,@ModelAttribute Filter filter) {
         var scope=scope(access.actor(request),filter);
         var positions=jdbc.sql("""
                 SELECT d.id,d.device_sn,d.device_name,d.device_type,t.name AS type_name,d.field_id,f.name AS field_name,
-                    d.status,d.online,d.access_mode,d.last_seen_at,
+                    d.status,d.online,d.access_mode,d.last_seen_at,d.next_maintenance_at,d.maintenance_interval_days,
                     CASE WHEN d.longitude IS NOT NULL AND d.latitude IS NOT NULL THEN d.longitude
                         ELSE ST_X(position.geom) END AS lng,
                     CASE WHEN d.longitude IS NOT NULL AND d.latitude IS NOT NULL THEN d.latitude
@@ -122,7 +148,8 @@ class IotDashboardController {
                         rs.getString("device_type"),rs.getString("type_name"),rs.getObject("field_id",Long.class),
                         rs.getString("field_name"),rs.getObject("lng",Double.class),rs.getObject("lat",Double.class),
                         rs.getString("location_source"),rs.getString("status"),rs.getBoolean("online"),
-                        rs.getString("access_mode"),rs.getString("freshness"),AlertEngine.instant(rs,"last_seen_at"))).list();
+                        rs.getString("access_mode"),rs.getString("freshness"),AlertEngine.instant(rs,"last_seen_at"),
+                        AlertEngine.instant(rs,"next_maintenance_at"),rs.getInt("maintenance_interval_days"))).list();
         var ids=new java.util.HashSet<Long>();
         for(var row:positions) if (row.fieldId()!=null) ids.add(row.fieldId());
         if (filter.fieldId()!=null) ids.add(filter.fieldId());

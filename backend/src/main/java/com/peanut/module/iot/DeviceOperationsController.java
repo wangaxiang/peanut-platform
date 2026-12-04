@@ -28,7 +28,8 @@ class DeviceOperationsController {
                  List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> deviceIds,
                  @jakarta.validation.constraints.Positive Long groupId,
                  @jakarta.validation.constraints.Size(max=20)
-                 List<@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=40) String> tags) {}
+                 List<@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=40) String> tags,
+                 @jakarta.validation.constraints.Pattern(regexp="retire|purge_simulated") String action) {}
     private final DeviceCsv csv;
     private final IotAccess access;
     private final PatrolDeviceService devices;
@@ -53,6 +54,11 @@ class DeviceOperationsController {
     @PostMapping("/batch")
     ApiResult<Integer> batch(HttpServletRequest request,@jakarta.validation.Valid @RequestBody Batch body) {
         var actor=operator(request);
+        if (body.action()!=null) {
+            actor.require(IotAccess.Role.ADMIN);
+            if (body.groupId()!=null || body.tags()!=null) throw IotCatalog.bad("生命周期操作需单独提交");
+            return ApiResult.ok(devices.batchLifecycle(body.deviceIds(),body.action(),actor));
+        }
         if(body.groupId()==null && body.tags()==null) throw IotCatalog.bad("请选择批量操作");
         if(body.groupId()!=null) {
             actor.require(IotAccess.Role.ADMIN);

@@ -1,4 +1,5 @@
 <script setup>
+import { ElCheckbox, ElCheckboxGroup } from 'element-plus'
 import { computed, reactive, ref, watch } from 'vue'
 import DeviceCoordinatePicker from './DeviceCoordinatePicker.vue'
 import PatrolFieldSelect from './PatrolFieldSelect.vue'
@@ -35,7 +36,8 @@ watch(() => props.modelValue, async value => {
     installLocation:device?.installLocation || '',longitude:device?.longitude ?? undefined,latitude:device?.latitude ?? undefined,
     sampleIntervalSeconds:device?.sampleIntervalSeconds ?? undefined,tagsText:(device?.tags || []).join('，'),
     metricCodes:[...(device?.metricCodes || [])],capabilities:device?.capabilities || {},
-    installedAt:device?.installedAt,
+    installedAt:device ? (device.installedAt ? new Date(device.installedAt):null) : new Date(),
+    maintenanceIntervalDays:device?.maintenanceIntervalDays,
   })
   if (form.accessMode==='simulated') form.protocol='simulator'
   step.value=0
@@ -57,6 +59,7 @@ function chooseType() {
   form.metricCodes=(currentType.value?.capabilitySchema?.metrics || []).filter(code => metrics.value.some(m=>m.code===code&&m.enabled))
   form.sampleIntervalSeconds=form.accessMode==='simulated'?60:currentType.value?.defaultSampleIntervalSeconds ?? undefined
   form.parentDeviceId=undefined
+  if(!props.device) form.maintenanceIntervalDays=form.deviceType==='weather_station'?60:30
 }
 function chooseMode() {
   form.protocol=form.accessMode==='simulated'?'simulator':'mqtt'
@@ -114,6 +117,9 @@ async function save() {
           <div><label for="wizard-model">型号</label><el-input id="wizard-model" v-model="form.model" maxlength="100" /></div>
           <div><label for="wizard-firmware">固件版本</label><el-input id="wizard-firmware" v-model="form.firmwareVersion" maxlength="80" /></div>
           <div><label for="wizard-tags">标签（逗号分隔）</label><el-input id="wizard-tags" v-model="form.tagsText" /></div>
+          <div><label for="wizard-installed">安装时间</label><el-date-picker id="wizard-installed" v-model="form.installedAt" type="datetime" /></div>
+          <div><label for="wizard-maintenance">定检周期（天）</label><el-input-number id="wizard-maintenance" v-model="form.maintenanceIntervalDays" :min="0" :max="3650" />
+            <small>0 天关闭周期提醒</small></div>
         </div>
         <label for="wizard-remark">备注</label><el-input id="wizard-remark" v-model="form.remark" type="textarea" :rows="2" />
       </template>
@@ -149,11 +155,11 @@ async function save() {
       </template>
       <template v-if="step===3">
         <label for="wizard-sample">采样间隔（秒）</label><el-input-number id="wizard-sample" v-model="form.sampleIntervalSeconds" :min="5" :max="86400" />
-        <fieldset class="iot-checkboxes"><legend>设备支持的指标</legend>
-          <label v-for="metric in metrics.filter(row=>row.enabled)" :key="metric.code">
-            <input v-model="form.metricCodes" type="checkbox" :value="metric.code" />{{ metric.displayName }}（{{ metric.canonicalUnit }}）
-          </label>
-        </fieldset>
+        <ElCheckboxGroup v-model="form.metricCodes" class="connection-metrics" aria-label="设备支持的指标">
+          <ElCheckbox v-for="metric in metrics.filter(row=>row.enabled)" :key="metric.code" :value="metric.code">
+            {{ metric.displayName }}（{{ metric.canonicalUnit }}）
+          </ElCheckbox>
+        </ElCheckboxGroup>
       </template>
       <template v-if="step===4">
         <dl class="device-facts">

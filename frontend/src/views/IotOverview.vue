@@ -3,18 +3,27 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Bell, Box, CircleCheck, CircleClose, Connection, MagicStick, Tools } from '@element-plus/icons-vue'
 import { ElDrawer, ElEmpty, ElSkeleton } from 'element-plus'
 import StatCard from '../components/common/StatCard.vue'
+import DeviceHealthTag from '../components/common/DeviceHealthTag.vue'
 import DeviceStatusTag from '../components/common/DeviceStatusTag.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
-import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, iotRole, iotSession, isIotAdmin } from '../api/iot'
+import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, getMetricDefinitions, iotRole, iotSession, isIotAdmin } from '../api/iot'
 import { soilMoistureStatus } from '../api/agronomy'
 import { deviceStatuses } from '../api/devices'
 import { formatTime, requestMessage } from '../api/patrol'
 
 import { useStompClient } from '../composables/useStompClient'
 const props=defineProps({fieldId:Number})
-const readings=ref(null)
+const readings=ref(null), definitions=ref([]), readingError=ref(''), readingLoading=ref(false)
+let readingRequest=0
+const qualities={good:'正常',suspect:'可疑',bad:'异常'}
+const metricNames=computed(()=>new Map(definitions.value.map(metric=>[metric.code,metric])))
+function displayValue(value, code) {
+  return Number.isFinite(value) ? new Intl.NumberFormat('zh-CN',{
+    maximumFractionDigits:metricNames.value.get(code)?.precisionDigits ?? 3,
+  }).format(value) : '—'
+}
 let socket, noticeTimer
 const filters=reactive({fieldId:props.fieldId,deviceType:'',source:'',hours:24})
 const summary=ref(null), spatial=ref(null), types=ref([])
@@ -60,12 +69,31 @@ async function loadTypes() {
   try {types.value=await getDeviceTypes();typeError.value=''}
   catch(error) {typeError.value=requestMessage(error,'读取设备类型失败')}
 }
-function choose(id) {
+async function loadMetrics() {
+  try { definitions.value=await getMetricDefinitions() }
+  catch { /* Custom labels remain unavailable until the next session or retry. */ }
+}
+function closeBubble() {
+  readingRequest++
+  selected.value=null
+  drawer.value=false
+}
+async function choose(id) {
+  const current=++readingRequest
   selected.value=id
   readings.value=null
-  getDeviceDetail(id).then(result=>{if(selected.value===id) readings.value=result.device.latestMetrics},()=>{})
+  readingError.value=''
+  readingLoading.value=true
   const index=spatial.value.devices.findIndex(row=>row.id===id)
   if(index>=0) mapPage.value=1+Math.floor(index/8)
+  try {
+    const result=await getDeviceDetail(id)
+    if(current===readingRequest && !readings.value) readings.value=result.device.latestMetrics
+  } catch(error) {
+    if(current===readingRequest && !readings.value) readingError.value=requestMessage(error,'读取设备读数失败')
+  } finally {
+    if(current===readingRequest) readingLoading.value=false
+  }
 }
 function connect() {
   socket?.deactivate()
@@ -74,7 +102,10 @@ function connect() {
   if(!id&&selected.value) topics.push('/topic/iot/device/'+selected.value+'/status')
   socket=useStompClient(topics,frame=>{
     const notice=JSON.parse(frame.body)
-    if(notice.deviceId===selected.value&&notice.metrics) readings.value=notice.metrics
+    if(notice.deviceId===selected.value&&notice.metrics) {
+      readings.value=notice.metrics
+      readingError.value=''
+    }
     if(!noticeTimer) noticeTimer=setTimeout(()=>{noticeTimer=undefined;refresh()},1100)
   })
   socket.activate()
@@ -82,9 +113,9 @@ function connect() {
 watch(()=>props.fieldId,id=>{filters.fieldId=id})
 watch([()=>filters.fieldId,selected],connect)
 watch(filters,()=>{mapPage.value=1;refresh()})
-watch(iotRole,()=>{loadTypes();refresh()})
-onMounted(()=>{iotSession().catch(()=>{});loadTypes();refresh();connect();timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
-onBeforeUnmount(()=>{request++;clearInterval(timer);clearTimeout(noticeTimer);socket?.deactivate()})
+watch(iotRole,()=>{loadTypes();loadMetrics();refresh()})
+onMounted(()=>{iotSession().catch(()=>{});loadTypes();loadMetrics();refresh();connect();timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
+onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeout(noticeTimer);socket?.deactivate()})
 </script>
 
 <template>
@@ -130,10 +161,22 @@ onBeforeUnmount(()=>{request++;clearInterval(timer);clearTimeout(noticeTimer);so
           <div class="dashboard-map">
             <DeviceLocationMap :fields="spatial.fields" :devices="spatial.devices" :selected-id="selected" @select="choose" />
             <div v-if="selectedRow" class="device-map-bubble" aria-live="polite">
-              <div class="workbench-section-head"><strong>{{ selectedRow.name }}</strong><el-button link @click="selected=null;drawer=false">关闭</el-button></div>
+              <div class="workbench-section-head"><strong>{{ selectedRow.name }}</strong><el-button link @click="closeBubble">关闭</el-button></div>
               <SimulationBadge v-if="selectedRow.source==='simulated'" />
-              <ul v-if="readings&&Object.keys(readings).length"><li v-for="(reading,code) in readings" :key="code">{{ code }} <strong>{{ reading.value }} {{ reading.unit }}</strong></li></ul>
-              <p v-else>暂无设备读数</p><el-button link type="primary" @click="drawer=true">打开设备摘要</el-button>
+              <ul v-if="readings&&Object.keys(readings).length" class="bubble-readings">
+                <li v-for="(reading,code) in readings" :key="code">
+                  <span class="bubble-metric">
+                    <i class="quality-dot" :data-quality="reading.quality" aria-hidden="true" />
+                    <span>{{ metricNames.get(code)?.displayName ?? '未登记指标' }}</span>
+                    <small :title="qualities[reading.quality] ?? '质量未记录'">{{ qualities[reading.quality] ?? '未记录' }}</small>
+                  </span>
+                  <strong>{{ displayValue(reading.value,code) }} <small>{{ reading.unit }}</small></strong>
+                </li>
+              </ul>
+              <p v-else-if="readingLoading">正在读取设备读数…</p>
+              <p v-else-if="readingError">{{ readingError }} <el-button link @click="choose(selected);loadMetrics()">重试</el-button></p>
+              <p v-else>暂无设备读数</p>
+              <el-button link type="primary" @click="drawer=true">打开设备摘要</el-button>
             </div>
           </div>
           <p class="dashboard-map-legend"><span class="real-dot"></span>真实设备 <span class="sim-dot"></span>模拟设备</p>
@@ -143,7 +186,7 @@ onBeforeUnmount(()=>{request++;clearInterval(timer);clearTimeout(noticeTimer);so
           <ul class="ops-list" aria-label="地图设备列表">
             <li v-for="row in positions" :key="row.id">
               <button type="button" class="ops-row-button" :aria-pressed="selected===row.id" @click="choose(row.id)">
-                <strong>{{ row.name }}</strong><span>{{ row.fieldName ?? '未绑定地块' }}</span><DeviceStatusTag :online="row.online" />
+                <strong>{{ row.name }}</strong><span>{{ row.fieldName ?? '未绑定地块' }}</span><span><DeviceStatusTag :online="row.online" /><DeviceHealthTag :device="row" maintenance-only /></span>
               </button>
             </li>
           </ul>
@@ -191,9 +234,24 @@ onBeforeUnmount(()=>{request++;clearInterval(timer);clearTimeout(noticeTimer);so
         <p>{{ selectedRow.fieldName ?? '未绑定地块' }} · {{ selectedRow.locationSource==='device'?'设备坐标':selectedRow.locationSource==='field'?'地块参考位置':'暂无位置' }}</p>
         <p>{{ deviceStatuses[selectedRow.status] }} · {{ selectedRow.online?'在线':'离线' }} · {{ freshness[selectedRow.freshness] }}</p>
         <p>最后上报 {{ formatTime(selectedRow.lastSeenAt) }}</p>
+        <DeviceHealthTag :device="selectedRow" maintenance-only />
         <SimulationBadge v-if="selectedRow.source==='simulated'" />
         <p><a :href="'#/patrol/devices/'+selectedRow.id">打开设备详情</a></p>
       </template>
     </ElDrawer>
   </main>
 </template>
+
+<style scoped>
+.device-map-bubble { width: min(360px, calc(100% - 32px)); border: 1px solid #d9e8de; }
+.device-map-bubble .bubble-readings { list-style: none; padding: 0; max-height: min(220px, 38vh); overflow: auto; }
+.bubble-readings li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 5px 0; }
+.bubble-readings li + li { border-top: 1px solid #e5ece8; }
+.bubble-metric { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
+.bubble-readings strong { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bubble-readings small { color: #4c6458; font-weight: 400; }
+.quality-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #718279; }
+.quality-dot[data-quality="good"] { background: #15803d; }
+.quality-dot[data-quality="suspect"] { background: #b45309; }
+.quality-dot[data-quality="bad"] { background: #b91c1c; }
+</style>

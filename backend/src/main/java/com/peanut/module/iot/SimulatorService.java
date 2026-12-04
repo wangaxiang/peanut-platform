@@ -53,7 +53,26 @@ class SimulatorService {
     record Profile(long deviceId, String scenario, String status, int sampleIntervalSeconds,
             long randomSeed, JsonNode config, Instant lastGeneratedAt, Instant nextSampleAt, UUID run,
             long sequence, long step) {}
-    record Entry(PatrolDevice device, Profile profile) {}
+    record Entry(PatrolDevice device, Profile profile, List<String> allowedScenarios) {}
+
+    private Entry entry(PatrolDevice device,Profile profile) {
+        return new Entry(device,profile,allowedScenarios(device));
+    }
+
+    static List<String> allowedScenarios(PatrolDevice device) {
+        var codes=new java.util.HashSet<String>();
+        device.metricCodes().forEach(code -> codes.add(code.asText()));
+        var scenes=new java.util.ArrayList<>(List.of("normal","device_offline"));
+        if (codes.contains("battery_pct")) scenes.add("low_battery");
+        if ("drone".equals(device.deviceType()) || "dock".equals(device.deviceType())) return List.copyOf(scenes);
+        if (codes.contains("soil_moisture_vwc_pct")) scenes.add("soil_dry");
+        if (codes.stream().anyMatch(code -> code.endsWith("_temp_c"))) scenes.add("high_temperature");
+        if (codes.stream().anyMatch(code -> !List.of("battery_pct","signal_strength_pct").contains(code))) {
+            scenes.add("sensor_stuck");
+            scenes.add("spike");
+        }
+        return List.copyOf(scenes);
+    }
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -76,7 +95,7 @@ class SimulatorService {
         return jdbc.sql("SELECT device_id FROM iot_simulator_profile ORDER BY device_id DESC")
                 .query(Long.class).list().stream().map(devices::get)
                 .filter(device -> actor.fields()==null || actor.fields().contains(device.fieldId()))
-                .map(device -> new Entry(device,profile(device.id(),false))).toList();
+                .map(device -> entry(device,profile(device.id(),false))).toList();
     }
 
     List<IotCatalog.DeviceType> templates() {
@@ -87,8 +106,7 @@ class SimulatorService {
     public List<Entry> deploy(long fieldId,IotAccess.Actor actor) {
         actor.require(IotAccess.Role.ADMIN);
         actor.checkField(fieldId);
-        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('iot-sim-kit-' || CAST(:id AS text), 0))")
-                .param("id",fieldId).query((rs,n)->true).single();
+        lockKit(fieldId);
         var name=jdbc.sql("SELECT name FROM field WHERE id=:id")
                 .param("id",fieldId).query(String.class).optional()
                 .orElseThrow(() -> IotCatalog.bad("地块不存在"));
@@ -109,15 +127,29 @@ class SimulatorService {
                     .param("sn",serial).query(Long.class).optional();
             long id=existing.orElseGet(() -> devices.create(new DeviceInput(template.getKey(),serial,
                     name.substring(0,Math.min(75,name.length()))+"·"+template.getValue(),null,null,
-                    fieldId,null,null,null,null,"simulated","simulator",null,null,5,position[0],position[1],null,null),
+                    fieldId,null,null,null,null,"simulated","simulator",null,null,5,position[0],position[1],null,null,null,null),
                     actor.name()).id());
             var device=devices.get(id);
             actor.checkField(device.fieldId());
             if (!java.util.Objects.equals(device.fieldId(),fieldId)) throw IotCatalog.bad("套件设备已迁移，请先恢复地块绑定");
+            jdbc.sql("SELECT populate_sim_kit_device(:id)").param("id",id).query(Long.class).single();
             if ("inactive".equals(device.status())) devices.setStatus(id,"active",actor.name());
             if ("retired".equals(device.status())) throw IotCatalog.bad("套件包含退役设备，请在归档中恢复后重试");
             return control(id,"start",new Control("normal",null,null,null),actor);
         }).toList();
+    }
+
+    @Transactional
+    public int clear(long fieldId,IotAccess.Actor actor) {
+        actor.require(IotAccess.Role.ADMIN);
+        actor.checkField(fieldId);
+        lockKit(fieldId);
+        return devices.clearSimulators(fieldId,actor);
+    }
+
+    private void lockKit(long fieldId) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('iot-sim-kit-' || CAST(:id AS text), 0))")
+                .param("id",fieldId).query((rs,n)->true).single();
     }
 
     @Transactional
@@ -128,9 +160,9 @@ class SimulatorService {
         Integer interval=input.settings()==null?null:input.settings().sampleIntervalSeconds();
         PatrolDevice device=devices.create(new DeviceInput(input.deviceType(),serial,input.deviceName(),null,null,
                 input.fieldId(),null,null,null,null,"simulated","simulator",input.installLocation(),null,
-                interval,null,null,input.metricCodes(),null),actor.name());
+                interval,null,null,input.metricCodes(),null,null,null),actor.name());
         if (input.settings()!=null) return configure(device.id(),input.settings(),actor);
-        return new Entry(device,profile(device.id(),false));
+        return entry(device,profile(device.id(),false));
     }
 
     @Transactional
@@ -166,7 +198,7 @@ class SimulatorService {
                 """).param("id",id).param("sample",interval).param("seed",Objects.requireNonNullElse(settings.randomSeed(),profile.randomSeed()))
                 .param("config",json.valueToTree(settings).toString()).update();
         catalog.event(id,device.fieldId(),"simulator_config","保存模拟配置",actor.name(),null);
-        return new Entry(devices.get(id),profile(id,false));
+        return entry(devices.get(id),profile(id,false));
     }
 
     @Transactional
@@ -177,14 +209,16 @@ class SimulatorService {
         actor.checkField(device.fieldId());
         Profile current=profile(id,true);
         if (!"active".equals(device.status()) || !catalog.type(device.deviceType()).enabled()) throw IotCatalog.bad("请先启用设备和设备类型");
-        String scenario=input==null || input.scenario()==null ? current.scenario() : input.scenario();
+        String scenario=!"start".equals(action) || input==null || input.scenario()==null ? current.scenario() : input.scenario();
         if (!SCENARIOS.containsKey(scenario)) throw IotCatalog.bad("模拟场景不存在");
+        if (("start".equals(action) || "resume".equals(action)) && !allowedScenarios(device).contains(scenario))
+            throw IotCatalog.bad("此场景与设备已启用指标不匹配");
         switch (action) {
             case "start" -> {
                 Instant now=Instant.now();
                 long sequence=current.sequence();
                 if (device.deviceSn().startsWith("SIM-KIT-") && sequence==0 && "normal".equals(scenario)) {
-                    warmUp(id,current,now);
+                    warmUp(device,current,now);
                     sequence=15;
                 }
                 setRun(id,"running",scenario,now,current.run(),sequence,0);
@@ -218,19 +252,20 @@ class SimulatorService {
         }
         catalog.event(id,device.fieldId(),"simulator_"+action,"模拟设备 · "+action,actor.name(),
                 json.createObjectNode().put("source","simulated").put("scenario",scenario));
-        return new Entry(devices.get(id),profile(id,false));
+        return entry(devices.get(id),profile(id,false));
     }
 
-    private void warmUp(long id, Profile profile, Instant now) {
+    private void warmUp(PatrolDevice device, Profile profile, Instant now) {
+        long id=device.id();
         var metrics=catalog.capabilities(id);
+        Double capacity=fieldCapacity(device.fieldId());
         Instant end=now.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
         for (int index=1; index<=15; index++) {
             int position=index;
             Instant sampleTime=end.minusSeconds((16L-index)*60);
             var values=new LinkedHashMap<String,Double>();
             for (var metric:metrics) {
-                double center=profile.config().path("metrics").path(metric.code()).path("baseline")
-                        .asDouble(BASELINES.getOrDefault(metric.code(),20d));
+                double center=baseline(metric.code(),profile.config().path("metrics").path(metric.code()),capacity);
                 double variation=center * (1 + .025*Math.sin(position*.43 + (metric.code().hashCode()%7)));
                 values.put(metric.code(),Math.max(metric.recommendedMin()==null?-Double.MAX_VALUE:metric.recommendedMin(),
                         Math.min(metric.recommendedMax()==null?Double.MAX_VALUE:metric.recommendedMax(),variation)));
@@ -288,12 +323,19 @@ class SimulatorService {
         if (!"running".equals(p.status()) || p.nextSampleAt()==null || p.nextSampleAt().isAfter(now)) return;
         var device=devices.get(id);
         if (!"active".equals(device.status())) return;
+        if (!allowedScenarios(device).contains(p.scenario())) {
+            setRun(id,"stopped","normal",null,p.run(),p.sequence(),0);
+            return;
+        }
         boolean offline="device_offline".equals(p.scenario());
         if (!offline) {
             Map<String,Double> samples=new LinkedHashMap<>();
             Map<String,String> quality=new LinkedHashMap<>();
-            for (var metric:catalog.capabilities(id)) {
-                double value=value(metric,p);
+            var enabled=catalog.capabilities(id);
+            Double capacity=enabled.stream().anyMatch(metric -> "soil_moisture_vwc_pct".equals(metric.code()))
+                    ? fieldCapacity(device.fieldId()) : null;
+            for (var metric:enabled) {
+                double value=value(metric,p,capacity);
                 samples.put(metric.code(),value);
                 if (isSpike(metric.code(),p)) quality.put(metric.code(),"suspect");
             }
@@ -322,10 +364,23 @@ class SimulatorService {
         return "spike".equals(p.scenario()) && p.step()==0 && (target.isBlank() || target.equals(key));
     }
 
-    double value(IotCatalog.Metric metric,Profile p) {
+    private Double fieldCapacity(Long id) {
+        if (id==null) return null;
+        return jdbc.sql("SELECT field_capacity_vwc::double precision FROM field WHERE id=:id AND field_capacity_vwc IS NOT NULL")
+                .param("id",id).query(Double.class).optional().orElse(null);
+    }
+
+    static double baseline(String code,JsonNode tuning,Double capacity) {
+        if ("soil_moisture_vwc_pct".equals(code) && capacity!=null) return Math.round(capacity*7.2)/10.0;
+        return tuning.path("baseline").asDouble(BASELINES.getOrDefault(code,20d));
+    }
+
+    double value(IotCatalog.Metric metric,Profile p) { return value(metric,p,null); }
+
+    double value(IotCatalog.Metric metric,Profile p,Double capacity) {
         String key=metric.code();
         JsonNode tuning=p.config().path("metrics").path(key);
-        double baseline=tuning.path("baseline").asDouble(BASELINES.getOrDefault(key,20d));
+        double baseline=baseline(key,tuning,capacity);
         double noise=tuning.path("noise").asDouble(Math.max(0.1,Math.abs(baseline)*0.02));
         double trend=tuning.path("trend").asDouble(0);
         double daily=tuning.path("dailyAmplitude").asDouble(0);
@@ -334,7 +389,7 @@ class SimulatorService {
         int seconds=p.nextSampleAt().atZone(LOCAL_DAY).toLocalTime().toSecondOfDay();
         double result=baseline+(random.nextDouble()*2-1)*noise+trend*step+daily*Math.sin(seconds*2*Math.PI/86400);
         String target=p.config().path("impactMetric").asText("");
-        if (target.isBlank() || target.equals(key)) {
+        if (target.isBlank() || target.equals(key) || List.of("soil_dry","high_temperature","low_battery").contains(p.scenario())) {
             Double amplitude=p.config().path("amplitude").isNumber()?p.config().path("amplitude").doubleValue():null;
             result=switch(p.scenario()) {
                 case "soil_dry" -> key.equals("soil_moisture_vwc_pct")?Math.max(0,result-Math.min(30,step*Objects.requireNonNullElse(amplitude,4d))):result;

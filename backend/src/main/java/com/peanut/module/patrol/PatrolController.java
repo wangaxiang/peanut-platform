@@ -48,6 +48,18 @@ class PatrolController {
         return ApiResult.ok(repository.tasks(fieldId,AuthHttp.fields(request),page));
     }
 
+    @PutMapping("/tasks/{id}")
+    ApiResult<PatrolTask> update(@PathVariable long id, @Valid @RequestBody PatrolService.UpdateTask input,
+            HttpServletRequest request) {
+        return ApiResult.ok(patrol.update(id,input,access.actor(request)));
+    }
+
+    @DeleteMapping("/tasks/{id}")
+    ApiResult<Void> delete(@PathVariable long id, HttpServletRequest request) {
+        patrol.delete(id,access.actor(request));
+        return ApiResult.ok(null);
+    }
+
     @PutMapping("/tasks/{id}/status")
     ApiResult<PatrolTask> status(@PathVariable long id, @RequestBody @Valid TaskStatus input,HttpServletRequest request) {
         AuthHttp.requireField(request,patrol.task(id).fieldId(),true);
