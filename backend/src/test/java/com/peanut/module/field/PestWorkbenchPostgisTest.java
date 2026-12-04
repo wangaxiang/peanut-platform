@@ -9,15 +9,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipInputStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -170,6 +173,103 @@ class PestWorkbenchPostgisTest {
             jdbc.update("DELETE FROM sys_user WHERE username IN (?,?)", adminName, operatorName);
             jdbc.update("DELETE FROM field WHERE id IN (?,?)", field, other);
         }
+    }
+
+    @Test
+    void exportsExpertLabelsAndIncludesMapPointsForBoxlessReviews() throws Exception {
+        long field = field();
+        String adminName = UUID.randomUUID().toString(), operatorName = UUID.randomUUID().toString();
+        try {
+            String admin = token(adminName, "ADMIN", field), operator = token(operatorName, "OPERATOR", field);
+            http.perform(get("/api/pest/dataset/export").header("Authorization", operator)).andExpect(status().isForbidden());
+            http.perform(get("/api/pest/dataset/export")).andExpect(status().isUnauthorized());
+            jdbc.update("UPDATE field SET sow_date=current_date-7 WHERE id=?", field);
+            withExif = false;
+            boxes = A.replace("叶斑病", "锈病");
+            var agreed = upload(field, admin, "36");
+            long agreedId = agreed.required("id").asLong();
+            http.perform(get("/api/pest/detections/{id}", agreedId).header("Authorization", admin))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.agronomicCheck.status").value("caution"))
+                    .andExpect(jsonPath("$.data.agronomicCheck.stage").value("苗期"))
+                    .andExpect(jsonPath("$.data.agronomicCheck.summary").value(org.hamcrest.Matchers.containsString("偏早")));
+            review(agreedId, admin, "agreed", null);
+
+            boxes = A + "," + B;
+            long revised = upload(field, admin, "36").required("id").asLong();
+            review(revised, admin, "revised", "蚜虫");
+            boxes = "";
+            long boxless = upload(field, admin, "36").required("id").asLong();
+            review(boxless, admin, "revised", "蚜虫");
+            http.perform(get("/api/pest/detections").header("Authorization", admin).param("fieldId", Long.toString(field))
+                    .param("pestName", "蚜虫").param("pestType", "insect"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(2));
+            http.perform(get("/api/pest/detections/map").header("Authorization", admin).param("fieldId", Long.toString(field)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(3))
+                    .andExpect(jsonPath("$.data[0].id").value(boxless)).andExpect(jsonPath("$.data[0].confidence").value(org.hamcrest.Matchers.nullValue()));
+
+            boxes = A;
+            long rejected = upload(field, admin, null).required("id").asLong();
+            review(rejected, admin, "rejected", null);
+            long simulated = upload(field, admin, null).required("id").asLong();
+            review(simulated, admin, "agreed", null);
+            jdbc.update("UPDATE pest_detection SET is_simulated=true WHERE id=?", simulated);
+            long missingImage = upload(field, admin, null).required("id").asLong();
+            review(missingImage, admin, "agreed", null);
+            jdbc.update("UPDATE pest_detection SET image_url='/api/pest/images/00000000000000000000000000000000.jpg' WHERE id=?", missingImage);
+            http.perform(get("/api/pest/overview").header("Authorization", admin).param("fieldId", Long.toString(field)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.stats.reviewed_real_count").value(5))
+                    .andExpect(jsonPath("$.data.stats.reviewed_total_count").value(6));
+
+            var zip = exported(admin, false);
+            assertThat(zip.get("classes.txt")).isEqualTo("叶斑病\n锈病\n茎腐病\n白绢病\n蚜虫\n红蜘蛛\n蛴螬\n棉铃虫\n");
+            assertThat(zip.get("data.yaml")).contains("1: 锈病", "train: detection.txt");
+            assertThat(zip.get("labels/" + agreedId + ".txt")).isEqualTo("1 0.295000 0.295000 0.510000 0.510000\n");
+            assertThat(zip.get("labels/" + revised + ".txt").lines()).allMatch(line -> line.startsWith("4 "));
+            assertThat(zip.get("labels/" + rejected + ".txt")).isEmpty();
+            assertThat(zip).containsKey("images/" + boxless + ".jpg").doesNotContainKeys("labels/" + boxless + ".txt",
+                    "images/" + simulated + ".jpg", "images/" + missingImage + ".jpg");
+            assertThat(json.readTree(zip.get("manifest.json")).path("classificationOnly").get(0).path("recordId").asLong())
+                    .isEqualTo(boxless);
+            assertThat(exported(admin, true)).containsKey("images/" + simulated + ".jpg");
+
+            String imageUrl = agreed.required("imageUrl").asText();
+            assertThat(alertNames(agreedId)).containsExactly("锈病");
+            http.perform(delete("/api/pest/detections/{id}", agreedId).header("Authorization", operator)).andExpect(status().isForbidden());
+            http.perform(delete("/api/pest/detections/{id}", agreedId).header("Authorization", admin)).andExpect(status().isOk());
+            assertThat(alertNames(agreedId)).isEmpty();
+            assertThat(imageRoot.resolve("pest/uploads").resolve(imageUrl.substring(imageUrl.lastIndexOf('/') + 1))).doesNotExist();
+        } finally {
+            boxes = A;
+            withExif = false;
+            jdbc.update("DELETE FROM pest_detection WHERE field_id=?", field);
+            jdbc.update("""
+                    DELETE FROM auth_refresh_session WHERE user_id IN (SELECT id FROM sys_user WHERE username IN (?,?))
+                    """, adminName, operatorName);
+            jdbc.update("DELETE FROM sys_user WHERE username IN (?,?)", adminName, operatorName);
+            jdbc.update("DELETE FROM field WHERE id=?", field);
+        }
+    }
+
+    private void review(long id, String admin, String status, String name) throws Exception {
+        var body = json.createObjectNode().put("status", status);
+        if (name != null) body.put("pestName", name);
+        http.perform(post("/api/pest/detections/{id}/expert", id).header("Authorization", admin)
+                .contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isOk());
+    }
+
+    private Map<String, String> exported(String admin, boolean includeSimulated) throws Exception {
+        var request = http.perform(get("/api/pest/dataset/export").header("Authorization", admin)
+                .param("includeSimulated", Boolean.toString(includeSimulated))).andExpect(request().asyncStarted()).andReturn();
+        byte[] bytes = http.perform(asyncDispatch(request)).andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"peanut-pest-active-learning.zip\""))
+                .andReturn().getResponse().getContentAsByteArray();
+        var entries = new LinkedHashMap<String, String>();
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8)) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                entries.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        return entries;
     }
 
     @Test

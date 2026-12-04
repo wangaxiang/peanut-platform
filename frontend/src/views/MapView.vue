@@ -19,7 +19,7 @@ import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMa
 
 import { addMetricScale, mapMotion, useMapPosition } from '../composables/mapNavigation'
 
-const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, dark: Boolean })
+const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, initialPestLayer: Boolean, dark: Boolean })
 const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot'])
 const fields = useFields()
 const auth = useAuthStore()
@@ -152,7 +152,19 @@ const editingEvent = ref(null)
 const eventSaving = ref(false)
 const eventError = ref('')
 const deviceLayer = ref(props.initialDeviceLayer)
-const pestLayer = ref(false)
+const pestLayer = ref(props.initialPestLayer)
+const openPestPopups = new Set()
+let pointerOverPopup = false
+function pestPopupChanged(popup, open) {
+  if (open) {
+    openPestPopups.add(popup)
+    hover.value = null
+  } else openPestPopups.delete(popup)
+}
+function mapPointerOver(event) {
+  pointerOverPopup = Boolean(event.target.closest('.pest-map-marker, .maplibregl-popup'))
+  if (pointerOverPopup) hover.value = null
+}
 let pestMarkers = [], pestRequest = 0
 const deviceLoading = ref(false)
 const deviceNotice = ref('')
@@ -193,7 +205,7 @@ function applyTheme() {
   map.setPaintProperty('field-selected','fill-opacity',theme.value==='standard'?0.39:0)
 }
 function moveHover(event) {
-  if(drawing.value||fieldForm.value||event.originalEvent?.pointerType==='touch') return
+  if(drawing.value||fieldForm.value||openPestPopups.size||pointerOverPopup||event.originalEvent?.pointerType==='touch') return
   const id=event.features[0]?.properties.id
   if(!id) return
   hover.value={id,x:Math.max(8,Math.min(event.point.x+12,mapElement.value.clientWidth-246)),
@@ -421,7 +433,7 @@ watch([mapReady, pestLayer, drawing, fieldForm, () => selected.value?.id], async
   if (!mapReady.value || !pestLayer.value || drawing.value || fieldForm.value) return
   try {
     const rows = await getPestMap(selected.value?.id)
-    if (version === pestRequest) pestMarkers = addPestMarkers(map, rows)
+    if (version === pestRequest) pestMarkers = addPestMarkers(map, rows, pestPopupChanged)
   } catch (error) {
     if (version === pestRequest) {
       pestLayer.value = false
@@ -736,7 +748,8 @@ async function saveEvent(values) {
 
 <template>
   <div class="command-map" :class="{ 'is-dark': dark }">
-    <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}" :class="{ 'field-device-layer': deviceLayer }" aria-label="地块地图">
+    <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}" :class="{ 'field-device-layer': deviceLayer }"
+      aria-label="地块地图" @pointerover="mapPointerOver">
         <div ref="mapElement" class="map-canvas"></div>
         <div ref="orbDock" class="map-orb-dock">
           <button ref="orbTrigger" type="button" class="map-orb-btn" :class="{ 'is-open': toolsOpen }"
@@ -751,7 +764,7 @@ async function saveEvent(values) {
               <path d="M3 12l9 4.5 9-4.5" />
               <path d="M3 16.5 12 21l9-4.5" />
             </svg>
-            <span v-if="hasActiveLayers && (!toolsOpen || pestLayer)" class="map-orb-dot" aria-hidden="true"></span>
+            <span v-if="hasActiveLayers && !toolsOpen" class="map-orb-dot" aria-hidden="true"></span>
           </button>
           <Transition name="map-orb-pop">
             <section v-if="toolsOpen" id="map-toolbox-panel" class="map-orb-panel" role="group" aria-label="地图工具">

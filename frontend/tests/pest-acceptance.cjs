@@ -17,6 +17,9 @@ const docker = (...args) => execFileSync('docker', ['compose', ...args], { cwd: 
 const sql = command => docker('exec', '-T', 'postgres', 'sh', '-ec',
   'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"',
   'sh', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', command)
+const countRows = () => sql([
+  'field', 'farm_event', 'patrol_device', 'patrol_task', 'patrol_flight', 'pest_detection', 'pest_alert_log', 'qa_log',
+].map(table => "SELECT '" + table + "', count(*) FROM " + table).join(' UNION ALL '))
 
 async function until(check, message, timeout = 45000) {
   const end = Date.now() + timeout
@@ -30,6 +33,7 @@ async function until(check, message, timeout = 45000) {
 
 async function run() {
   await mkdir(screenshots, { recursive: true })
+  const rowsBefore = countRows()
   const browser = await chromium.launch({
     executablePath: process.env.PEANUT_TEST_CHROMIUM,
     args: ['--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
@@ -70,10 +74,26 @@ async function run() {
 
     await go('#/pest?fieldId=' + field.id)
     await page.getByRole('heading', { name: '病虫害识别与智能防控' }).waitFor()
+    const badge = page.locator('.notifications-trigger .bp-alert-count')
+    const notificationData = await api('GET', '/iot/notifications?fieldId=' + field.id)
+    const beforeCount = notificationData.alerts.length + notificationData.maintenance.length + (notificationData.pestAlerts?.length ?? 0)
+    await until(async () => Number(await badge.innerText()) === beforeCount, 'Initial bell count mismatch')
+    await btn('模型与训练中心').click()
+    const model = page.getByRole('dialog', { name: '深度学习模型与主动学习中心' })
+    await model.getByText('/app/weights/peanut_pest_v8.pt', { exact: true }).waitFor()
+    await model.locator('.pest-class-grid li').nth(7).waitFor()
+    assert.deepEqual(await model.locator('.pest-class-grid code').allTextContents(), ['0','1','2','3','4','5','6','7'])
+    if (!catalog.ready) await btn('复制三步命令', model).waitFor()
+    await capture('05-model-training-center')
+    await model.locator('.el-drawer__close-btn').click()
     await page.locator('.pest-sample-grid button').filter({ hasText: '叶斑病' }).click()
     await box.first().waitFor()
+    assert.ok(await box.count() >= 2, 'Standard plant sample must have multiple boxes')
     await page.locator('.pest-diagnosis .pest-picture > img').waitFor()
     await page.locator('.pest-diagnosis .pest-advice').first().waitFor()
+    await page.locator('.pest-diagnosis .pest-agronomic[data-prior=caution], .pest-diagnosis .pest-agronomic[data-prior=consistent]').waitFor()
+    await page.locator('.pest-structure').getByText(/^病害 /).waitFor()
+    await until(async () => Number(await badge.innerText()) === beforeCount + 1, 'Bell did not refresh after recognition', 5000)
     demo = (await api('GET', '/pest/detections?fieldId=' + field.id)).content[0]
     assert.equal(demo.simulated, true)
     await page.locator('.pest-diagnosis .pest-box-list button').first().hover()
@@ -96,10 +116,14 @@ async function run() {
     await checkOverlay()
     await page.setViewportSize({ width: 1600, height: 1100 })
 
+    await chooseOption(page, page.getByLabel('全局地块'), '全部地块')
     await btn('AI 深度问诊配药').click()
     const copilot = page.getByRole('dialog', { name: 'Agri-Copilot' })
     await copilot.waitFor()
-    assert.match(await copilot.getByLabel('向农艺副驾驶提问').inputValue(), /演示样本.*叶斑病/)
+    const question = copilot.getByLabel('向农艺副驾驶提问')
+    assert.match(await question.inputValue(), /演示样本.*叶斑病/)
+    assert.ok(await question.evaluate(node => node === document.activeElement))
+    await copilot.getByText('叶斑病与锈病在田间初期症状上如何快速区分？', { exact: true }).waitFor()
     await btn('关闭 Copilot', copilot).click()
     await copilot.waitFor({ state: 'hidden' })
 
@@ -110,6 +134,10 @@ async function run() {
     const file = { name: 'pest-test.png', mimeType: 'image/png', buffer: await image.body() }
     await upload.setInputFiles(file)
     await page.getByAltText('待识别图片预览').waitFor()
+    await page.getByText(file.name, { exact: true }).waitFor()
+    await btn('清除重选').click()
+    await page.getByAltText('待识别图片预览').waitFor({ state: 'hidden' })
+    await upload.setInputFiles(file)
     const submitUpload = () => Promise.all([
       page.waitForResponse(r => new URL(r.url()).pathname === '/api/pest/detect/upload'),
       btn('开始图片识别').click(),
@@ -126,6 +154,8 @@ async function run() {
     await box.first().waitFor()
 
     await btn('预警台账与专家复核').click()
+    await page.getByText('识别时间', { exact: true }).waitFor()
+    await btn('重置筛选').click()
     await btn('诊断详情', page.getByRole('row').filter({ hasText: '演示数据' }).first()).click()
     const detail = page.getByRole('dialog', { name: '诊断详情与专家复核' })
     await detail.getByRole('heading', { name: '预警去重流水' }).waitFor()
@@ -150,21 +180,60 @@ async function run() {
     assert.match(await treat.locator('textarea').inputValue(), /叶斑病/)
     await btn('保存记录', treat).click()
     await detail.getByText('已施药处置', { exact: true }).waitFor()
+    await until(async () => Number(await badge.innerText()) === beforeCount, 'Bell did not refresh after treatment', 5000)
     const events = await api('GET', '/fields/' + field.id + '/events')
     assert.ok(events.content.some(event => event.eventType === 'spray' && event.remark.includes('叶斑病')))
 
-    await go('#/fields?fieldId=' + field.id)
+    await detail.getByRole('link', { name: '地图查看落点' }).click()
+    await page.waitForURL('**/#/fields?fieldId=' + field.id + '&pests=1')
+    await page.locator('.map-orb-dot').waitFor()
     await page.locator('.map-orb-btn').click()
-    await btn('病虫害图层').click()
     assert.equal(await btn('病虫害图层').getAttribute('aria-pressed'), 'true')
+    await page.locator('.map-orb-dot').waitFor({ state: 'hidden' })
+    await page.locator('.map-orb-btn').click()
     await page.locator('.map-orb-dot').waitFor()
     await page.getByRole('button', { name: '病虫害标记 · 叶斑病' }).first().click()
     const popup = page.locator('.pest-map-popup')
     await popup.locator('img').waitFor()
-    assert.match(await popup.innerText(), /置信度 96\.0%/)
+    await popup.hover()
+    assert.equal(await page.locator('.map-hover-card').count(), 0)
+    const popupText = await popup.innerText()
+    assert.ok(demo.detections.some(box => popupText.includes('置信度 ' + (box.confidence * 100).toFixed(1) + '%')))
     await capture('03-map-pest-popup')
-    await popup.getByRole('link', { name: '查看诊断详情' }).click()
+    await popup.getByRole('link', { name: /查看诊断详情/ }).click()
     await detail.getByRole('heading', { name: '影像检视' }).waitFor()
+
+    const correction = await api('POST', '/pest/detect/demo', { fieldId: field.id, demoSample: catalog.demoSamples[1].key, placeOnField: true })
+    sql("UPDATE pest_detection SET detections='[]'::jsonb, is_simulated=false, severity='none', source='manual_upload' WHERE id=" + correction.id + ' AND field_id=' + field.id)
+    await go('#/pest?detectionId=' + correction.id)
+    await detail.getByText('0 个目标', { exact: false }).waitFor()
+    await btn('AI 深度问诊配药', detail).click()
+    await copilot.waitFor()
+    assert.match(await question.inputValue(), /AI 未检出目标/)
+    await btn('关闭 Copilot', copilot).click()
+    await btn('专家复核', detail).click()
+    await chooseOption(page, review.getByLabel('复核结论'), '人工改判')
+    await chooseOption(page, review.getByLabel('改判类别'), '白绢病')
+    await chooseOption(page, review.getByLabel('严重度'), '重度')
+    await btn('保存复核', review).click()
+    await detail.getByText('人工改判：白绢病').waitFor()
+    await btn('AI 深度问诊配药', detail).click()
+    await copilot.waitFor()
+    assert.match(await question.inputValue(), /经专家改判为白绢病/)
+    await btn('关闭 Copilot', copilot).click()
+    await btn('记入打药农事并结案', detail).click()
+    assert.match(await treat.locator('textarea').inputValue(), /白绢病/)
+    await btn('保存记录', treat).click()
+    await detail.getByText('已施药处置', { exact: true }).waitFor()
+    await btn('删除', detail).click()
+    await page.getByText('确认永久删除这条实拍识别记录、原图及关联预警流水？此操作不可恢复', { exact: true }).waitFor()
+    await btn('确认删除').click()
+    await detail.waitFor({ state: 'hidden' })
+    assert.equal(sql('SELECT count(*) FROM pest_detection WHERE id=' + correction.id), '0')
+    const deletedImage = await context.request.get(origin + correction.imageUrl, {
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    })
+    assert.equal(deletedImage.status(), 404)
 
     const task = Number(sql("INSERT INTO patrol_task(field_id,task_name,status) VALUES (" + field.id +
       ",'植保联动验收','paused') RETURNING id"))
@@ -188,6 +257,7 @@ async function run() {
     assert.match(page.url(), /#\/pest\?detectionId=\d+/)
     assert.deepEqual(pageErrors, [])
     if (signedIn) await api('POST', '/auth/logout')
+    if (process.env.PEANUT_E2E_AUTH_BACKEND) await checkAuthenticatedExport(browser)
     console.log('Pest acceptance passed. Screenshots: ' + screenshots)
   } finally {
     try {
@@ -230,9 +300,66 @@ async function run() {
           "); DELETE FROM field WHERE id IN (" + match + '); COMMIT;')
         assert.equal(sql('SELECT count(*) FROM field WHERE id=' + id), '0')
       }
+      assert.equal(countRows(), rowsBefore, 'Business table counts changed during browser acceptance')
+      console.log('Business table counts match before and after acceptance')
     } finally {
       await browser.close()
     }
+  }
+}
+
+async function checkAuthenticatedExport(browser) {
+  const backend = new URL(process.env.PEANUT_E2E_AUTH_BACKEND)
+  assert.equal(backend.hostname, '127.0.0.1', 'Authenticated acceptance requires a loopback test backend')
+  assert.notEqual(backend.port, '8080', 'Authenticated acceptance requires an isolated backend')
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1200 }, acceptDownloads: true })
+  const page = await context.newPage()
+  let field, detection, token
+  const headers = () => ({ 'X-Peanut-Auth': '1', ...(token ? { Authorization: 'Bearer ' + token } : {}) })
+  const api = async (method, path, data) => {
+    const response = await context.request.fetch(new URL('/api' + path, backend).href, { method, data, headers: headers() })
+    const result = await response.json()
+    assert.equal(response.status(), 200, method + ' ' + path + ' ' + result.msg)
+    return result.data
+  }
+  try {
+    await context.route(origin + '/api/**', async route => {
+      const request = new URL(route.request().url())
+      const response = await route.fetch({ url: new URL(request.pathname + request.search, backend).href })
+      await route.fulfill({ response })
+    })
+    assert.equal((await api('GET', '/auth/me')).enabled, true)
+    const credentials = { username: process.env.PEANUT_E2E_USERNAME, password: process.env.PEANUT_E2E_PASSWORD }
+    await page.goto(origin + '/#/pest')
+    await page.getByLabel('用户名').fill(credentials.username)
+    await page.getByLabel('密码').fill(credentials.password)
+    const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login'))
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    token = (await (await login).json()).data.accessToken
+    assert.ok(token)
+    field = await api('POST', '/fields', { name: fixture, geometry: JSON.stringify(geometry), variety: '花育25号', soilType: '沙壤土' })
+    const catalog = await api('GET', '/pest/catalog')
+    detection = await api('POST', '/pest/detect/demo', { fieldId: field.id, demoSample: catalog.demoSamples[0].key })
+    await api('POST', '/pest/detections/' + detection.id + '/expert', { status: 'rejected' })
+    await page.getByRole('button', { name: '模型与训练中心', exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: '深度学习模型与主动学习中心' })
+    await drawer.getByRole('heading', { name: '专家复核主动学习数据集' }).waitFor()
+    await until(async () => (await drawer.locator('.pest-review-counts strong').allTextContents()).join(',') === '0,1', 'Incorrect review counts')
+    await drawer.getByText('包含演示复核样本（仅用于格式联调）', { exact: true }).click()
+    const button = drawer.getByRole('button', { name: '导出 YOLO 训练集 (.zip)' })
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()])
+    assert.equal(download.suggestedFilename(), 'peanut-pest-active-learning.zip')
+    const zip = await readFile(await download.path())
+    assert.equal(zip.subarray(0, 4).toString('hex'), '504b0304')
+    assert.ok(zip.includes(Buffer.from('labels/' + detection.id + '.txt')))
+    await page.screenshot({ path: join(screenshots, '06-admin-dataset-export.png'), fullPage: true })
+    console.log('Authenticated admin ZIP download passed')
+  } finally {
+    try {
+      if (detection) await api('DELETE', '/pest/detections/' + detection.id)
+      if (field) await api('DELETE', '/fields/' + field.id)
+      if (token) await api('POST', '/auth/logout')
+    } finally { await context.close() }
   }
 }
 run().catch(error => { console.error(error); process.exitCode = 1 })

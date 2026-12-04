@@ -1,12 +1,18 @@
 import { client, data } from './client'
 
+export const NOTIFICATIONS_CHANGED = 'peanut:notifications-changed'
+const changed = response => {
+  window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED))
+  return data(response)
+}
+
 export const getPestCatalog = () => client.get('/pest/catalog').then(data)
 export const getPestOverview = fieldId => client.get('/pest/overview', { params: { fieldId } }).then(data)
 export const getPestDetections = params => client.get('/pest/detections', { params }).then(data)
 export const getPestDetail = id => client.get('/pest/detections/' + id).then(data)
 export const getPestMap = fieldId => client.get('/pest/detections/map', { params: { fieldId } }).then(data)
-export const scanPestSample = body => client.post('/pest/detect/demo', body).then(data)
-export const scanPestFlight = id => client.post('/pest/detect/flight/' + id, null, { timeout: 250000 }).then(data)
+export const scanPestSample = body => client.post('/pest/detect/demo', body).then(changed)
+export const scanPestFlight = id => client.post('/pest/detect/flight/' + id, null, { timeout: 250000 }).then(changed)
 export const scanPestImage = (fieldId, file, location) => {
   const form = new FormData()
   form.append('fieldId', fieldId)
@@ -15,13 +21,18 @@ export const scanPestImage = (fieldId, file, location) => {
     form.append('lat', location.lat)
     form.append('lng', location.lng)
   }
-  return client.post('/pest/detect/upload', form, { timeout: 250000 }).then(data)
+  return client.post('/pest/detect/upload', form, { timeout: 250000 }).then(changed)
 }
-export const reviewPest = (id, body) => client.post('/pest/detections/' + id + '/expert', body).then(data)
+export const reviewPest = (id, body) => client.post('/pest/detections/' + id + '/expert', body).then(changed)
 export const treatPest = (id, farmEvent) =>
-  client.post('/pest/detections/' + id + '/treat', { status: 'treated', farmEvent }).then(data)
-export const deletePest = id => client.delete('/pest/detections/' + id).then(data)
-export const clearPestSamples = fieldId => client.delete('/pest/detections/simulated', { params: { fieldId } }).then(data)
+  client.post('/pest/detections/' + id + '/treat', { status: 'treated', farmEvent }).then(changed)
+export const deletePest = id => client.delete('/pest/detections/' + id).then(changed)
+export const clearPestSamples = fieldId => client.delete('/pest/detections/simulated', { params: { fieldId } }).then(changed)
+export const exportPestDataset = includeSimulated => client.get('/pest/dataset/export', {
+  params: { includeSimulated }, responseType: 'blob', timeout: 250000,
+}).then(response => response.data)
+
+export const pestMapLink = fieldId => '#/fields?' + (fieldId ? 'fieldId=' + fieldId + '&' : '') + 'pests=1'
 
 export async function pestImageUrl(path, signal) {
   if (!/^\/api\/pest\/images\/[a-f0-9-]+\.(png|jpg|webp)$/.test(path)) return null

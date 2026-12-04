@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Bell, CircleCheck, FirstAidKit, Tools } from '@element-plus/icons-vue'
 import { getNotifications } from '../api/iot'
-import { pestTime, severity } from '../api/pest'
+import { NOTIFICATIONS_CHANGED, pestTime, severity } from '../api/pest'
 
 const props=defineProps({fieldId:Number,count:Number})
 const host=ref(),trigger=ref(),open=ref(false),pinned=ref(false),data=ref(null),error=ref(false)
@@ -50,12 +50,14 @@ watch(open,value=>{if(value) load()})
 watch(()=>props.fieldId,()=>{ data.value=null; version++; load() })
 onMounted(()=>{
   load()
+  window.addEventListener(NOTIFICATIONS_CHANGED,load)
   document.addEventListener('pointerdown',dismiss)
   document.addEventListener('keydown',escape)
   timer=setInterval(()=>{if(!document.hidden) load()},30000)
 })
 onBeforeUnmount(()=>{
   clearInterval(timer)
+  window.removeEventListener(NOTIFICATIONS_CHANGED,load)
   version++
   document.removeEventListener('pointerdown',dismiss)
   document.removeEventListener('keydown',escape)

@@ -127,8 +127,8 @@ function openFieldCopilot(field) {
 }
 function openPestCopilot({ field, prompt }) {
   if (field) selectMapField(field)
-  copilotDraft.value = { text: prompt, fieldId: field?.id }
   if (!drawer.value?.open) openCopilot()
+  copilotDraft.value = { text: prompt, fieldId: field?.id }
 }
 function closeCopilot() {
   const panel = drawer.value
@@ -166,7 +166,11 @@ const fieldRoute = computed(() => {
   if (hash.value.split('?')[0] !== '#/fields') return {}
   const params = new URLSearchParams(hash.value.split('?')[1])
   const id = params.get('fieldId')
-  return { initialFieldId: /^\d+$/.test(id) ? Number(id) : selectedField.value || undefined, initialDeviceLayer: params.get('devices') === '1' }
+  return {
+    initialFieldId: /^\d+$/.test(id) ? Number(id) : selectedField.value || undefined,
+    initialDeviceLayer: params.get('devices') === '1',
+    initialPestLayer: params.get('pests') === '1',
+  }
 })
 const patrolPage = computed(() => patrolTabs.find(tab => tab.href === hash.value.split('?')[0]))
 function compatibleRoute(value) {

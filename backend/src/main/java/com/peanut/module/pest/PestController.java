@@ -10,6 +10,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.PathResource;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -17,6 +19,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @RestController
 @RequestMapping("/api/pest")
@@ -25,13 +28,29 @@ class PestController {
     private final PestScanService scans;
     private final PestWorkbench workbench;
     private final JdbcClient jdbc;
+    private final PestDatasetExporter dataset;
 
     record Demo(long fieldId, String demoSample, boolean placeOnField) {}
 
-    PestController(PestScanService scans, PestWorkbench workbench, JdbcClient jdbc) {
+    PestController(PestScanService scans, PestWorkbench workbench, JdbcClient jdbc, PestDatasetExporter dataset) {
         this.scans = scans;
         this.workbench = workbench;
         this.jdbc = jdbc;
+        this.dataset = dataset;
+    }
+
+    @GetMapping("/dataset/export")
+    ResponseEntity<StreamingResponseBody> export(HttpServletRequest request,
+            @RequestParam(defaultValue = "false") boolean includeSimulated) {
+        var user = AuthHttp.user(request);
+        if (user == null || !"ADMIN".equals(user.role())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅管理员可导出训练数据");
+        }
+        var fields = AuthHttp.fields(request);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("application/zip"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("peanut-pest-active-learning.zip").build().toString())
+                .body(output -> dataset.write(output, fields, includeSimulated));
     }
 
     @GetMapping("/catalog")

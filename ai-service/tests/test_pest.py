@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,7 +25,11 @@ class PestTests(unittest.TestCase):
             app = FastAPI()
             app.include_router(api.router)
             with TestClient(app) as client:
-                self.assertFalse(client.get("/pest/model-status").json()["ready"])
+                status = client.get("/pest/model-status").json()
+                self.assertFalse(status["ready"])
+                self.assertIsNone(status["metrics"])
+                self.assertIsNone(status["weightFileSizeMb"])
+                self.assertEqual([item["id"] for item in status["classMapping"]], list(range(8)))
                 missing = client.post("/pest/detect")
                 self.assertEqual(missing.status_code, 503)
                 self.assertEqual(missing.json()["detail"]["code"], "MODEL_NOT_CONFIGURED")
@@ -39,13 +44,46 @@ class PestTests(unittest.TestCase):
             with self.subTest(sample=key):
                 result = api.detect(None, key, False)
                 self.assertIs(result["simulated"], True)
-                box, = result["detections"]
-                self.assertEqual((box["name"], box["type"]), (label["name"], label["type"]))
+                boxes = result["detections"]
+                self.assertIn(len(boxes), (2, 3))
+                self.assertEqual(len({box["confidence"] for box in boxes}), len(boxes))
+                area = sum(box["areaRatio"] for box in boxes)
+                if key in {"rust", "southern_blight"}:
+                    self.assertGreaterEqual(area, .20)
+                elif key in {"leaf_spot", "stem_rot", "spider_mite", "grub"}:
+                    self.assertTrue(.05 <= area < .20)
+                else:
+                    self.assertLess(area, .05)
                 with Image.open(io.BytesIO(base64.b64decode(result["imageBase64"]))) as image:
-                    x1, y1, x2, y2 = box["bbox"]
-                    self.assertTrue(0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height)
-                    self.assertEqual(image.size, (result["width"], result["height"]))
-                    self.assertAlmostEqual(box["areaRatio"], (x2-x1)*(y2-y1)/(image.width*image.height))
+                    self.assertEqual(image.size, (640, 480))
+                    for box in boxes:
+                        self.assertEqual((box["name"], box["type"]), (label["name"], label["type"]))
+                        x1, y1, x2, y2 = box["bbox"]
+                        self.assertTrue(0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height)
+                        self.assertAlmostEqual(box["areaRatio"], (x2-x1)*(y2-y1)/(image.width*image.height))
+
+    def test_model_status_reads_valid_metrics_and_ignores_invalid_cards(self):
+        with TemporaryDirectory() as tmp:
+            weights = Path(tmp) / "peanut_pest_v8.pt"
+            weights.write_bytes(b"x" * 1048576)
+            card = weights.with_suffix(".metrics.json")
+            report = dict(modelArch="yolov8s", trainedAt="2026-12-04T10:00:00Z", imgsz=640, epochs=100,
+                          mAP50=.82, mAP50_95=.68, precision=.84, recall=.80,
+                          datasetSummary={"trainImages": 80, "valImages": 10},
+                          perClass=[{"name": label["name"], "ap50": .81} for label in api.LABEL_MAP.values()])
+            app = FastAPI()
+            app.include_router(api.router)
+            with patch.dict(os.environ, {"PEST_MODEL_PATH": str(weights)}), patch.object(api, "load_model"), TestClient(app) as client:
+                card.write_text(json.dumps(report), encoding="utf-8")
+                status = client.get("/pest/model-status").json()
+                self.assertTrue(status["ready"])
+                self.assertEqual(status["weightFileSizeMb"], 1)
+                self.assertEqual(status["metrics"], report)
+                report["perClass"].reverse()
+                card.write_text(json.dumps(report), encoding="utf-8")
+                self.assertIsNone(client.get("/pest/model-status").json()["metrics"])
+                card.write_text("{broken", encoding="utf-8")
+                self.assertIsNone(client.get("/pest/model-status").json()["metrics"])
 
     def test_upload_reads_exif_gps_or_returns_null(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {

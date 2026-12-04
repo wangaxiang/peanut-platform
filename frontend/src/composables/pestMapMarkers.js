@@ -3,7 +3,7 @@ import maplibre from 'maplibre-gl'
 import PestPhoto from '../components/PestPhoto.vue'
 import { percent, pestTime, severity } from '../api/pest'
 
-export function addPestMarkers(map, rows) {
+export function addPestMarkers(map, rows, onPopupChange) {
   const occupied = new Map()
   return rows.filter(row => Number.isFinite(row.lat) && Number.isFinite(row.lng)
     && Math.abs(row.lat) <= 90 && Math.abs(row.lng) <= 180).map(row => {
@@ -18,8 +18,9 @@ export function addPestMarkers(map, rows) {
     button.className = 'pest-map-marker ' + (row.pest_type === 'insect' ? 'insect' : 'disease')
     button.setAttribute('aria-expanded', 'false')
     const host = document.createElement('div')
-    const popup = new maplibre.Popup({ closeButton: true, offset: 18, maxWidth: '230px' }).setDOMContent(host)
+    const popup = new maplibre.Popup({ closeButton: true, offset: 18, maxWidth: '216px', className: 'pest-map-popup-shell' }).setDOMContent(host)
     popup.on('open', () => {
+      onPopupChange(popup, true)
       button.setAttribute('aria-expanded', 'true')
       render(h('article', { class: 'pest-map-popup' }, [
         h(PestPhoto, { path: row.image_url, alt: row.pest_name + '缩略图' }),
@@ -30,10 +31,11 @@ export function addPestMarkers(map, rows) {
         ]),
         h('span', '置信度 ' + percent(row.confidence)),
         h('small', pestTime(row.created_at)),
-        h('a', { href: '#/pest?detectionId=' + row.id }, '查看诊断详情'),
+        h('a', { href: '#/pest?detectionId=' + row.id }, '查看诊断详情 →'),
       ]), host)
     })
     popup.on('close', () => {
+      onPopupChange(popup, false)
       button.setAttribute('aria-expanded', 'false')
       render(null, host)
     })

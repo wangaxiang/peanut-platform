@@ -1,0 +1,14 @@
+# 路径以此文件所在目录为基准，CLI 会解析为绝对路径。
+path: .
+train: images/train
+val: images/val
+test: images/test
+names:
+  0: 叶斑病
+  1: 锈病
+  2: 茎腐病
+  3: 白绢病
+  4: 蚜虫
+  5: 红蜘蛛
+  6: 蛴螬
+  7: 棉铃虫

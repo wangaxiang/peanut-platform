@@ -31,6 +31,10 @@ watch(() => record.value?.id, () => { active.value = null; showBoxes.value = tru
       <div><h2>影像检视</h2><p>{{ boxes.length }} 个目标<span v-if="drawable"> · {{ record.imageWidth }} × {{ record.imageHeight }} px</span></p></div>
       <div class="pest-actions">
         <span v-if="record.simulated" class="pest-badge is-simulated">演示数据</span>
+        <span v-if="record.expertStatus === 'revised' && record.expertPestName" class="pest-badge is-revised">
+          人工改判：{{ record.expertPestName }}
+        </span>
+        <span v-if="record.expertStatus === 'rejected'" class="pest-badge is-ignored">专家已判为误报忽略</span>
         <el-button :icon="showBoxes ? Hide : View" :aria-pressed="showBoxes" :disabled="!drawable || !boxes.length"
           @click="showBoxes = !showBoxes">{{ showBoxes ? '隐藏画框' : '显示画框' }}</el-button>
       </div>
@@ -62,7 +66,7 @@ watch(() => record.value?.id, () => { active.value = null; showBoxes.value = tru
         <small v-if="props.detail.alerts">{{ alerts.has(box.name) ? '首次检出已触发预警' : '24h 内同地块同病害已静默去重' }}</small>
       </button>
     </div>
-    <p v-else class="pest-muted">本次影像未检出已支持的病虫害目标。</p>
+    <p v-else class="pest-muted">{{ record.expertPestName ? '专家根据影像补判了类别。' : 'AI 本次未检出目标，可提交专家补判。' }}</p>
     <section class="pest-prescription">
       <header class="pest-section-head">
         <h2>农艺诊断与施药风控</h2>
@@ -74,6 +78,10 @@ watch(() => record.value?.id, () => { active.value = null; showBoxes.value = tru
         <span v-if="record.expertPestName">改判为 {{ record.expertPestName }}</span>
         <span v-if="record.expertAdvice">{{ record.expertAdvice }}</span>
       </p>
+      <div v-if="detail.agronomicCheck" class="pest-agronomic" :data-prior="detail.agronomicCheck.status">
+        <div><strong>农艺时空先验核验</strong><span class="pest-badge">{{ detail.agronomicCheck.stage }}</span></div>
+        <p>{{ detail.agronomicCheck.summary }}</p>
+      </div>
       <div class="pest-weather-line" :data-weather="detail.sprayWindow?.status">
         <strong>{{ sprayText(detail.sprayWindow) }}</strong>
         <span v-if="detail.sprayWindow?.reasons?.length">{{ detail.sprayWindow.reasons.join(' ') }}</span>
@@ -83,9 +91,9 @@ watch(() => record.value?.id, () => { active.value = null; showBoxes.value = tru
         <p><strong>药剂参考</strong> {{ item.pesticideReference }}</p>
         <small>{{ item.safety }}</small>
       </article>
-      <div v-if="boxes.length" class="pest-actions pest-closure">
+      <div class="pest-actions pest-closure">
         <el-button :icon="ChatDotRound" type="primary" @click="emit('ask', record)">AI 深度问诊配药</el-button>
-        <el-button v-if="writable && record.handlingStatus !== 'treated' && record.expertStatus !== 'rejected'"
+        <el-button v-if="writable && (boxes.length || record.expertPestName) && record.handlingStatus !== 'treated' && record.expertStatus !== 'rejected'"
           :icon="DocumentChecked" @click="emit('treat', detail)">记入打药农事并结案</el-button>
         <el-button v-if="writable" :icon="EditPen" @click="emit('review', record)">专家复核</el-button>
       </div>

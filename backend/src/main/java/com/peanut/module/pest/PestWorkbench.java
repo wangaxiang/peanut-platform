@@ -9,6 +9,7 @@ import com.peanut.module.auth.AuthHttp;
 import com.peanut.module.field.FarmEventRequest;
 import com.peanut.module.field.FarmEventService;
 import com.peanut.module.field.FarmEventType;
+import com.peanut.module.field.FieldService;
 import com.peanut.module.field.FieldWeather;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -20,6 +21,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import org.springframework.dao.DataRetrievalFailureException;
@@ -39,9 +41,11 @@ public class PestWorkbench {
     private static final List<String> SEVERITIES = List.of("none", "low", "medium", "high");
     private static final List<String> STATUSES = List.of("pending", "confirmed", "treated", "ignored");
     private static final List<String> EXPERT = List.of("unreviewed", "agreed", "revised", "rejected");
+    private static final String REVIEWED = "expert_status IN ('agreed','revised','rejected')";
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final FieldWeather weather;
+    private final FieldService fieldService;
     private final FarmEventService events;
     private final PestScanService scans;
     private final Clock clock;
@@ -65,11 +69,12 @@ public class PestWorkbench {
     record Risk(Long fieldId, Double temperatureC, Double humidityPct, Double leafWetnessPct, Double insectCount,
             Double sporeCount, boolean rainForecast, List<String> tips) {}
 
-    PestWorkbench(JdbcClient jdbc, ObjectMapper json, FieldWeather weather, FarmEventService events, PestScanService scans,
+    PestWorkbench(JdbcClient jdbc, ObjectMapper json, FieldWeather weather, FieldService fieldService, FarmEventService events, PestScanService scans,
             Clock clock) {
         this.jdbc = jdbc;
         this.json = json;
         this.weather = weather;
+        this.fieldService = fieldService;
         this.events = events;
         this.scans = scans;
         this.clock = clock;
@@ -105,7 +110,8 @@ public class PestWorkbench {
         condition(where, params, "created_at<=:end", "end", filter.end());
         if (Boolean.FALSE.equals(filter.includeSimulated())) where.append(" AND NOT is_simulated");
         if (filter.pestName() != null || filter.pestType() != null) {
-            where.append(" AND EXISTS (SELECT 1 FROM ").append(BOXES).append(" b WHERE true");
+            where.append(" AND EXISTS (SELECT 1 FROM (SELECT 1) AS source LEFT JOIN LATERAL ")
+                    .append(BOXES).append(" b ON true WHERE (b IS NOT NULL OR p.expert_pest_name IS NOT NULL)");
             condition(where, params, "COALESCE(p.expert_pest_name,b->>'name')=:name", "name", filter.pestName());
             condition(where, params, PEST_TYPE + "=:type", "type", filter.pestType());
             where.append(")");
@@ -128,16 +134,35 @@ public class PestWorkbench {
 
     Map<String, Object> detail(HttpServletRequest request, long id) {
         Detection detection = get(request, id, false, false);
-        var names = new ArrayList<String>();
+        var names = new LinkedHashSet<String>();
         if (detection.expertPestName() != null) names.add(detection.expertPestName());
-        else detection.detections().forEach(box -> names.add(box.path("name").asText()));
+        else if (detection.detections().isArray()) detection.detections().forEach(box -> {
+            if (box.path("name").isTextual() && !box.path("name").asText().isBlank()) names.add(box.path("name").asText());
+        });
         var advice = new ArrayList<JsonNode>();
         if (!names.isEmpty()) scans.catalog().required("labels").forEach(label -> {
             if (names.contains(label.required("name").asText())) advice.add(label);
         });
         var alerts = jdbc.sql("SELECT * FROM pest_alert_log WHERE detection_id=:id ORDER BY created_at DESC,id DESC")
                 .param("id", id).query().listOfRows();
-        return Map.of("detection", detection, "advice", advice, "sprayWindow", weather.sprayWindow(detection.fieldId()), "alerts", alerts);
+        var spray = weather.sprayWindow(detection.fieldId());
+        var field = fieldService.get(detection.fieldId());
+        var current = weather.current(detection.fieldId());
+        var forecast = weather.daily(detection.fieldId(), field.currentGrowthStage(), null).days();
+        boolean rainToday = atLeast(spray.forecastRainMm(), 1) || atLeast(spray.rainProbabilityPct(), 60);
+        boolean rainTomorrow = !forecast.isEmpty() && (atLeast(forecast.getFirst().precipitationMm(), 1)
+                || atLeast(forecast.getFirst().precipitationProbabilityPct(), 60));
+        Double maxConfidence = null;
+        for (JsonNode box : detection.detections()) {
+            JsonNode value = box.path("confidence");
+            if (value.isNumber() && value.asDouble() >= 0 && value.asDouble() <= 1
+                    && (maxConfidence == null || value.asDouble() > maxConfidence)) maxConfidence = value.asDouble();
+        }
+        Double temperature = current != null && "air_temp_c".equals(current.metric()) ? current.value() : null;
+        var check = PestAgronomicCheck.assess(field.currentGrowthStage(), names, maxConfidence, detection.expertStatus(),
+                temperature, current == null ? null : current.humidityPct(), recentMetrics(detection.fieldId()).get("leaf_wetness_pct"),
+                rainToday || rainTomorrow, rainToday && rainTomorrow);
+        return Map.of("detection", detection, "advice", advice, "sprayWindow", spray, "alerts", alerts, "agronomicCheck", check);
     }
 
     Map<String, Object> overview(HttpServletRequest request, Long fieldId) {
@@ -146,7 +171,9 @@ public class PestWorkbench {
                 SELECT count(*) FILTER (WHERE created_at>=now()-interval '7 days'
                     AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS detected_last_7_days,
                     count(*) FILTER (WHERE handling_status IN ('pending','confirmed')
-                        AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS pending_count
+                        AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS pending_count,
+                    count(*) FILTER (WHERE expert_status IN ('agreed','revised','rejected') AND NOT is_simulated) AS reviewed_real_count,
+                    count(*) FILTER (WHERE expert_status IN ('agreed','revised','rejected')) AS reviewed_total_count
                 FROM pest_detection
                 """ + scope.where()).params(scope.params()).query().singleRow();
         var distribution = jdbc.sql("SELECT " + PEST_TYPE + " AS pest_type, count(*) AS count, "
@@ -165,9 +192,7 @@ public class PestWorkbench {
         return response;
     }
 
-    private Risk risk(long field, FieldWeather.SprayWindow spray) {
-        var current = weather.current(field);
-        var forecast = weather.daily(field, null, null);
+    private Map<String, Double> recentMetrics(long field) {
         var metrics = jdbc.sql("""
                 SELECT DISTINCT ON (key) key,(sample->>'value')::double precision AS value
                 FROM patrol_device d CROSS JOIN LATERAL jsonb_each(d.latest_metrics) AS m(key,sample)
@@ -179,6 +204,13 @@ public class PestWorkbench {
                 """).param("field", field).query((rs, n) -> Map.entry(rs.getString(1), rs.getDouble(2))).list();
         Map<String, Double> values = new LinkedHashMap<>();
         metrics.forEach(metric -> values.put(metric.getKey(), metric.getValue()));
+        return values;
+    }
+
+    private Risk risk(long field, FieldWeather.SprayWindow spray) {
+        var current = weather.current(field);
+        var forecast = weather.daily(field, null, null);
+        var values = recentMetrics(field);
         Double leaf = values.get("leaf_wetness_pct"), insects = values.get("insect_count"), spores = values.get("spore_count");
         Double temp = current != null && "air_temp_c".equals(current.metric()) ? current.value() : null;
         Double humidity = current == null ? null : current.humidityPct();
@@ -209,11 +241,20 @@ public class PestWorkbench {
                     (b->>'areaMu')::double precision AS area_mu,
                     CASE WHEN jsonb_typeof(b->'confidence')='number' THEN (b->>'confidence')::double precision END AS confidence,
                     p.image_url,p.created_at
-                FROM pest_detection p CROSS JOIN LATERAL
-                """ + BOXES + " b " + scope.where() + """
+                FROM pest_detection p LEFT JOIN LATERAL (
+                    SELECT item AS b FROM
+                """ + BOXES + """
+                     item
+                    ORDER BY CASE WHEN jsonb_typeof(item->'confidence')='number'
+                        THEN (item->>'confidence')::double precision END DESC NULLS LAST
+                    LIMIT CASE WHEN p.expert_pest_name IS NOT NULL AND p.source<>'flight' THEN 1 END
+                ) boxes ON true
+                """ + scope.where() + """
                 AND p.handling_status<>'ignored' AND p.expert_status<>'rejected'
                 AND p.location_lat IS NOT NULL AND p.location_lng IS NOT NULL
-                AND (p.source<>'flight' OR jsonb_typeof(b->'geoLocation')='object')
+                AND (b IS NOT NULL OR p.expert_pest_name IS NOT NULL)
+                AND (p.source<>'flight' OR jsonb_typeof(b->'geoLocation')='object'
+                     OR (b IS NULL AND p.expert_pest_name IS NOT NULL))
                 AND p.created_at>=now()-make_interval(days=>:days)
                 ORDER BY p.created_at DESC,p.id DESC
                 """).params(scope.params()).param("days", days).query().listOfRows();
@@ -239,11 +280,7 @@ public class PestWorkbench {
         if ("revised".equals(review.status()) && review.pestName() == null) throw bad("请选择改判类别");
         if (review.pestName() != null) {
             if (!"revised".equals(review.status())) throw bad("仅改判时填写病虫害名称");
-            boolean known = false;
-            for (JsonNode label : scans.catalog().required("labels")) {
-                known |= review.pestName().equals(label.required("name").asText());
-            }
-            if (!known) throw bad("未知病虫害名称");
+            if (!PestDatasetExporter.CLASSES.contains(review.pestName())) throw bad("未知病虫害名称");
         }
         jdbc.sql("""
                 UPDATE pest_detection SET expert_status=:status,expert_pest_name=:name,expert_advice=:advice,
@@ -285,8 +322,15 @@ public class PestWorkbench {
     @Transactional
     public String delete(HttpServletRequest request, long id) {
         Detection item = get(request, id, true, true);
-        return jdbc.sql("DELETE FROM pest_detection WHERE id=:id AND is_simulated RETURNING image_url").param("id", item.id())
-                .query(String.class).optional().orElseThrow(() -> bad("仅支持删除演示识别记录"));
+        return jdbc.sql("DELETE FROM pest_detection WHERE id=:id RETURNING image_url").param("id", item.id())
+                .query(String.class).single();
+    }
+
+    List<Detection> reviewedAfter(List<Long> fields, boolean includeSimulated, long after) {
+        var scope = scope(fields);
+        return jdbc.sql("SELECT * FROM pest_detection" + scope.where() + " AND " + REVIEWED
+                + (includeSimulated ? "" : " AND NOT is_simulated") + " AND id>:after ORDER BY id LIMIT 100")
+                .params(scope.params()).param("after", after).query(this::row).list();
     }
 
     public List<String> deleteSimulated(HttpServletRequest request, Long fieldId) {

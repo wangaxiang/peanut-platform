@@ -17,6 +17,8 @@ from rasterio.warp import transform
 from pyproj import Geod
 
 from .catalog import LABEL_MAP, SAMPLES
+from .demo import specimen
+from .metrics import read_metrics
 
 router = APIRouter(prefix="/pest", tags=["Pest"])
 MODEL_LOCK = Lock()
@@ -34,7 +36,11 @@ def demo_enabled():
 @router.get("/model-status")
 def model_status():
     path = model_path()
-    configured = path.is_file()
+    try:
+        weight_size = path.stat().st_size if path.is_file() else None
+    except OSError:
+        weight_size = None
+    configured = weight_size is not None
     ready = False
     error = "MODEL_NOT_CONFIGURED"
     if configured:
@@ -45,6 +51,8 @@ def model_status():
         except Exception:
             error = "MODEL_INVALID"
     return dict(ready=ready, configured=configured, error=error, demoMode=demo_enabled(), labels=list(LABEL_MAP.values()),
+                weightFileSizeMb=round(weight_size / 1024**2, 4) if configured else None,
+                metrics=read_metrics(path), classMapping=[dict(id=i, name=label["name"]) for i, label in LABEL_MAP.items()],
                 demoSamples=[dict(key=k, name=v["name"]) for k, v in SAMPLES.items()])
 
 
@@ -81,33 +89,10 @@ def infer(image):
                 if box[2] > box[0] and box[3] > box[1]]
 
 
-def demo_image(label):
-    image = Image.new("RGB", (640, 480), "#30291d")
-    draw = ImageDraw.Draw(image)
-    draw.line((320, 430, 320, 95), fill="#799659", width=12)
-    for x, y in [(95, 85), (325, 85), (100, 235), (325, 235)]:
-        draw.ellipse((x, y, x + 215, y + 140), fill="#457535", outline="#84a45f", width=3)
-        draw.line((x + 12, y + 73, x + 202, y + 64), fill="#7f9c50", width=3)
-    i = label["id"]
-    if i in (0, 1, 4, 5):
-        color = {0: "#543225", 1: "#df7634", 4: "#202a10", 5: "#d5483d"}[i]
-        for x, y in [(400, 133), (449, 128), (431, 166), (474, 155)]:
-            r = 15 if i < 2 else 8
-            draw.ellipse((x-r, y-r, x+r, y+r), fill=color, outline="#ebc96f", width=2)
-        box = [385, 113, 490, 182]
-    elif i in (2, 3):
-        draw.ellipse((299, 350, 337, 429), fill="#26180f" if i == 2 else "#eee4d0")
-        if i == 3:
-            for x, y in [(301, 376), (319, 399), (325, 358), (301, 416)]:
-                draw.ellipse((x, y, x+8, y+8), fill="#9b5430")
-        box = [299, 350, 338, 430]
-    else:
-        x, y = (455, 393) if i == 6 else (444, 305)
-        draw.arc((x-49, y-35, x+49, y+35), 15, 292,
-                 fill="#f2ddab" if i == 6 else "#b4c457", width=17)
-        draw.ellipse((x+34, y+8, x+49, y+24), fill="#995635")
-        box = [x-50, y-36, x+50, y+36]
-    return image, [detection(label, 0.96, box, image.size)]
+def demo_image(sample_key):
+    image, regions = specimen(sample_key)
+    return image, [detection(SAMPLES[sample_key], score, list(box), image.size)
+                   for score, box in zip((0.94, 0.86, 0.79), regions)]
 
 
 def gps(image):
@@ -139,10 +124,10 @@ def result(image, boxes, simulated, **metadata):
 def detect(file: UploadFile | None = File(None), demo_sample: str | None = Form(None),
            demo_mode: bool = Form(False)):
     if demo_sample is not None or demo_mode or demo_enabled():
-        label = SAMPLES.get(demo_sample if demo_sample is not None else "leaf_spot")
-        if label is None:
+        sample = demo_sample if demo_sample is not None else "leaf_spot"
+        if sample not in SAMPLES:
             raise HTTPException(422, "Unknown demo_sample")
-        image, boxes = demo_image(label)
+        image, boxes = demo_image(sample)
         png = BytesIO()
         image.save(png, format="PNG")
         return result(image, boxes, True, imageBase64=base64.b64encode(png.getvalue()).decode("ascii"))
