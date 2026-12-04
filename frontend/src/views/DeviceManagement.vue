@@ -227,12 +227,14 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
       </div>
     </dl>
     <section class="monitor-panel iot-registry">
-      <div class="workbench-section-head">
+      <div class="workbench-section-head iot-registry-head">
         <nav class="workbench-tabs" aria-label="设备来源">
           <button v-for="[value,label] in modes" :key="value" type="button" :aria-pressed="mode===value" @click="selectMode(value)">{{ label }} <span v-if="value==='retired'&&stats" class="archive-count">{{ stats.retired }}</span></button>
         </nav>
-        <span class="monitor-muted">{{ count }} 台设备</span>
-        <ElSwitch v-if="!archived" v-model="hideRetired" active-text="隐藏已退役" />
+        <div class="iot-registry-meta">
+          <span class="monitor-muted">{{ count }} 台设备</span>
+          <ElSwitch v-if="!archived" v-model="hideRetired" active-text="隐藏已退役" />
+        </div>
       </div>
       <div class="iot-filters">
         <el-input v-model="filters.keyword" aria-label="搜索设备" placeholder="按名称或序列号搜索" clearable />
@@ -290,12 +292,12 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
               <td data-label="连接状态"><span class="flight-tag" :class="{ done:row.online }">{{ row.online?(row.accessMode==='simulated'?'模拟上报中':'在线'):(row.lastSeenAt?'离线':'待连接') }}</span>
                 <small>{{ deviceStatuses[row.status] }} · {{ formatTime(row.lastSeenAt) }}</small><DeviceHealthTag :device="row" /></td>
               <td data-label="电量／信号">{{ row.batteryPct==null?'—':row.batteryPct+'%' }} ／ {{ row.signalStrengthPct==null?'—':row.signalStrengthPct+'%' }}</td>
-              <td data-label="操作">
-                <div v-if="isIotAdmin&&row.status==='active'" class="device-row-actions">
-                  <el-button v-if="row.accessMode==='simulated'" link type="primary" @click="simulator=row">模拟沙盒</el-button>
-                  <el-button v-else-if="row.protocol==='mqtt'" link type="primary" @click="guide=row">接入配置</el-button>
+              <td data-label="操作" class="device-action-cell">
+                <div class="device-table-actions">
+                  <button v-if="isIotAdmin&&row.status==='active'&&row.accessMode==='simulated'" type="button" class="action-pill is-sim" @click="simulator=row">模拟沙盒</button>
+                  <button v-else-if="isIotAdmin&&row.status==='active'&&row.protocol==='mqtt'" type="button" class="action-pill is-real" @click="guide=row">接入配置</button>
+                  <DeviceLifecycleActions :device="row" compact @edit="open(row)" @changed="refresh" @removed="removed(row.id)" />
                 </div>
-                <DeviceLifecycleActions :device="row" @edit="open(row)" @changed="refresh" @removed="removed(row.id)" />
               </td>
             </tr>
           </tbody>

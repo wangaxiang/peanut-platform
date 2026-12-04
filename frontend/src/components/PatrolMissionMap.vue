@@ -90,7 +90,7 @@ onBeforeUnmount(()=>{resize?.disconnect();map?.remove()})
     <aside v-if="ndvi && flight?.ndviTileUrl" class="mission-ndvi-key" aria-label="NDVI 长势图例">
       <strong>NDVI 长势</strong>
       <div class="mission-ndvi-band" aria-hidden="true"></div>
-      <div class="mission-ndvi-grades"><span>胁迫 &lt;0.30</span><span>中等 0.30–&lt;0.60</span><span>良好 ≥0.60</span></div>
+      <div class="mission-ndvi-grades"><span>胁迫 &lt;0.3</span><span>中等 0.3–0.6</span><span>良好 ≥0.6</span></div>
       <label for="ndvi-opacity">不透明度 <b>{{ opacity }}%</b></label>
       <el-slider id="ndvi-opacity" v-model="opacity" :show-tooltip="false" aria-label="NDVI 不透明度" />
     </aside>
@@ -101,8 +101,8 @@ onBeforeUnmount(()=>{resize?.disconnect();map?.remove()})
 <style scoped>
 .mission-ndvi-key { position:absolute; z-index:1; left:13px; bottom:36px; width:min(250px,calc(100% - 26px)); padding:11px 14px 7px; border:1px solid #6ee7b344; border-radius:13px; background:#0c1c15ed; color:#f5fbf7; font-size:.76rem; font-variant-numeric:tabular-nums; }
 .mission-ndvi-band { height:6px; margin-block:6px; border-radius:8px; background:linear-gradient(90deg,#dc3a35 33.3%,#e9b631 33.3% 66.6%,#309e58 66.6%); }
-.mission-ndvi-grades,.mission-ndvi-key label { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; }
-.mission-ndvi-key label { margin-top:8px; }
+.mission-ndvi-grades { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:4px; text-align:center; white-space:nowrap; font-size:.72rem; }
+.mission-ndvi-key label { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:8px; }
 .mission-ndvi-key :deep(.el-slider) { --el-slider-main-bg-color:#8ae4a9; }
 @media (max-width: 1280px) { .mission-ndvi-key { bottom:auto; top:72px; } }
 </style>

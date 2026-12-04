@@ -201,9 +201,11 @@ async function createReport() {
 .growth-report-ready { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:12px 16px; border:1px solid #c8e2d2; border-radius:14px; background:#eaf5ee; color:#124b35; }
 .growth-report-ready > div { margin-inline-end:auto; display:grid; gap:4px; }
 .growth-report-ready span { font-size:.8rem; }
-.growth-report-ready a { padding:8px 13px; border-radius:999px; font-weight:700; text-decoration:none; transition:transform 140ms ease; }
+.growth-report-ready a { padding:8px 15px; border-radius:999px; font-weight:700; text-decoration:none; transition:transform 140ms ease, background 140ms ease; }
 .growth-report-ready a:active { transform:scale(.97); }
-.report-open { background:#156144; color:white; }
-.report-download { border:1px solid #90b7a0; color:#124b35; }
+.growth-report-ready a.report-open { background:#156144; color:#fff !important; border:1px solid #156144; }
+.growth-report-ready a.report-open:hover { background:#1d7a56; border-color:#1d7a56; }
+.growth-report-ready a.report-download { background:#fff; border:1px solid #90b7a0; color:#124b35 !important; }
+.growth-report-ready a.report-download:hover { background:#f3faf6; }
 @media (prefers-reduced-motion:reduce) { .growth-report-ready a { transition:none; } }
 </style>

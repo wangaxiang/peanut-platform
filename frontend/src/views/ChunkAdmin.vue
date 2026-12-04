@@ -227,7 +227,6 @@ function imported({ written, skipped }) {
           <el-option v-for="(label,value) in formats" :key="value" :label="label" :value="value" />
         </el-select>
         <el-button native-type="submit" :icon="Search" :loading="loading">搜索</el-button>
-        <el-button v-if="checked.length" type="danger" plain :disabled="deleting" @click="removeBatch">删除所选 {{ checked.length }} 篇</el-button>
       </form>
     </div>
     <div v-if="selectedDocument" class="studio-toolbar">
@@ -289,6 +288,13 @@ function imported({ written, skipped }) {
       <el-pagination v-if="total > 20" size="small" layout="prev, pager, next" :page-size="20"
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
+    <Transition name="workbench">
+      <aside v-if="view === 'documents' && checked.length" class="device-batch-bar" aria-label="文档批量操作">
+        <strong>已选 {{ checked.length }} 篇文档</strong>
+        <el-button type="danger" plain :loading="deleting" @click="removeBatch">批量删除所选</el-button>
+        <el-button link :disabled="deleting" @click="checked = []">清除选择</el-button>
+      </aside>
+    </Transition>
     <section v-if="!needsKey && view === 'chunks'" class="chunk-panel" aria-label="知识片段列表">
       <div class="chunk-table-wrap workbench-scroll">
         <table class="chunk-table">
@@ -360,6 +366,10 @@ function imported({ written, skipped }) {
 .document-identity small { display: block; margin-top: 2px; color: #586b64; }
 .document-icon { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border-radius: 10px; background: #eaf4ee; color: #156144; }
 .document-date, .document-actions { white-space: nowrap; }
+.knowledge-admin .chunk-panel { padding: 0; border-radius: 16px; border: 1px solid #e5ece8; background: #fff; overflow: hidden; }
+.knowledge-admin .chunk-panel .workbench-scroll { border: 0; border-radius: 0; }
+.knowledge-admin .chunk-table caption { padding: 14px 18px 10px; }
+.knowledge-admin .chunk-panel .el-pagination { padding: 10px 18px 14px; }
 .knowledge-admin .document-table { table-layout: fixed; min-inline-size: 900px; }
 .document-selection-col { width: 58px; }
 .document-count-col { width: 72px; }

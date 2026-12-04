@@ -43,6 +43,16 @@
 .workbench-section-head h2,.workbench-section-head h3 { margin:0; }
 .device-workbench .device-stat-grid { margin:0; }
 .device-workbench .iot-registry { display:grid; gap:12px; }
+.device-workbench .iot-registry-head { padding:14px 16px 0; margin:0; flex-wrap:wrap; }
+.device-workbench .iot-registry-meta { display:flex; align-items:center; gap:14px; }
+.device-workbench .device-action-cell { white-space:nowrap; }
+.device-workbench .device-table-actions { display:inline-flex; align-items:center; flex-wrap:nowrap; gap:10px; }
+.device-workbench .action-pill { display:inline-flex; align-items:center; padding:4px 10px; border-radius:999px; border:1px solid transparent; font:inherit; font-size:.82rem; font-weight:650; cursor:pointer; white-space:nowrap; transition:transform 130ms ease, background 130ms ease; }
+.device-workbench .action-pill:active { transform:scale(.97); }
+.device-workbench .action-pill.is-sim { background:#f3ecff; border-color:#dfd0fb; color:#6d28d9; }
+.device-workbench .action-pill.is-sim:hover { background:#e9dcff; }
+.device-workbench .action-pill.is-real { background:#e8f5ee; border-color:#c6e3d3; color:#156144; }
+.device-workbench .action-pill.is-real:hover { background:#d8eee2; }
 .device-workbench .device-row-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .device-workbench .device-row-actions .el-button { margin:0; }
 .device-workbench .text-button { min-height:30px; text-align:left; }
@@ -153,6 +163,14 @@
 .device-retired-row { color:#606866; background:#f1f3f2; }
 .mission-task-actions { display:flex; flex-wrap:wrap; gap:6px; }
 .mission-task-actions .el-button { margin:0; }
+.flight-meta-tags { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:6px; }
+.flight-card-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.flight-pill { display:inline-flex; align-items:center; padding:4px 11px; border-radius:999px; border:1px solid #d4e3da; background:#fff; color:#234e3b; font:inherit; font-size:.8rem; font-weight:650; cursor:pointer; transition:transform 130ms ease, background 130ms ease; }
+.flight-pill:hover { background:#edf6f0; }
+.flight-pill:active { transform:scale(.97); }
+.flight-pill.is-primary { background:#156144; border-color:#156144; color:#fff; }
+.flight-pill.is-primary:hover { background:#1d7a56; }
+.flight-pill[aria-pressed="true"] { background:#fef3c7; border-color:#e5b961; color:#854d0e; }
 .ndvi-compare { padding:14px; margin-bottom:12px; overflow-x:auto; }
 .ndvi-compare h2 { margin:0; }
 .ndvi-compare table { width:100%; border-collapse:collapse; text-align:left; }

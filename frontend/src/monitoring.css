@@ -53,8 +53,8 @@
 .iot-page select, .patrol-task-dialog select { padding: 7px 10px; border: 1px solid #cddbd1; border-radius: 6px; background: white; color: inherit; }
 .iot-filter-button { color: var(--forest); border: 1px solid #cddbd1; border-radius: 6px; background: #fff; padding: 7px 10px; }
 .iot-column-toggle, .iot-form-row label { font-size: .86rem; }
-.iot-sim-badge { display: inline-block !important; color: #7c3aed !important; background: #f4edff; border-radius: 4px;
-  font-size: .75rem; font-weight: 650; padding: 3px 6px; white-space: nowrap; }
+.iot-sim-badge { display: inline-block !important; color: #6d28d9 !important; background: #f3ecff; border-radius: 999px;
+  font-size: .74rem; font-weight: 650; padding: 2px 8px; white-space: nowrap; }
 .iot-steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
 .iot-steps span { border: 1px solid #e1e8e1; border-radius: 8px; padding: 6px; color: #64736a; }
 .iot-steps [aria-current] { color: #1d684d; font-weight: 700; background: #e4f2e8; }
@@ -300,7 +300,7 @@
 .ops-filters, .ops-secondary, .ops-cards, .ops-triple, .ops-split { display: grid; gap: 14px; }
 .ops-filters { grid-template-columns: repeat(auto-fit,minmax(min(100%,165px),1fr)); padding: 14px; margin: 14px 0; }
 .ops-filters label { display: grid; gap: 5px; min-width: 0; font-size: .88rem; font-weight: 600; }
-.ops-filters select, .ops-drawer select, .ops-drawer input:not([type=checkbox]), .ops-drawer textarea {
+.ops-filters select, .ops-drawer select, .ops-drawer input:not([type=checkbox]):not(.el-input__inner), .ops-drawer textarea:not(.el-textarea__inner) {
   min-height: 34px; min-width: 0; max-width: 100%; padding: 6px 9px; border: 1px solid #cbd5e1;
   border-radius: 6px; background: white; color: #182230;
 }

@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Bell, CircleCheck, Tools } from '@element-plus/icons-vue'
 import { getNotifications } from '../api/iot'
 
@@ -7,6 +7,13 @@ const props=defineProps({fieldId:Number,count:Number})
 const host=ref(),trigger=ref(),open=ref(false),pinned=ref(false),data=ref(null),error=ref(false)
 let version=0, timer
 const time=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
+const alertTotal = computed(() => data.value ? data.value.alerts.length : (props.count ?? 0))
+const maintenanceTotal = computed(() => data.value ? data.value.maintenance.length : 0)
+const badgeCount = computed(() => {
+  if (data.value) return alertTotal.value + maintenanceTotal.value
+  return props.count ?? null
+})
+const badgeTone = computed(() => alertTotal.value > 0 ? 'alert' : maintenanceTotal.value > 0 ? 'maintenance' : 'clear')
 function dueText(value) {
   const days=(Date.parse(value)-Date.now())/86400000
   return days<=0 ? '定检逾期 · 超 '+Math.max(1,Math.ceil(-days))+' 天' : '定检临期 · 剩 '+Math.ceil(days)+' 天'
@@ -38,11 +45,12 @@ function escape(event) {
   }
 }
 watch(open,value=>{if(value) load()})
-watch(()=>props.fieldId,()=>{ data.value=null; version++; if(open.value) load() })
+watch(()=>props.fieldId,()=>{ data.value=null; version++; load() })
 onMounted(()=>{
+  load()
   document.addEventListener('pointerdown',dismiss)
   document.addEventListener('keydown',escape)
-  timer=setInterval(()=>{if(open.value&&!document.hidden) load()},30000)
+  timer=setInterval(()=>{if(!document.hidden) load()},30000)
 })
 onBeforeUnmount(()=>{
   clearInterval(timer)
@@ -56,7 +64,7 @@ onBeforeUnmount(()=>{
   <div ref="host" class="notifications-host" @pointerenter="$event.pointerType==='mouse'&&(open=true)" @pointerleave="leave">
     <button ref="trigger" class="bp-control notifications-trigger" type="button" aria-label="告警与维保待办"
       :aria-expanded="open" aria-controls="notification-preview" @click="toggle">
-      <Bell aria-hidden="true" /><span v-if="count!==null&&count!==undefined" class="bp-alert-count">{{ count }}</span>
+      <Bell aria-hidden="true" /><span v-if="badgeCount!==null&&badgeCount!==undefined" class="bp-alert-count" :data-tone="badgeTone">{{ badgeCount }}</span>
     </button>
     <Transition name="notifications">
       <section v-if="open" id="notification-preview" class="notifications-card" aria-label="实时告警与维保待办">
@@ -86,6 +94,8 @@ onBeforeUnmount(()=>{
 <style scoped>
 .notifications-host { position:relative; }
 .notifications-trigger { border-radius:999px; }
+.notifications-trigger .bp-alert-count[data-tone="maintenance"] { color:#92400e; background:#fef3c7; }
+.notifications-trigger .bp-alert-count[data-tone="clear"] { color:#4a5c55; background:#edf2ef; }
 .notifications-card { position:absolute; z-index:12; right:0; top:calc(100% + 4px); width:min(450px,calc(100vw - 24px)); padding:14px; color:var(--botanical-ink); background:var(--el-bg-color,#fff); border:1px solid var(--botanical-line); border-radius:16px; box-shadow:0 10px 30px #16382724; font-size:.85rem; }
 .notifications-card::before { content:''; position:absolute; inset:-6px 0 auto; height:6px; }
 .notifications-card header { display:flex; justify-content:space-between; gap:10px; }

@@ -113,17 +113,22 @@ watch(page,loadPanel)
 
 <template>
   <main class="monitor-page ops-page">
-    <header class="monitor-header">
-      <div><h1>{{ row?.deviceName || '设备详情' }}</h1><p v-if="row">
-        {{ row.deviceTypeName }} · {{ row.deviceSn }}
-        <span v-if="row.accessMode==='simulated'" class="iot-sim-badge">模拟数据</span>
-      </p></div>
-      <div v-if="row" class="iot-actions">
-        <DeviceHealthTag :device="row" />
-        <DeviceLifecycleActions :device="row" drawer @edit="editing=true" @changed="changed" @removed="removed" />
-        <el-button v-if="writable&&row.status==='active'&&row.accessMode==='simulated'" @click="sandbox=row">模拟沙盒</el-button>
-        <el-button v-if="isIotAdmin&&row.status==='active'&&row.protocol==='mqtt'" @click="guide=row">实机 MQTT 向导</el-button>
+    <header class="monitor-header device-detail-header">
+      <div class="device-header-top">
+        <div>
+          <div class="device-title-row">
+            <h1>{{ row?.deviceName || '设备详情' }}</h1>
+            <DeviceHealthTag v-if="row" :device="row" />
+            <span v-if="row?.accessMode==='simulated'" class="iot-sim-badge">模拟数据</span>
+          </div>
+          <p v-if="row">{{ row.deviceTypeName }} · {{ row.deviceSn }}</p>
+        </div>
+      </div>
+      <div v-if="row" class="iot-actions device-header-bar">
+        <el-button v-if="writable&&row.status==='active'&&row.accessMode==='simulated'" type="primary" @click="sandbox=row">模拟沙盒</el-button>
+        <el-button v-if="isIotAdmin&&row.status==='active'&&row.protocol==='mqtt'" type="primary" @click="guide=row">实机 MQTT 向导</el-button>
         <el-button @click="plate=true">生成田间设备铭牌</el-button>
+        <DeviceLifecycleActions :device="row" drawer compact @edit="editing=true" @changed="changed" @removed="removed" />
       </div>
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }} <el-button @click="refresh">重试</el-button></p>
@@ -182,19 +187,21 @@ watch(page,loadPanel)
           <details><summary>设备能力</summary><ul><li v-for="metric in detail.capabilities" :key="metric.code">{{ metric.displayName }} · {{ metric.canonicalUnit }}</li></ul></details>
         </div>
       </section>
-      <section class="monitor-panel device-detail">
-        <h2>周期维保健康度</h2>
-        <dl class="device-facts">
+      <section class="monitor-panel device-detail device-maintenance-card">
+        <div class="device-card-head">
+          <h2>周期维保健康度</h2>
+          <div class="device-detail-extras">
+            <el-button v-if="writable" type="primary" :loading="inspectionBusy" @click="inspectNow">一键完成例行定检</el-button>
+            <el-button plain @click="tab='maintenance'">查看维护工单</el-button>
+          </div>
+        </div>
+        <dl class="device-facts device-maintenance-facts">
           <div><dt>定检周期</dt><dd>{{ row.maintenanceIntervalDays>0 ? row.maintenanceIntervalDays+' 天' : '周期提醒已关闭' }}</dd></div>
           <div><dt>上次维护</dt><dd>{{ row.lastMaintenanceAt ? formatTime(row.lastMaintenanceAt) : '尚无维护记录' }}</dd></div>
           <div><dt>下次维护</dt><dd>{{ row.nextMaintenanceAt ? formatTime(row.nextMaintenanceAt) : '尚未安排' }}
             <DeviceHealthTag :device="row" maintenance-only show-scheduled /></dd></div>
           <div><dt>未结工单</dt><dd>{{ detail.maintenance.active }} <span v-if="detail.maintenance.overdue">（逾期 {{ detail.maintenance.overdue }}）</span></dd></div>
         </dl>
-        <div class="device-detail-extras">
-          <el-button v-if="writable" type="primary" :loading="inspectionBusy" @click="inspectNow">一键完成例行定检</el-button>
-          <el-button plain @click="tab='maintenance'">查看维护工单</el-button>
-        </div>
       </section>
       </div>
       <section v-if="detail.field||positions.length" class="monitor-panel ops-section">
@@ -267,15 +274,22 @@ watch(page,loadPanel)
 </template>
 
 <style scoped>
-.device-overview-cards { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); }
-.device-overview-cards > section:nth-child(2) { grid-area:1/2/span 2/3; }
-.device-overview-cards h2 { font-size:1rem; margin:0 0 8px; }
+.device-detail-header { flex-direction:column; align-items:stretch; gap:12px; margin-bottom:16px; }
+.device-title-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:4px; }
+.device-title-row h1 { margin:0; font-size:clamp(1.3rem, 2.4vw, 1.65rem); }
+.device-header-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding-top:10px; border-top:1px solid #e5ece8; }
+.device-overview-cards { display:grid; gap:14px; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:stretch; }
+.device-overview-cards h2 { font-size:1rem; margin:0 0 10px; }
 .device-overview-cards .device-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .device-overview-cards .device-facts :is(dt,dd) { overflow-wrap:anywhere; }
-.device-overview-cards .device-detail-extras { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.device-maintenance-card { grid-column:1 / -1; }
+.device-card-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+.device-card-head h2 { margin:0; }
+.device-maintenance-facts { grid-template-columns:repeat(4,minmax(0,1fr)) !important; }
+.device-overview-cards .device-detail-extras { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .device-overview-cards .device-detail-extras .el-button { margin:0; }
-@media(max-width:680px) {
+@media(max-width:760px) {
   .device-overview-cards { grid-template-columns:1fr; }
-  .device-overview-cards > section:nth-child(2) { grid-area:auto; }
+  .device-maintenance-facts { grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
 }
 </style>

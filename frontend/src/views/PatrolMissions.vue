@@ -322,10 +322,14 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
               <span class="flight-tag" :class="{done:flight.status==='done'}">{{ statuses[flight.status] }}</span>
               <p>{{ formatTime(flight.startTime??flight.createdAt) }} · {{ flight.fieldName }}</p>
               <p v-if="flight.droneName || flight.droneSn">执飞 · {{ flight.droneName || flight.droneSn }}</p>
-              <el-tag v-if="Number.isFinite(flight.ndviStats?.mean)" size="small" type="success" round>NDVI {{ flight.ndviStats.mean.toFixed(2) }}</el-tag>
-              <SimulationBadge v-if="flight.droneSn?.startsWith('SIM-')" />
-              <el-button v-if="flight.ndviTileUrl" link type="primary" @click="chooseFlight(flight,true)">查看长势</el-button>
-              <el-button v-if="canCompare(flight)" link :aria-pressed="comparison.some(row=>row.id===flight.id)" @click="toggleComparison(flight)">{{ comparison.some(row=>row.id===flight.id)?'移出对比':'加入 NDVI 对比' }}</el-button>
+              <div class="flight-meta-tags">
+                <el-tag v-if="Number.isFinite(flight.ndviStats?.mean)" size="small" type="success" round>NDVI {{ flight.ndviStats.mean.toFixed(2) }}</el-tag>
+                <SimulationBadge v-if="flight.droneSn?.startsWith('SIM-')" />
+              </div>
+              <div v-if="flight.ndviTileUrl || canCompare(flight)" class="flight-card-actions">
+                <button v-if="flight.ndviTileUrl" type="button" class="flight-pill is-primary" @click="chooseFlight(flight,true)">查看长势</button>
+                <button v-if="canCompare(flight)" type="button" class="flight-pill" :aria-pressed="comparison.some(row=>row.id===flight.id)" @click="toggleComparison(flight)">{{ comparison.some(row=>row.id===flight.id)?'移出对比':'加入对比' }}</button>
+              </div>
             </li>
           </ol>
           <p v-if="!(view==='tasks'?tasks:flights).length" class="monitor-muted">暂无{{ view==='tasks'?'巡田任务':'飞行记录' }}。</p>

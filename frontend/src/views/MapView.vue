@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Aim, Box, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
+import { Aim, Box, Close, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
@@ -24,11 +24,35 @@ const auth = useAuthStore()
 const canWrite = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
 const canDelete = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
 const mapElement = ref(null)
-const toolbar = ref(null), panelTop = ref(88), showLabels = ref(true)
+const orbDock = ref(null), orbTrigger = ref(null), toolsOpen = ref(false)
+const panelTop = ref(80), showLabels = ref(true)
 const query = ref(''), results = ref([]), searching = ref(false), searchMessage = ref('')
 const center = ref(null), region = ref('')
-let toolbarObserver, regionTimer, regionRequest = 0, regionKey
+let mapResizeObserver, regionTimer, regionRequest = 0, regionKey
 const { locatePosition, positionMessage, positionPending } = useMapPosition(() => map)
+const hasActiveLayers = computed(() => deviceLayer.value || theme.value !== 'standard' || props.dark || !showLabels.value)
+
+function toggleTools() {
+  toolsOpen.value = !toolsOpen.value
+}
+function closeTools(restoreFocus = false) {
+  if (!toolsOpen.value) return
+  toolsOpen.value = false
+  if (restoreFocus) orbTrigger.value?.focus()
+}
+function dismissTools(event) {
+  if (toolsOpen.value && !orbDock.value?.contains(event.target)) closeTools()
+}
+function handleToolsKeydown(event) {
+  if (toolsOpen.value && event.key === 'Escape') {
+    event.stopPropagation()
+    closeTools(true)
+  }
+}
+function runLocatePosition() {
+  closeTools()
+  locatePosition()
+}
 
 function updateCenter() {
   center.value = map.getCenter().wrap()
@@ -46,11 +70,11 @@ function updateRegion() {
   regionTimer = setTimeout(async () => {
     try {
       const place = await lookupRegion(Number(lng.toFixed(2)), Number(lat.toFixed(2)))
-      if (request === regionRequest) region.value = place?.label || '行政区暂无'
+      if (request === regionRequest) region.value = place?.label || ''
     } catch {
       if (request === regionRequest) {
         regionKey = null
-        region.value = '行政区暂不可用'
+        region.value = ''
       }
     }
   }, 800)
@@ -58,6 +82,7 @@ function updateRegion() {
 
 function jumpToPlace(longitude, latitude) {
   results.value = []
+  closeTools()
   map.flyTo({ center: [longitude, latitude], zoom: 14, duration: mapMotion() })
 }
 
@@ -91,6 +116,7 @@ async function findPlace() {
 }
 
 function resetView() {
+  closeTools()
   if (selected.value) return locate(selected.value)
   const bounds = new maplibregl.LngLatBounds()
   for (const field of fields.mapRows) {
@@ -294,12 +320,12 @@ onMounted(() => {
     addMetricScale(map)
     map.on('move', updateCenter)
     map.on('moveend', updateRegion)
-    toolbarObserver = new ResizeObserver(() => {
-      if (toolbar.value) panelTop.value = toolbar.value.offsetTop + toolbar.value.offsetHeight + 10
-      map.resize()
-    })
-    toolbarObserver.observe(toolbar.value)
-    toolbarObserver.observe(mapElement.value)
+    map.on('click', () => closeTools())
+    map.on('dragstart', () => closeTools())
+    mapResizeObserver = new ResizeObserver(() => map.resize())
+    mapResizeObserver.observe(mapElement.value)
+    document.addEventListener('pointerdown', dismissTools, true)
+    document.addEventListener('keydown', handleToolsKeydown)
     draw = new MapboxDraw({ displayControlsDefault: false })
     map.addControl(draw, 'top-right')
     map.on('load', () => {
@@ -388,7 +414,9 @@ onBeforeUnmount(() => {
   clearTimeout(keywordTimer)
   clearTimeout(regionTimer)
   regionRequest++
-  toolbarObserver?.disconnect()
+  mapResizeObserver?.disconnect()
+  document.removeEventListener('pointerdown', dismissTools, true)
+  document.removeEventListener('keydown', handleToolsKeydown)
   clearInterval(metricsTimer)
   metricsRequest++
   deviceRequest++
@@ -466,6 +494,7 @@ function changePage(value) {
 
 function startDrawing() {
   if (!mapReady.value || fieldForm.value) return
+  closeTools()
   if (!redrawingBoundary.value) {
     closeDetails()
     editing.value = null
@@ -688,37 +717,68 @@ async function saveEvent(values) {
   <div class="command-map" :class="{ 'is-dark': dark }">
     <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}" :class="{ 'field-device-layer': deviceLayer }" aria-label="地块地图">
         <div ref="mapElement" class="map-canvas"></div>
-        <div ref="toolbar" class="command-map-tools" role="group" aria-label="地图工具">
-          <div class="command-map-stat"><MapLocation aria-hidden="true" /><span>地块总数 <strong>{{ fields.stats?.totalCount ?? '—' }}</strong> 块</span></div>
-          <div class="command-map-stat"><span>种植面积 <strong>{{ formattedArea }}</strong> 亩</span></div>
-          <button class="map-primary" type="button" :disabled="!mapReady || drawing || fieldForm" v-if="!auth.enabled || auth.user?.role === 'ADMIN'" @click="startDrawing">
-            <Plus aria-hidden="true" /> 绘制地块
+        <div ref="orbDock" class="map-orb-dock">
+          <button ref="orbTrigger" type="button" class="map-orb-btn" :class="{ 'is-open': toolsOpen }"
+            :aria-expanded="toolsOpen" aria-controls="map-toolbox-panel"
+            :title="toolsOpen ? '收起地图工具箱' : '展开地图工具箱'"
+            :aria-label="toolsOpen ? '收起地图工具箱' : '展开地图工具箱'"
+            @click="toggleTools">
+            <Close v-if="toolsOpen" aria-hidden="true" />
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 3 7.5 12 12l9-4.5L12 3Z" />
+              <path d="M3 12l9 4.5 9-4.5" />
+              <path d="M3 16.5 12 21l9-4.5" />
+            </svg>
+            <span v-if="hasActiveLayers && !toolsOpen" class="map-orb-dot" aria-hidden="true"></span>
           </button>
-          <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
-            @click="deviceLayer = !deviceLayer"><Box aria-hidden="true" /> 设备图层</button>
-          <button type="button" :aria-pressed="dark" @click="emit('toggle-theme')">
-            <component :is="dark ? Sunny : Moon" aria-hidden="true" />{{ dark ? '浅色地图' : '暗绿指挥模式' }}
-          </button>
-          <button type="button" :disabled="!mapReady" :aria-pressed="showLabels" @click="showLabels = !showLabels">
-            <MapLocation aria-hidden="true" /> 地名路网
-          </button>
-          <button type="button" :disabled="!mapReady || positionPending" @click="locatePosition">
-            <Location aria-hidden="true" /> 我的位置
-          </button>
-          <button type="button" :disabled="!mapReady" @click="resetView"><Aim aria-hidden="true" /> 回到地块</button>
-          <form class="map-search" role="search" @submit.prevent="findPlace">
-            <el-input v-model="query" maxlength="100" clearable aria-label="地点或经纬度" placeholder="地点 / 经度, 纬度"
-              @update:model-value="results = []; searchMessage = ''" />
-            <button type="submit" aria-label="搜索地点" :disabled="!mapReady || searching || !query.trim()"><Search aria-hidden="true" /></button>
-            <div v-if="results.length" class="map-search-results" aria-label="地点搜索结果">
-              <button v-for="place in results" :key="place.label + place.longitude + place.latitude" type="button"
-                @click="jumpToPlace(place.longitude, place.latitude)">{{ place.label }}</button>
-            </div>
-          </form>
-          <div class="map-themes" role="group" aria-label="地图专题">
-            <button v-for="(item,key) in themes" :key="key" type="button" :aria-pressed="theme===key"
-              :disabled="!mapReady" @click="theme=key">{{ item.label }}</button>
-          </div>
+          <Transition name="map-orb-pop">
+            <section v-if="toolsOpen" id="map-toolbox-panel" class="map-orb-panel" role="group" aria-label="地图工具">
+              <div class="map-orb-head">
+                <div class="map-orb-stats">
+                  <span class="command-map-stat"><MapLocation aria-hidden="true" />地块 <strong>{{ fields.stats?.totalCount ?? '—' }}</strong> 块</span>
+                  <span class="command-map-stat">面积 <strong>{{ formattedArea }}</strong> 亩</span>
+                </div>
+                <button class="map-primary map-orb-draw" type="button" :disabled="!mapReady || drawing || fieldForm"
+                  v-if="!auth.enabled || auth.user?.role === 'ADMIN'" @click="startDrawing">
+                  <Plus aria-hidden="true" /> 绘制地块
+                </button>
+              </div>
+              <form class="map-search" role="search" @submit.prevent="findPlace">
+                <el-input v-model="query" maxlength="100" clearable aria-label="地点或经纬度" placeholder="搜索地点 / 输入经度, 纬度"
+                  @update:model-value="results = []; searchMessage = ''" />
+                <button type="submit" aria-label="搜索地点" :disabled="!mapReady || searching || !query.trim()"><Search aria-hidden="true" /></button>
+                <div v-if="results.length" class="map-search-results" aria-label="地点搜索结果">
+                  <button v-for="place in results" :key="place.label + place.longitude + place.latitude" type="button"
+                    @click="jumpToPlace(place.longitude, place.latitude)">{{ place.label }}</button>
+                </div>
+              </form>
+              <div class="map-orb-section">
+                <span class="map-orb-label">图层与定位</span>
+                <div class="map-orb-grid">
+                  <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
+                    @click="deviceLayer = !deviceLayer"><Box aria-hidden="true" /> 设备图层</button>
+                  <button type="button" :disabled="!mapReady" :aria-pressed="showLabels" @click="showLabels = !showLabels">
+                    <MapLocation aria-hidden="true" /> 地名路网
+                  </button>
+                  <button type="button" :aria-pressed="dark" @click="emit('toggle-theme')">
+                    <component :is="dark ? Sunny : Moon" aria-hidden="true" />{{ dark ? '浅色地图' : '暗绿指挥' }}
+                  </button>
+                  <button type="button" :disabled="!mapReady || positionPending" @click="runLocatePosition">
+                    <Location aria-hidden="true" /> 我的位置
+                  </button>
+                  <button type="button" :disabled="!mapReady" @click="resetView"><Aim aria-hidden="true" /> 回到地块</button>
+                </div>
+              </div>
+              <div class="map-orb-section">
+                <span class="map-orb-label">地图专题</span>
+                <div class="map-themes" role="group" aria-label="地图专题">
+                  <button v-for="(item,key) in themes" :key="key" type="button" :aria-pressed="theme===key"
+                    :disabled="!mapReady" @click="theme=key">{{ item.label }}</button>
+                </div>
+              </div>
+            </section>
+          </Transition>
         </div>
         <FieldList :fields="fields.rows" :metrics="mapMetrics" :selected-id="selected?.id" :loading="fields.loading"
           :total="fields.total" :page="page" v-model:keyword="keyword"
@@ -726,7 +786,6 @@ async function saveEvent(values) {
         <div class="map-caption map-region">
           <span class="map-dot"></span><span>{{ region || basemapName }}</span>
           <span v-if="center">{{ center.lng.toFixed(5) }}, {{ center.lat.toFixed(5) }}</span>
-          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>
         </div>
         <p v-if="positionMessage || searchMessage" class="map-position-message" role="status">{{ searchMessage || positionMessage }}</p>
         <div v-if="deviceLoading || deviceNotice || deviceError" class="field-device-tools">
@@ -767,16 +826,82 @@ async function saveEvent(values) {
 </template>
 
 <style scoped>
-.command-map .command-map-tools { max-width:calc(100% - 66px); }
-.map-search { position:relative; display:flex; gap:4px; flex:0 1 232px; min-width:0; }
-.map-search-results { position:absolute; top:calc(100% + 6px); right:0; z-index:1; display:grid; gap:4px; width:min(330px,80vw); padding:6px; border-radius:12px; background:var(--command-frost); box-shadow:0 6px 18px #123b2b38; }
-.map-search-results button { text-align:left; }
+.map-orb-dock { position:absolute; top:18px; left:18px; z-index:7; }
+.map-orb-btn {
+  position:relative; width:48px; height:48px; border-radius:50%; padding:0;
+  display:grid; place-items:center; cursor:pointer;
+  color:#f4fcf7; background:linear-gradient(145deg, #1d7a56, #114c35);
+  border:1.5px solid rgba(255, 255, 255, 0.34);
+  box-shadow:0 10px 26px rgba(10, 35, 24, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  transition:transform 170ms ease, box-shadow 170ms ease;
+}
+.map-orb-btn svg { width:21px; height:21px; }
+.map-orb-btn:hover { transform:translateY(-1px) scale(1.06); box-shadow:0 14px 30px rgba(10, 35, 24, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.28); }
+.map-orb-btn:active { transform:scale(0.95); }
+.map-orb-btn.is-open { box-shadow:0 0 0 4px rgba(21, 97, 68, 0.24), 0 10px 26px rgba(10, 35, 24, 0.38); }
+.map-orb-dot {
+  position:absolute; top:2px; right:2px; width:10px; height:10px; border-radius:50%;
+  background:#f59e0b; border:2px solid #fff; box-shadow:0 1px 4px rgba(0, 0, 0, 0.28);
+}
+.map-orb-panel {
+  position:absolute; top:58px; left:0; width:min(412px, calc(100vw - 36px));
+  max-height:calc(100dvh - 175px); overflow-y:auto;
+  display:grid; gap:12px; padding:14px; border-radius:18px;
+  color:var(--command-ink); background:var(--command-frost); border:1px solid var(--command-line);
+  box-shadow:0 16px 40px rgba(10, 31, 22, 0.3); backdrop-filter:blur(14px);
+  transform-origin:top left;
+}
+.map-orb-panel button {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  min-height:36px; padding:6px 10px; border-radius:10px;
+  border:1px solid var(--command-line); color:var(--command-ink); background:transparent;
+  font-size:13px; font-weight:600; cursor:pointer;
+  transition:transform 150ms ease, background 150ms ease, opacity 150ms ease;
+}
+.map-orb-panel button svg { width:15px; height:15px; flex:0 0 15px; }
+.map-orb-panel button:hover:not(:disabled) { background:rgba(98, 184, 139, 0.14); }
+.map-orb-panel button:active:not(:disabled) { transform:scale(0.97); }
+.map-orb-panel button:disabled { opacity:0.46; cursor:default; }
+.map-orb-panel button[aria-pressed=true] { background:rgba(21, 97, 68, 0.14); border-color:rgba(21, 97, 68, 0.42); color:#125139; }
+.map-orb-panel .map-primary { background:#156144; border-color:#156144; color:#fff; }
+.map-orb-panel .map-primary:hover:not(:disabled) { background:#1d7a56; }
+.map-orb-head {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding-bottom:10px; border-bottom:1px solid var(--command-line);
+}
+.map-orb-stats { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
+.map-orb-stats .command-map-stat { padding:0; font-size:12.5px; white-space:nowrap; }
+.map-orb-stats .command-map-stat strong { font-size:15px; }
+.map-orb-draw { flex:0 0 auto; white-space:nowrap; padding:6px 12px; }
+.map-orb-section { display:grid; gap:7px; }
+.map-orb-label { font-size:11.5px; font-weight:700; letter-spacing:0.04em; color:var(--command-muted); }
+.map-orb-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; }
+.map-search { position:relative; display:flex; gap:6px; width:100%; min-width:0; }
+.map-search > button[type=submit] { flex:0 0 38px; padding:0; }
+.map-search-results {
+  position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:3;
+  display:grid; gap:4px; max-height:200px; overflow-y:auto; padding:6px;
+  border-radius:12px; border:1px solid var(--command-line);
+  background:var(--command-frost); box-shadow:0 10px 26px rgba(12, 42, 30, 0.28); backdrop-filter:blur(12px);
+}
+.map-search-results button { justify-content:flex-start; text-align:left; }
+.map-themes { display:flex; flex-wrap:wrap; gap:6px; }
+.map-themes button { flex:0 0 auto; white-space:nowrap; border-radius:999px; min-height:32px; padding:4px 11px; font-size:12.5px; }
+.command-map.is-dark .map-orb-btn {
+  border-color:rgba(110, 231, 183, 0.45);
+  box-shadow:0 10px 26px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(110, 231, 183, 0.16);
+}
+.command-map.is-dark .map-orb-panel button[aria-pressed=true] {
+  background:rgba(110, 231, 183, 0.22); border-color:rgba(110, 231, 183, 0.46); color:#eafff2;
+}
+.map-orb-pop-enter-active, .map-orb-pop-leave-active {
+  transition:opacity 180ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.map-orb-pop-enter-from, .map-orb-pop-leave-to { opacity:0; transform:translateY(-6px) scale(0.94); }
 .map-region { gap:6px; font-variant-numeric:tabular-nums; white-space:nowrap; max-width:calc(100% - 36px); }
 .map-region span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; }
 .map-region a { color:inherit; font-size:.68rem; }
 .map-position-message { position:absolute; bottom:80px; left:18px; z-index:4; margin:0; max-width:calc(100% - 36px); padding:8px 12px; border-radius:12px; background:var(--command-frost); color:var(--command-ink); }
-.map-themes { display:flex; flex-wrap:nowrap; max-width:100%; overflow-x:auto; gap:5px; }
-.map-themes button { flex:none; white-space:nowrap; border-radius:999px; }
 .command-map .map-key { inset:auto auto 48px 18px; flex-wrap:wrap; max-width:calc(100% - 36px); border-radius:14px; gap:6px 12px; }
 .command-map .map-key i { flex:none; margin-inline-end:4px; border:1px solid var(--command-line); }
 .map-hover-card { position:absolute; z-index:4; pointer-events:none; width:234px; padding:9px 11px; border:1px solid var(--command-line);
@@ -785,12 +910,12 @@ async function saveEvent(values) {
 .map-hover-enter-active,.map-hover-leave-active { transition:opacity 140ms ease,transform 140ms ease; }
 .map-hover-enter-from,.map-hover-leave-to { opacity:0; transform:translateY(4px); }
 @media (max-width:900px) {
+  .map-orb-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .command-map .map-key { left:9px; bottom:55px; max-width:calc(100% - 18px); }
   .map-region { bottom:24px; }
-  .map-search { flex:1 1 100%; }
   .map-search :deep(input) { font-size:16px; min-height:44px; }
 }
 @media (prefers-reduced-motion:reduce) {
-  .map-hover-enter-active,.map-hover-leave-active { transition:none; }
+  .map-hover-enter-active,.map-hover-leave-active,.map-orb-pop-enter-active,.map-orb-pop-leave-active { transition:none; }
 }
 </style>
