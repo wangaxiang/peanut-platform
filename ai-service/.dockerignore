@@ -6,5 +6,8 @@ rag/**/__pycache__/
 !ndvi_processor/
 !ndvi_processor/**
 ndvi_processor/**/__pycache__/
+!pest_detection/
+!pest_detection/**
+pest_detection/**/__pycache__/
 !iot_writer.py
 !Dockerfile

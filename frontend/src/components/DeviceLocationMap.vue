@@ -7,11 +7,11 @@ import { addDeviceMarkers, removeDeviceMarkers } from './deviceMapMarkers'
 import MapNavigationButtons from './MapNavigationButtons.vue'
 import { addMetricScale, mapMotion, useMapPosition } from '../composables/mapNavigation'
 
-const props=defineProps({fields:{type:Array,required:true},devices:{type:Array,required:true},selectedId:Number,pickable:Boolean})
+const props=defineProps({fields:{type:Array,required:true},devices:{type:Array,required:true},selectedId:Number,pickable:Boolean,pickedLocation:Object})
 const emit=defineEmits(['select','pick'])
 const canvas=ref()
 const failure=ref(false)
-let map,observer,ready=false,markers=[],signature,homeBounds
+let map,observer,ready=false,markers=[],signature,homeBounds,pickedMarker
 const { locatePosition, positionMessage, positionPending } = useMapPosition(() => map)
 function resetView() {
   if (!ready) return
@@ -40,6 +40,13 @@ function update() {
 function select() {
   for(const {button,row} of markers) button.setAttribute('aria-pressed',String(row.id===props.selectedId))
 }
+function showPickedLocation() {
+  pickedMarker?.remove()
+  if (ready && props.pickedLocation) {
+    pickedMarker = new maplibre.Marker({ color: '#156144' })
+      .setLngLat([props.pickedLocation.lng, props.pickedLocation.lat]).addTo(map)
+  }
+}
 onMounted(()=>{
   try {
     map=new maplibre.Map({
@@ -55,19 +62,20 @@ onMounted(()=>{
     })
     map.addControl(new maplibre.NavigationControl({showCompass:false}))
     addMetricScale(map)
-    map.on('load',()=>{ready=true;update()})
+    map.on('load',()=>{ready=true;update();showPickedLocation()})
     map.on('click',({lngLat})=>{if(props.pickable) emit('pick',lngLat)})
     observer=new ResizeObserver(()=>map.resize())
     observer.observe(canvas.value)
   } catch { failure.value=true }
 })
 watch([()=>props.fields,()=>props.devices],update)
+watch(()=>props.pickedLocation, showPickedLocation)
 watch(()=>props.selectedId,()=>{
   select()
   const target=markers.find(({row})=>row.id===props.selectedId)
   if(target&&!map.getBounds().contains(target.marker.getLngLat())) map.jumpTo({center:target.marker.getLngLat()})
 })
-onBeforeUnmount(()=>{observer?.disconnect();removeDeviceMarkers(markers);map?.remove()})
+onBeforeUnmount(()=>{observer?.disconnect();pickedMarker?.remove();removeDeviceMarkers(markers);map?.remove()})
 </script>
 
 <template>

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, watch } from 'vue'
 
-const props = defineProps({ modelValue: Boolean, event: Object, defaults: Object, saving: Boolean, error: String })
+const props = defineProps({ modelValue: Boolean, event: Object, defaults: Object, saving: Boolean, error: String, fixedType: String })
 const emit = defineEmits(['update:modelValue', 'submit'])
 const types = [
   { value: 'sow', label: '播种', unit: 'kg' },
@@ -50,12 +50,13 @@ function submit() {
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" :title="event ? '编辑农事' : '记录农事'" width="min(480px, calc(100vw - 32px))"
+  <el-dialog :model-value="modelValue" :title="fixedType === 'spray' ? '记录打药农事' : event ? '编辑农事' : '记录农事'" width="min(480px, calc(100vw - 32px))"
+    :class="{ 'pest-spray-dialog': fixedType === 'spray' }"
     :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" append-to-body
     @update:model-value="emit('update:modelValue', $event)">
     <form class="dialog-form" @submit.prevent="submit">
       <label for="event-type">事件类型 <span class="required">*</span></label>
-      <el-select id="event-type" v-model="values.eventType" placeholder="选择事件类型" @change="selectType">
+      <el-select id="event-type" v-model="values.eventType" placeholder="选择事件类型" :disabled="!!fixedType" @change="selectType">
         <el-option v-for="type in types" :key="type.value" :label="type.label" :value="type.value" />
       </el-select>
       <label for="event-date">农事日期 <span class="required">*</span></label>

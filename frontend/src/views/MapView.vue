@@ -1,12 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Aim, Box, Close, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
+import { Aim, Box, Close, FirstAidKit, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
 import { basemapName, imagery, labels, labelLayer } from '../api/basemap'
 import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, getMapMetrics, lookupRegion, searchPlaces, updateEvent, updateField } from '../api/fields'
 import { getDeviceMap } from '../api/iot'
+import { getPestMap, pestError } from '../api/pest'
+import { addPestMarkers } from '../composables/pestMapMarkers'
 import { useAuthStore } from '../stores/auth'
 import { useFields } from '../stores/fields'
 import FarmEventForm from '../components/FarmEventForm.vue'
@@ -30,7 +32,7 @@ const query = ref(''), results = ref([]), searching = ref(false), searchMessage 
 const center = ref(null), region = ref('')
 let mapResizeObserver, regionTimer, regionRequest = 0, regionKey
 const { locatePosition, positionMessage, positionPending } = useMapPosition(() => map)
-const hasActiveLayers = computed(() => deviceLayer.value || theme.value !== 'standard' || props.dark || !showLabels.value)
+const hasActiveLayers = computed(() => deviceLayer.value || pestLayer.value || theme.value !== 'standard' || props.dark || !showLabels.value)
 
 function toggleTools() {
   toolsOpen.value = !toolsOpen.value
@@ -150,6 +152,8 @@ const editingEvent = ref(null)
 const eventSaving = ref(false)
 const eventError = ref('')
 const deviceLayer = ref(props.initialDeviceLayer)
+const pestLayer = ref(false)
+let pestMarkers = [], pestRequest = 0
 const deviceLoading = ref(false)
 const deviceNotice = ref('')
 const deviceError = ref('')
@@ -410,6 +414,21 @@ watch(keyword, () => {
   }, 230)
 })
 watch([mapReady, deviceLayer, drawing, fieldForm, () => selected.value?.id], loadDevices)
+watch([mapReady, pestLayer, drawing, fieldForm, () => selected.value?.id], async () => {
+  const version = ++pestRequest
+  pestMarkers.forEach(marker => marker.remove())
+  pestMarkers = []
+  if (!mapReady.value || !pestLayer.value || drawing.value || fieldForm.value) return
+  try {
+    const rows = await getPestMap(selected.value?.id)
+    if (version === pestRequest) pestMarkers = addPestMarkers(map, rows)
+  } catch (error) {
+    if (version === pestRequest) {
+      pestLayer.value = false
+      ElMessage.error(pestError(error, '病虫害图层暂不可用'))
+    }
+  }
+})
 onBeforeUnmount(() => {
   clearTimeout(keywordTimer)
   clearTimeout(regionTimer)
@@ -420,6 +439,8 @@ onBeforeUnmount(() => {
   clearInterval(metricsTimer)
   metricsRequest++
   deviceRequest++
+  pestRequest++
+  pestMarkers.forEach(marker => marker.remove())
   removeDeviceMarkers(deviceMarkers)
   map?.remove()
 })
@@ -730,7 +751,7 @@ async function saveEvent(values) {
               <path d="M3 12l9 4.5 9-4.5" />
               <path d="M3 16.5 12 21l9-4.5" />
             </svg>
-            <span v-if="hasActiveLayers && !toolsOpen" class="map-orb-dot" aria-hidden="true"></span>
+            <span v-if="hasActiveLayers && (!toolsOpen || pestLayer)" class="map-orb-dot" aria-hidden="true"></span>
           </button>
           <Transition name="map-orb-pop">
             <section v-if="toolsOpen" id="map-toolbox-panel" class="map-orb-panel" role="group" aria-label="地图工具">
@@ -758,6 +779,8 @@ async function saveEvent(values) {
                 <div class="map-orb-grid">
                   <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
                     @click="deviceLayer = !deviceLayer"><Box aria-hidden="true" /> 设备图层</button>
+                  <button type="button" :aria-pressed="pestLayer" :disabled="!mapReady || drawing || fieldForm"
+                    @click="pestLayer = !pestLayer"><FirstAidKit aria-hidden="true" /> 病虫害图层</button>
                   <button type="button" :disabled="!mapReady" :aria-pressed="showLabels" @click="showLabels = !showLabels">
                     <MapLocation aria-hidden="true" /> 地名路网
                   </button>

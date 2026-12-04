@@ -1,13 +1,15 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bell, CircleCheck, Tools } from '@element-plus/icons-vue'
+import { Bell, CircleCheck, FirstAidKit, Tools } from '@element-plus/icons-vue'
 import { getNotifications } from '../api/iot'
+import { pestTime, severity } from '../api/pest'
 
 const props=defineProps({fieldId:Number,count:Number})
 const host=ref(),trigger=ref(),open=ref(false),pinned=ref(false),data=ref(null),error=ref(false)
 let version=0, timer
 const time=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
-const alertTotal = computed(() => data.value ? data.value.alerts.length : (props.count ?? 0))
+const pestAlerts = computed(() => data.value?.pestAlerts ?? [])
+const alertTotal = computed(() => data.value ? data.value.alerts.length + pestAlerts.value.length : (props.count ?? 0))
 const maintenanceTotal = computed(() => data.value ? data.value.maintenance.length : 0)
 const badgeCount = computed(() => {
   if (data.value) return alertTotal.value + maintenanceTotal.value
@@ -71,7 +73,7 @@ onBeforeUnmount(()=>{
         <header><strong>实时告警与维保待办</strong><a href="#/patrol/analytics?view=alerts" @click="close">告警中心</a></header>
         <p v-if="error" role="alert">读取待办失败 <el-button link @click="load">重试</el-button></p>
         <p v-else-if="!data" role="status">正在读取待办…</p>
-        <p v-else-if="!data.alerts.length&&!data.maintenance.length" class="notifications-empty"><CircleCheck />当前设备运行与定检全部正常</p>
+        <p v-else-if="!data.alerts.length&&!data.maintenance.length&&!pestAlerts.length" class="notifications-empty"><CircleCheck />当前设备运行与定检全部正常</p>
         <div v-else class="notifications-grid">
           <div><h3><Bell />未处理设备告警</h3>
             <a v-for="alert in data.alerts" :key="alert.id" :href="'#/patrol/analytics?view=alerts&alertId='+alert.id" @click="close">
@@ -84,6 +86,12 @@ onBeforeUnmount(()=>{
               <strong>{{ device.name }}</strong><small>{{ dueText(device.dueAt) }}</small>
             </a>
             <p v-if="!data.maintenance.length">暂无临期或逾期设备</p>
+          </div>
+          <div v-if="pestAlerts.length" class="notifications-pests"><h3><FirstAidKit />待处置病虫害预警</h3>
+            <a v-for="alert in pestAlerts" :key="alert.id" :href="'#/pest?detectionId='+alert.id" @click="close">
+              <strong>{{ alert.expert_pest_name || alert.pest_name || '病虫害复核' }}</strong>
+              <small>{{ severity[alert.severity] }} · {{ pestTime(alert.created_at) }}<template v-if="alert.is_simulated"> · 演示数据</template></small>
+            </a>
           </div>
         </div>
       </section>
@@ -102,6 +110,7 @@ onBeforeUnmount(()=>{
 .notifications-card a { color:#156144; text-decoration:none; }
 .notifications-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:10px; }
 .notifications-grid > div { background:#f1f6f2; padding:8px; border-radius:10px; min-width:0; }
+.notifications-grid > .notifications-pests { grid-column:1 / -1; background:#fff1ed; }
 .notifications-card svg { width:16px; height:16px; flex:none; }
 .notifications-card h3,.notifications-empty { display:flex; align-items:center; gap:6px; font-size:.85rem; }
 .notifications-card p { margin:9px 0 0; }

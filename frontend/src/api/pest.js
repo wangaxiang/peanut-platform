@@ -1,0 +1,44 @@
+import { client, data } from './client'
+
+export const getPestCatalog = () => client.get('/pest/catalog').then(data)
+export const getPestOverview = fieldId => client.get('/pest/overview', { params: { fieldId } }).then(data)
+export const getPestDetections = params => client.get('/pest/detections', { params }).then(data)
+export const getPestDetail = id => client.get('/pest/detections/' + id).then(data)
+export const getPestMap = fieldId => client.get('/pest/detections/map', { params: { fieldId } }).then(data)
+export const scanPestSample = body => client.post('/pest/detect/demo', body).then(data)
+export const scanPestFlight = id => client.post('/pest/detect/flight/' + id, null, { timeout: 250000 }).then(data)
+export const scanPestImage = (fieldId, file, location) => {
+  const form = new FormData()
+  form.append('fieldId', fieldId)
+  form.append('file', file)
+  if (location) {
+    form.append('lat', location.lat)
+    form.append('lng', location.lng)
+  }
+  return client.post('/pest/detect/upload', form, { timeout: 250000 }).then(data)
+}
+export const reviewPest = (id, body) => client.post('/pest/detections/' + id + '/expert', body).then(data)
+export const treatPest = (id, farmEvent) =>
+  client.post('/pest/detections/' + id + '/treat', { status: 'treated', farmEvent }).then(data)
+export const deletePest = id => client.delete('/pest/detections/' + id).then(data)
+export const clearPestSamples = fieldId => client.delete('/pest/detections/simulated', { params: { fieldId } }).then(data)
+
+export async function pestImageUrl(path, signal) {
+  if (!/^\/api\/pest\/images\/[a-f0-9-]+\.(png|jpg|webp)$/.test(path)) return null
+  const response = await client.get(path.slice(4), { responseType: 'blob', signal })
+  return URL.createObjectURL(response.data)
+}
+
+export const severity = { none: '未检出', low: '轻度', medium: '中度', high: '重度' }
+export const pestTypes = { disease: '病害', insect: '虫害' }
+export const pestSources = { flight: '无人机巡田', manual_upload: '人工上传', demo: '演示样本' }
+export const handlingStatuses = { pending: '待处置', confirmed: '已确认', treated: '已施药处置', ignored: '已忽略' }
+export const expertStatuses = { unreviewed: '待复核', agreed: '核准 AI 结论', revised: '人工改判', rejected: '误报忽略' }
+export const locationSources = { flight_geotiff: '巡田影像定位', exif_gps: '照片 GPS', manual_pick: '地图选点' }
+const dateTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' })
+export const pestTime = value => value ? dateTime.format(new Date(value)) : '未知时间'
+export const percent = value => Number.isFinite(value) ? (value * 100).toFixed(1) + '%' : '—'
+export const sprayText = window => ({ potential: '微风适宜施药', avoid: '大风/降雨暂缓喷药' }[window?.status] ?? '气象资料不足')
+export const pestError = (error, fallback) => error.response?.data?.msg === 'MODEL_NOT_CONFIGURED'
+  ? '实机模型权重待挂载。可使用标准样本体验识别。'
+  : error.response?.data?.msg || fallback

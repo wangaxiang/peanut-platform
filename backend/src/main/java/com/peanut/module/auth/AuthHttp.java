@@ -61,7 +61,8 @@ public class AuthHttp implements WebMvcConfigurer {
                 if (path.indexOf(';') >= 0 || path.indexOf('%') >= 0) {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无效的资源路径");
                 }
-                if (path.startsWith("/api/iot/") && !path.matches("/api/iot/sensors(?:/.*)?")
+                if (path.startsWith("/api/pest/")
+                        || path.startsWith("/api/iot/") && !path.matches("/api/iot/sensors(?:/.*)?")
                         || path.matches("/api/patrol/(?:devices|device-types|device-groups|maintenance)(?:/.*)?")
                         || path.matches("/api/patrol/(?:tasks|flights)(?:/[0-9]+(?:/(?:status|flights|trigger|image|ndvi/.*))?)?")
                         || path.matches("/api/knowledge/qa(?:/stream|/history(?:/[0-9]+)?)?")

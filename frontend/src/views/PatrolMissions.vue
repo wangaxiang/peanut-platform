@@ -9,12 +9,34 @@ import LegacyPatrolBindings from '../components/LegacyPatrolBindings.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
 import { getDevices } from '../api/devices'
 import { getField, getFieldSummary } from '../api/fields'
+import { pestError, scanPestFlight } from '../api/pest'
+import { useAuthStore } from '../stores/auth'
 import { canEditIot, isIotAdmin } from '../api/iot'
 import { createTask, deleteTask, formatTime, getFlight, getFlights, getTasks, newFlight, requestMessage,
   setTaskStatus, triggerFlight, updateTask, uploadFlightImage } from '../api/patrol'
 import { coverageRoute, insideSegment, inField, waypointCollection } from '../composables/patrolRoute'
 
 const props=defineProps({fieldId:Number,fieldChoices:Array})
+const auth=useAuthStore()
+const scanId=ref(null)
+const scanError=ref('')
+const failedScanId=ref(null)
+const canScan=computed(()=>!auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
+async function scanFlight(flight) {
+  if (scanId.value) return
+  scanId.value=flight.id
+  scanError.value=''
+  failedScanId.value=null
+  try {
+    const detection=await scanPestFlight(flight.id)
+    if (location.hash.startsWith('#/patrol/missions')) {
+      location.hash='#/pest?detectionId='+detection.id+'&fieldId='+detection.fieldId
+    }
+  } catch (failure) {
+    failedScanId.value=flight.id
+    scanError.value=pestError(failure,'巡田病虫害扫描失败')
+  } finally { scanId.value=null }
+}
 const params=new URLSearchParams(location.hash.split('?')[1])
 const view=ref(params.get('view')==='flights'?'flights':'tasks')
 const filter=ref(props.fieldId), draft=ref(false), editingPoints=ref(false), reviewing=ref(false)
@@ -326,10 +348,13 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
                 <el-tag v-if="Number.isFinite(flight.ndviStats?.mean)" size="small" type="success" round>NDVI {{ flight.ndviStats.mean.toFixed(2) }}</el-tag>
                 <SimulationBadge v-if="flight.droneSn?.startsWith('SIM-')" />
               </div>
-              <div v-if="flight.ndviTileUrl || canCompare(flight)" class="flight-card-actions">
+              <div v-if="flight.ndviTileUrl || canCompare(flight) || (canScan && flight.status === 'done')" class="flight-card-actions">
                 <button v-if="flight.ndviTileUrl" type="button" class="flight-pill is-primary" @click="chooseFlight(flight,true)">查看长势</button>
                 <button v-if="canCompare(flight)" type="button" class="flight-pill" :aria-pressed="comparison.some(row=>row.id===flight.id)" @click="toggleComparison(flight)">{{ comparison.some(row=>row.id===flight.id)?'移出对比':'加入对比' }}</button>
+                <button v-if="canScan && flight.status === 'done'" type="button" class="flight-pill pest-flight-pill" :disabled="!!scanId"
+                  @click="scanFlight(flight)">{{ scanId === flight.id ? '正在扫描…' : '扫描病虫害' }}</button>
               </div>
+              <p v-if="scanError && failedScanId === flight.id" class="monitor-error" role="alert">{{ scanError }}</p>
             </li>
           </ol>
           <p v-if="!(view==='tasks'?tasks:flights).length" class="monitor-muted">暂无{{ view==='tasks'?'巡田任务':'飞行记录' }}。</p>

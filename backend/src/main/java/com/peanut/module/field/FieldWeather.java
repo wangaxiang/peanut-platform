@@ -86,6 +86,34 @@ public class FieldWeather {
         return new Forecast(days,tips(days,stage,relativeFcPct),remote.fetchedAt(),cached(remote,now),flight);
     }
 
+    public record SprayWindow(String status, Double windKmh, Double rainProbabilityPct, Double forecastRainMm,
+                              List<String> reasons) {}
+
+    public SprayWindow sprayWindow(long id) {
+        Instant now = clock.instant();
+        Cache data = remote(id, now);
+        var today = data.days().stream().filter(day -> day.date().equals(LocalDate.ofInstant(now, ZONE)))
+                .findFirst().orElse(null);
+        Double localWind = stationMetric(id, now, "wind_speed_m_s");
+        boolean fresh = data.current() != null && data.current().time().isAfter(now.minusSeconds(3600));
+        Double wind = localWind != null ? Double.valueOf(localWind * 3.6) : fresh ? data.windKmh() : null;
+        Double probability = today == null ? null : today.precipitationProbabilityPct();
+        Double forecastRain = today == null ? null : today.precipitationMm();
+        var reasons = new ArrayList<String>();
+        if (wind != null && wind >= 12 || today != null && today.maxWindKmh() != null && today.maxWindKmh() >= 12) {
+            reasons.add("当前或今日预报风速达到 12 km/h，重新选择低风时段。");
+        }
+        if (fresh && data.rainMm() != null && data.rainMm() > 0
+                || probability != null && probability >= 50 || forecastRain != null && forecastRain >= 1) {
+            reasons.add("当前有降水或今日降雨风险较高。");
+        }
+        if (!reasons.isEmpty()) return new SprayWindow("avoid", wind, probability, forecastRain, reasons);
+        if (wind == null || probability == null && forecastRain == null) {
+            return new SprayWindow("unknown", wind, probability, forecastRain, List.of("缺少风速或降雨预报，请复核现场条件。"));
+        }
+        return new SprayWindow("potential", wind, probability, forecastRain, List.of("可考虑安排作业，施药前复核现场风况和产品标签。"));
+    }
+
     private boolean cached(Cache value,Instant now) {
         return value.fetchedAt()!=null && !value.fetchedAt().plusSeconds(600).isAfter(now);
     }

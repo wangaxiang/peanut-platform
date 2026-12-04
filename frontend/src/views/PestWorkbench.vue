@@ -1,0 +1,491 @@
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { Aim, ArrowRight, Clock, Cloudy, DataAnalysis, Delete, FirstAidKit, Grid, Picture, Position, UploadFilled, WindPower } from '@element-plus/icons-vue'
+import { ElCheckbox, ElDrawer, ElForm, ElFormItem, ElLoading, ElMessage, ElMessageBox, ElTable, ElTableColumn, ElUpload } from 'element-plus'
+import { useAuthStore } from '../stores/auth'
+import DeviceLocationMap from '../components/DeviceLocationMap.vue'
+import FarmEventForm from '../components/FarmEventForm.vue'
+import PestInspector from '../components/PestInspector.vue'
+import PestPhoto from '../components/PestPhoto.vue'
+import { inField } from '../composables/patrolRoute'
+import {
+  clearPestSamples, deletePest, expertStatuses, getPestCatalog, getPestDetail, getPestDetections,
+  getPestOverview, handlingStatuses, locationSources, percent, pestError, pestSources, pestTime, pestTypes,
+  reviewPest, scanPestImage, scanPestSample, severity, sprayText, treatPest,
+} from '../api/pest'
+
+const props = defineProps({ fieldId: Number, fieldChoices: { type: Array, required: true }, route: String })
+const emit = defineEmits(['copilot'])
+const vLoading = ElLoading.directive
+const auth = useAuthStore()
+const writable = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
+const admin = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
+const fieldName = id => props.fieldChoices.find(field => field.id === id)?.name ?? '地块 #' + id
+
+const tab = ref('diagnose')
+const uploadArea = ref(null)
+const sampleArea = ref(null)
+let focusTarget
+const catalog = ref(null)
+const overview = ref(null)
+const catalogError = ref('')
+const overviewError = ref('')
+const scanField = ref(props.fieldId)
+const fieldsForMap = computed(() => props.fieldChoices.filter(field => field.id === scanField.value && field.geometry))
+const file = ref(null)
+const preview = ref(null)
+const pickOpen = ref(false)
+const location = ref(null)
+const placingSample = ref(true)
+const busy = ref('')
+const scanError = ref('')
+const main = ref(null)
+
+const filter = reactive({ fieldId: props.fieldId, pestName: undefined, pestType: undefined, source: undefined,
+  handlingStatus: undefined, expertStatus: undefined })
+const dates = ref(null)
+const page = ref(1)
+const entries = ref([])
+const total = ref(0)
+const ledgerBusy = ref(false)
+const ledgerError = ref('')
+const detailOpen = ref(false)
+const drawer = ref(null)
+const detailLoading = ref(false)
+const detailError = ref('')
+const chosenId = ref(null)
+const reviewTarget = ref(null)
+const reviewOpen = ref(false)
+const review = reactive({ status: 'agreed', severity: '', pestName: '', advice: '' })
+const treatTarget = ref(null)
+const treatOpen = ref(false)
+const saving = ref(false)
+const formError = ref('')
+let overviewRequest = 0, pageRequest = 0, detailRequest = 0
+
+const filters = [
+  { key: 'pestName', label: '病虫害', options: computed(() => (catalog.value?.labels || []).map(label => [label.name, label.name])) },
+  { key: 'pestType', label: '类别', options: Object.entries(pestTypes) },
+  { key: 'source', label: '来源', options: Object.entries(pestSources) },
+  { key: 'handlingStatus', label: '处置状态', options: Object.entries(handlingStatuses) },
+  { key: 'expertStatus', label: '专家复核', options: Object.entries(expertStatuses) },
+]
+const diagnoses = row => Array.isArray(row.detections) ? row.detections.filter(box => box?.name) : []
+const highestConfidence = row => {
+  const values = diagnoses(row).map(box => box.confidence).filter(Number.isFinite)
+  return values.length ? percent(Math.max(...values)) : '—'
+}
+const sampleCards = computed(() => (catalog.value?.demoSamples || []).map(sample => ({
+  ...sample, label: catalog.value.labels.find(label => label.name === sample.name),
+})))
+const risk = computed(() => overview.value?.risk)
+const riskReadings = computed(() => [
+  [risk.value?.temperatureC, '°C'], [risk.value?.humidityPct, '% RH'], [risk.value?.leafWetnessPct, '% 叶湿'],
+].filter(([value]) => Number.isFinite(value)).map(([value, unit]) => value.toFixed(1) + unit).join(' · '))
+
+async function loadCatalog() {
+  catalogError.value = ''
+  try { catalog.value = await getPestCatalog() }
+  catch (error) { catalogError.value = pestError(error, '无法读取模型与样本目录') }
+}
+
+async function loadOverview() {
+  const version = ++overviewRequest
+  overviewError.value = ''
+  try {
+    const response = await getPestOverview(props.fieldId)
+    if (version === overviewRequest) overview.value = response
+  } catch (error) {
+    if (version === overviewRequest) overviewError.value = pestError(error, '概览暂不可用')
+  }
+}
+
+async function loadLedger() {
+  const version = ++pageRequest
+  ledgerError.value = ''
+  ledgerBusy.value = true
+  const [start, end] = dates.value || []
+  try {
+    const result = await getPestDetections({
+      ...filter, page: page.value - 1, size: 10,
+      start: start ? start + 'T00:00:00+08:00' : undefined,
+      end: end ? end + 'T23:59:59.999999+08:00' : undefined,
+    })
+    if (version === pageRequest) {
+      entries.value = result.content
+      total.value = result.totalElements
+      if (page.value > 1 && !entries.value.length) page.value = Math.max(1, Math.ceil(total.value / 10))
+    }
+  } catch (error) {
+    if (version === pageRequest) ledgerError.value = pestError(error, '台账加载失败')
+  } finally {
+    if (version === pageRequest) ledgerBusy.value = false
+  }
+}
+function filterChanged() {
+  if (page.value !== 1) page.value = 1
+  else loadLedger()
+}
+
+function releasePreview() {
+  if (preview.value) URL.revokeObjectURL(preview.value)
+  preview.value = null
+}
+function chooseImage(upload) {
+  const raw = upload.raw
+  scanError.value = ''
+  if (!raw || !/\.(jpe?g|png|webp)$/i.test(raw.name)) {
+    scanError.value = '请选择 JPG、PNG 或 WEBP 图片'
+    return
+  }
+  if (raw.size >= 100 * 1024 * 1024) {
+    scanError.value = '图片需小于 100 MB'
+    return
+  }
+  releasePreview()
+  location.value = null
+  file.value = raw
+  preview.value = URL.createObjectURL(raw)
+}
+
+function pickLocation(point) {
+  const polygon = fieldsForMap.value[0]?.geometry
+  if (!inField([point.lng, point.lat], polygon)) {
+    ElMessage.warning('请在所选地块边界内标记')
+    return
+  }
+  location.value = { lat: point.lat, lng: point.lng }
+}
+
+async function runScan(key) {
+  if (busy.value || !scanField.value || (key === 'upload' && !file.value)) return
+  busy.value = key
+  scanError.value = ''
+  try {
+    const record = key === 'upload' ? await scanPestImage(scanField.value, file.value, location.value)
+      : await scanPestSample({ fieldId: scanField.value, demoSample: key, placeOnField: placingSample.value })
+    main.value = { detection: record }
+    try { main.value = await getPestDetail(record.id) }
+    catch (error) { scanError.value = pestError(error, '记录已保存，详细处方暂不可用') }
+    await refreshLists()
+  } catch (error) { scanError.value = pestError(error, '识别失败，请重试') }
+  finally { busy.value = '' }
+}
+
+async function focusSection(kind) {
+  focusTarget = kind
+  tab.value = 'diagnose'
+  await nextTick()
+  focusSampling()
+}
+function focusSampling() {
+  if (!focusTarget || tab.value !== 'diagnose') return
+  const section = focusTarget === 'samples' ? sampleArea.value : uploadArea.value
+  if (!section) return
+  focusTarget = null
+  section.scrollIntoView({ block: 'nearest' })
+  section.focus({ preventScroll: true })
+}
+
+async function loadDetail(id) {
+  const version = ++detailRequest
+  chosenId.value = id
+  detailOpen.value = true
+  detailLoading.value = true
+  detailError.value = ''
+  drawer.value = null
+  try {
+    const response = await getPestDetail(id)
+    if (version === detailRequest) drawer.value = response
+  } catch (error) {
+    if (version === detailRequest) detailError.value = pestError(error, '诊断详情暂不可用')
+  } finally { if (version === detailRequest) detailLoading.value = false }
+}
+
+function showDetails(id) {
+  const target = '#/pest?detectionId=' + id
+  if (props.route === target) loadDetail(id)
+  else window.location.hash = target
+}
+function closeDetail() {
+  detailOpen.value = false
+  detailRequest++
+  if (new URLSearchParams(props.route?.split('?')[1]).has('detectionId')) window.location.hash = '#/pest'
+}
+
+function ask(record) {
+  const field = props.fieldChoices.find(field => field.id === record.fieldId)
+  const names = record.expertPestName || [...new Set(diagnoses(record).map(box => box.name))].join('、')
+  emit('copilot', { field, prompt: '当前地块' + (record.simulated ? '的演示样本' : '') + '检出' + names
+    + '（' + severity[record.severity] + '），结合当前生育期与近期天气，请给出具体防治配药方案及施药注意事项。' })
+}
+function startReview(record) {
+  reviewTarget.value = record
+  formError.value = ''
+  Object.assign(review, { status: record.expertStatus === 'unreviewed' ? 'agreed' : record.expertStatus,
+    severity: record.severity, pestName: record.expertPestName || '', advice: record.expertAdvice || '' })
+  reviewOpen.value = true
+}
+async function submitReview() {
+  if (saving.value) return
+  saving.value = true
+  formError.value = ''
+  try {
+    const result = await reviewPest(reviewTarget.value.id, { ...review, pestName: review.status === 'revised' ? review.pestName : null })
+    reviewOpen.value = false
+    ElMessage.success('复核结果已保存')
+    await refreshRecord(result)
+  } catch (error) { formError.value = pestError(error, '复核保存失败') }
+  finally { saving.value = false }
+}
+const sprayDefaults = computed(() => {
+  const detail = treatTarget.value
+  if (!detail) return undefined
+  const names = [...new Set(diagnoses(detail.detection).map(box => box.name))].join('、')
+  const reference = (detail.advice || []).map(item => item.pesticideReference).join('、')
+  return { eventType: 'spray', eventDate: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()),
+    operator: auth.user?.username, remark: (detail.detection.simulated ? '演示记录 · ' : '') +
+      names + (reference ? '。药剂参考：' + reference + '。请补记实际施用药剂。' : '。请填写实际施用药剂。') }
+})
+function startTreat(detail) {
+  treatTarget.value = detail
+  formError.value = ''
+  treatOpen.value = true
+}
+async function submitTreatment(event) {
+  if (saving.value) return
+  saving.value = true
+  formError.value = ''
+  try {
+    const result = await treatPest(treatTarget.value.detection.id, event)
+    treatOpen.value = false
+    ElMessage.success('已记入打药农事并结案')
+    await refreshRecord(result)
+  } catch (error) { formError.value = pestError(error, '施药记录保存失败') }
+  finally { saving.value = false }
+}
+async function refreshRecord(record) {
+  if (main.value?.detection.id === record.id) main.value = { ...main.value, detection: record }
+  if (drawer.value?.detection.id === record.id) drawer.value = { ...drawer.value, detection: record }
+  await Promise.all([
+    refreshLists(),
+    main.value?.detection.id === record.id && getPestDetail(record.id).then(detail => {
+      if (main.value?.detection.id === record.id) main.value = detail
+    }).catch(() => {}),
+    detailOpen.value && chosenId.value === record.id && loadDetail(record.id),
+  ])
+}
+function refreshLists() { return Promise.all([loadOverview(), tab.value === 'ledger' && loadLedger()]) }
+async function removeRecord(row) {
+  const scope = props.fieldId ? fieldName(props.fieldId) : '全部可见地块'
+  try {
+    await ElMessageBox.confirm(row ? '删除这条演示识别及其预警流水？' : '清理' + scope + '的演示识别及其预警流水？',
+      row ? '删除演示记录' : '清理演示数据', { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' })
+  } catch { return }
+  try {
+    if (row) await deletePest(row.id)
+    else await clearPestSamples(props.fieldId)
+    const removed = record => record?.simulated && (row ? record.id === row.id : !props.fieldId || record.fieldId === props.fieldId)
+    if (removed(main.value?.detection)) main.value = null
+    if (removed(drawer.value?.detection)) closeDetail()
+    ElMessage.success('演示数据已清理')
+    await refreshLists()
+  } catch (error) { ElMessage.error(pestError(error, '清理失败')) }
+}
+watch(() => props.fieldId, id => {
+  scanField.value = id
+  filter.fieldId = id
+  overview.value = null
+  loadOverview()
+})
+watch(() => props.fieldChoices, choices => {
+  if (!scanField.value && choices.length === 1) scanField.value = choices[0].id
+}, { immediate: true })
+watch(scanField, () => { location.value = null })
+watch([filter, dates], () => { if (tab.value === 'ledger') filterChanged() })
+watch(page, loadLedger)
+watch(tab, value => { if (value === 'ledger') filterChanged() })
+watch(() => props.route, route => {
+  const id = new URLSearchParams(route?.split('?')[1]).get('detectionId')
+  if (/^\d+$/.test(id) && Number(id) > 0) {
+    tab.value = 'ledger'
+    loadDetail(Number(id))
+  } else if (detailOpen.value) closeDetail()
+}, { immediate: true })
+onMounted(() => { loadCatalog(); loadOverview() })
+onBeforeUnmount(() => { releasePreview(); overviewRequest++; pageRequest++; detailRequest++ })
+</script>
+
+<template>
+  <main class="pest-workbench">
+    <header class="workbench-hero pest-hero">
+      <div><p>花生植保 <span v-if="fieldId"> / {{ fieldName(fieldId) }}</span></p>
+        <h1>病虫害识别与智能防控</h1></div>
+      <div class="pest-actions">
+        <el-button v-if="writable" class="pest-hero-primary" :icon="UploadFilled" @click="focusSection('upload')">上传图片识别</el-button>
+        <el-button v-if="writable" class="pest-hero-sample" :icon="Grid" @click="focusSection('samples')">体验标准样本</el-button>
+        <el-button v-if="admin" class="pest-hero-clear" :icon="Delete" @click="removeRecord()">清理演示数据</el-button>
+      </div>
+    </header>
+
+    <div class="pest-kpis">
+      <article class="pest-card"><DataAnalysis /><div><h2>近 7 日检出记录</h2><strong>{{ overview?.stats.detected_last_7_days ?? '—' }}</strong></div></article>
+      <article class="pest-card"><Clock class="pest-amber" /><div><h2>待处置风险点</h2><strong>{{ overview?.stats.pending_count ?? '—' }}</strong></div></article>
+      <article class="pest-card"><Cloudy /><div><h2>田间微环境诱因风险</h2>
+        <b>{{ risk?.tips?.length ? '建议优先巡查' : riskReadings ? '暂无明显诱因提示' : '待获取地块微环境' }}</b>
+        <small>{{ riskReadings || (fieldId ? '暂无新鲜环境读数' : '选择顶栏地块查看') }}</small>
+        <small v-if="risk?.tips?.length">{{ risk.tips[0] }}</small></div></article>
+      <article class="pest-card" :data-weather="overview?.sprayWindow?.status"><WindPower /><div><h2>当前适药气象窗口</h2>
+        <b>{{ sprayText(overview?.sprayWindow) }}</b>
+        <small>{{ overview?.sprayWindow?.reasons?.[0] || '选择顶栏地块查看' }}</small></div></article>
+    </div>
+    <p v-if="overviewError" class="pest-warning" role="alert">{{ overviewError }} <el-button link @click="loadOverview">重试</el-button></p>
+
+    <div class="pest-tabs" role="group" aria-label="植保工作台视图">
+      <button type="button" :aria-pressed="tab === 'diagnose'" @click="tab = 'diagnose'"><FirstAidKit />AI 智能问诊台</button>
+      <button type="button" :aria-pressed="tab === 'ledger'" @click="tab = 'ledger'"><DataAnalysis />预警台账与专家复核</button>
+    </div>
+
+    <Transition name="pest-fade" mode="out-in" @after-enter="focusSampling">
+      <div v-if="tab === 'diagnose'" class="pest-diagnose" key="diagnose">
+        <aside class="pest-card pest-sampling" aria-label="智能采样">
+          <section ref="uploadArea" tabindex="-1">
+            <h2>智能采样</h2>
+            <label class="pest-label" for="pest-scan-field">所属地块</label>
+            <el-select id="pest-scan-field" v-model="scanField" filterable placeholder="选择地块" :disabled="!!busy">
+              <el-option v-for="field in fieldChoices" :key="field.id" :label="field.name" :value="field.id" />
+            </el-select>
+            <el-upload v-if="writable" class="pest-upload" drag :auto-upload="false" :show-file-list="false"
+              accept=".jpg,.jpeg,.png,.webp" :on-change="chooseImage" :disabled="!!busy">
+              <img v-if="preview" :src="preview" alt="待识别图片预览" />
+              <UploadFilled v-else aria-hidden="true" />
+              <strong>{{ file?.name || '拖拽图片到此处，或点击选择' }}</strong>
+              <small>JPG、PNG、WEBP</small>
+            </el-upload>
+            <div v-if="writable" class="pest-location">
+              <el-button link :icon="Aim" :disabled="!scanField || !!busy" :aria-expanded="pickOpen"
+                @click="pickOpen = !pickOpen">发病位置标记</el-button>
+              <small>{{ location ? location.lat.toFixed(5) + ', ' + location.lng.toFixed(5) : '不标记位置' }}</small>
+            </div>
+            <Transition name="pest-fade">
+              <div v-if="writable && pickOpen && scanField" class="pest-picker">
+                <DeviceLocationMap v-if="fieldsForMap.length" :key="scanField" :fields="fieldsForMap" :devices="[]"
+                  :pickable="!busy" :picked-location="location" @pick="pickLocation" />
+                <p v-else>所选地块当前没有可用边界。</p>
+                <p>点击地块内的真实发病点。照片含 GPS 时优先采用照片位置。</p>
+                <el-button v-if="location" link :disabled="!!busy" @click="location = null">清除位置</el-button>
+              </div>
+            </Transition>
+            <el-button v-if="writable" type="primary" class="pest-upload-submit" :icon="Position" :loading="busy === 'upload'"
+              :disabled="!file || !scanField || !!busy" @click="runScan('upload')">开始图片识别</el-button>
+            <p v-else class="pest-muted">当前账户可查看识别记录。</p>
+          </section>
+          <section ref="sampleArea" class="pest-samples" tabindex="-1">
+            <p v-if="catalog && !catalog.ready" class="pest-warning">实机模型权重待挂载，可用标准样本体验识别。</p>
+            <p v-if="catalogError" class="pest-warning" role="alert">{{ catalogError }} <el-button link @click="loadCatalog">重试</el-button></p>
+            <h2>花生 8 大病虫害标准样本</h2>
+            <el-checkbox v-if="writable" v-model="placingSample" :disabled="!!busy">在地块内添加模拟落点</el-checkbox>
+            <div class="pest-sample-grid">
+              <button v-for="sample in sampleCards" :key="sample.key" type="button" :data-kind="sample.label?.type"
+                :disabled="!writable || !scanField || !!busy" @click="runScan(sample.key)">
+                <component :is="sample.label?.type === 'insect' ? Aim : FirstAidKit" aria-hidden="true" />
+                <span><strong>{{ sample.name }}</strong><small>{{ pestTypes[sample.label?.type] }}</small></span>
+                <ArrowRight aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+        </aside>
+        <section class="pest-card pest-diagnosis">
+          <p v-if="scanError" class="pest-warning" role="alert">{{ scanError }}</p>
+          <p v-if="busy" class="pest-muted" role="status">正在识别影像并生成诊断…</p>
+          <PestInspector v-if="main" :detail="main" :writable="writable" @ask="ask" @review="startReview" @treat="startTreat" />
+          <div v-else class="pest-empty">
+            <div><Picture aria-hidden="true" /></div><h2>影像检视</h2>
+            <p>上传田间照片或选择标准样本，查看目标画框、置信度与防治建议。</p>
+          </div>
+        </section>
+      </div>
+      <section v-else class="pest-card pest-ledger" key="ledger">
+        <header class="pest-section-head"><div><h2>预警台账</h2><p>共 {{ total }} 条识别记录</p></div></header>
+        <div class="pest-filters">
+          <label>地块<el-select v-model="filter.fieldId" aria-label="筛选地块" clearable filterable placeholder="全部地块">
+            <el-option v-for="field in fieldChoices" :key="field.id" :label="field.name" :value="field.id" />
+          </el-select></label>
+          <label v-for="item in filters" :key="item.key">{{ item.label }}
+            <el-select v-model="filter[item.key]" :aria-label="'筛选' + item.label" clearable filterable :placeholder="'全部' + item.label">
+              <el-option v-for="[value, label] in (item.options.value ?? item.options)" :key="value" :label="label" :value="value" />
+            </el-select>
+          </label>
+          <label class="pest-date-filter">识别日期
+            <el-date-picker v-model="dates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" />
+          </label>
+        </div>
+        <p v-if="ledgerError" class="pest-warning" role="alert">{{ ledgerError }} <el-button link @click="loadLedger">重试</el-button></p>
+        <el-table v-loading="ledgerBusy" :data="entries" row-key="id" empty-text="当前筛选范围没有识别记录">
+          <el-table-column label="影像与检出" min-width="255">
+            <template #default="{ row }"><div class="pest-table-image">
+              <PestPhoto :path="row.imageUrl" /><div>
+                <div class="pest-actions"><span v-for="name in new Set(diagnoses(row).map(box => box.name))" :key="name" class="pest-badge">{{ name }}</span>
+                  <span v-if="!diagnoses(row).length">未检出</span><span v-if="row.simulated" class="pest-badge is-simulated">演示数据</span></div>
+                <small>最高置信度 {{ highestConfidence(row) }} · {{ pestSources[row.source] }}</small>
+              </div>
+            </div></template>
+          </el-table-column>
+          <el-table-column label="地块与坐标" min-width="145"><template #default="{ row }">
+            <strong>{{ fieldName(row.fieldId) }}</strong><small>{{ locationSources[row.locationSource] || '未标记位置' }}</small>
+          </template></el-table-column>
+          <el-table-column label="等级与预警" min-width="135"><template #default="{ row }">
+            <span class="pest-badge" :data-severity="row.severity">{{ severity[row.severity] }}</span>
+            <small>{{ row.alertSent ? '已触发预警' : diagnoses(row).length ? '24h 静默去重' : '无预警' }}</small>
+          </template></el-table-column>
+          <el-table-column label="处置与复核" min-width="135"><template #default="{ row }">
+            <strong>{{ handlingStatuses[row.handlingStatus] }}</strong><small>{{ expertStatuses[row.expertStatus] }}</small>
+          </template></el-table-column>
+          <el-table-column label="操作" min-width="212"><template #default="{ row }"><div class="pest-actions">
+            <el-button link type="primary" @click="showDetails(row.id)">诊断详情</el-button>
+            <el-button v-if="writable" link @click="startReview(row)">专家复核</el-button>
+            <el-button v-if="admin && row.simulated" link type="danger" @click="removeRecord(row)">删除</el-button>
+          </div></template></el-table-column>
+        </el-table>
+        <el-pagination v-if="total > 10" v-model:current-page="page" :page-size="10" :total="total" layout="prev, pager, next" />
+      </section>
+    </Transition>
+
+    <el-drawer :model-value="detailOpen" @update:model-value="value => { if (!value) closeDetail() }"
+      title="诊断详情与专家复核" size="min(760px, 100vw)" append-to-body class="pest-drawer">
+      <p v-if="detailLoading" role="status">正在读取诊断详情…</p>
+      <p v-else-if="detailError" class="pest-warning" role="alert">{{ detailError }} <el-button link @click="loadDetail(chosenId)">重试</el-button></p>
+      <template v-else-if="drawer">
+        <p class="pest-muted">{{ fieldName(drawer.detection.fieldId) }} · {{ pestTime(drawer.detection.createdAt) }}</p>
+        <PestInspector :detail="drawer" :writable="writable" @ask="ask" @review="startReview" @treat="startTreat" />
+        <section class="pest-alert-log">
+          <h2>预警去重流水</h2>
+          <ul v-if="drawer.alerts.length"><li v-for="alert in drawer.alerts" :key="alert.id">
+            <strong>{{ alert.message }}</strong><small>{{ pestTime(alert.created_at) }} · {{ alert.channel === 'platform' ? '平台预警' : alert.channel }}</small>
+          </li></ul>
+          <p v-else>{{ diagnoses(drawer.detection).length ? '24h 内同地块同病害已静默去重。' : '本次识别无预警。' }}</p>
+        </section>
+      </template>
+    </el-drawer>
+
+    <el-drawer v-model="reviewOpen" title="专家复核" size="min(470px, 100vw)" append-to-body class="pest-drawer"
+      :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
+      <el-form label-position="top" :disabled="saving" @submit.prevent="submitReview">
+        <el-form-item label="复核结论"><el-select v-model="review.status">
+          <el-option v-for="status in ['agreed','revised','rejected']" :key="status" :label="expertStatuses[status]" :value="status" />
+        </el-select></el-form-item>
+        <el-form-item v-if="review.status === 'revised'" label="改判类别"><el-select v-model="review.pestName" filterable>
+          <el-option v-for="label in catalog?.labels" :key="label.name" :value="label.name" :label="label.name" />
+        </el-select></el-form-item>
+        <el-form-item label="严重度"><el-select v-model="review.severity">
+          <el-option v-for="(name, key) in severity" :key="key" :label="name" :value="key" />
+        </el-select></el-form-item>
+        <el-form-item label="专家防治指导意见"><el-input v-model="review.advice" type="textarea" :rows="4" /></el-form-item>
+        <el-form-item label="复核人署名"><el-input :model-value="auth.user?.username || 'local'" readonly /></el-form-item>
+        <p v-if="formError" class="pest-warning" role="alert">{{ formError }}</p>
+        <el-button type="primary" native-type="submit" :loading="saving" :disabled="review.status === 'revised' && !review.pestName">保存复核</el-button>
+      </el-form>
+    </el-drawer>
+    <FarmEventForm v-model="treatOpen" :defaults="sprayDefaults" :saving="saving" :error="formError" fixed-type="spray" @submit="submitTreatment" />
+  </main>
+</template>

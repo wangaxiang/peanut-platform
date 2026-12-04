@@ -44,6 +44,10 @@ public class FarmEvent {
     protected FarmEvent() {
     }
 
+    public Long getId() {
+        return id;
+    }
+
     FarmEvent(long fieldId, FarmEventRequest request) {
         this.fieldId = fieldId;
         update(request);

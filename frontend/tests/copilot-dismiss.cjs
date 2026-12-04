@@ -7,11 +7,10 @@ if (!/^http:\/\/(localhost|127\.0\.0\.1):(3000|13000)$/.test(origin)) throw new 
 async function verify(browser, reducedMotion, dismiss, disableAnimation = false) {
   const page = await browser.newPage({ reducedMotion })
   try {
-    await page.route('**/api/knowledge/qa', route => route.fulfill({ json: {
-      code: 200,
-      msg: 'success',
-      data: { id: 1, question: '验收提问', answer: '验收答复。', sources: [] },
-    } }))
+    await page.route('**/api/knowledge/qa/stream', route => route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'event: done\ndata: ' + JSON.stringify({ id: 1, question: '验收提问', answer: '验收答复。', sources: [] }) + '\n\n',
+    }))
     await page.goto(origin + '/#/knowledge')
     const trigger = page.getByRole('button', { name: 'Agri-Copilot' })
     await trigger.click()

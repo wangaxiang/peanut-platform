@@ -24,7 +24,7 @@ async function main() {
     await page.goto(origin + '/#/sensors')
     await page.getByRole('heading', { name: '传感器监测', exact: true }).waitFor()
     const navigation = page.getByRole('navigation', { name: '模块导航' })
-    assert.equal(await navigation.locator('.forest-primary > a').count(), 4)
+    assert.equal(await navigation.locator('.forest-primary > a').count(), 5)
     assert.equal(await navigation.locator('.forest-subnav a').count(), 9)
     assert.equal(await page.locator('.bp-grid .patrol-tabs').count(), 0)
     assert.equal(await page.locator('.bp-grid select').count(), 0)

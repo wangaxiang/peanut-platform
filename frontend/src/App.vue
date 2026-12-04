@@ -1,6 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, Fold, Location, MapLocation, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Location, MapLocation, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
 import { alertStats, iotSession, resetIotSession } from './api/iot'
@@ -12,10 +12,12 @@ import CopilotConversation from './components/CopilotConversation.vue'
 import EmptyState from './components/common/EmptyState.vue'
 import ErrorRetry from './components/common/ErrorRetry.vue'
 import MapView from './views/MapView.vue'
+import './styles/pest-workbench.css'
 
 const tabs = [
   { href: '#/fields', title: '农田管理', component: MapView },
   { href: '#/patrol/overview', title: '巡田与物联网' },
+  { href: '#/pest', title: '病虫害防控', component: defineAsyncComponent(() => import('./views/PestWorkbench.vue')) },
   { href: '#/knowledge', title: '知识问答', component: defineAsyncComponent(() => import('./views/KnowledgeChat.vue')) },
   { href: '#/knowledge/chunks', title: '知识库管理', component: defineAsyncComponent(() => import('./views/ChunkAdmin.vue')) },
 ]
@@ -36,6 +38,7 @@ const dark = ref(false)
 const selectedField = ref('')
 const fieldChoices = ref([])
 const copilotField = computed(() => fieldChoices.value.find(field => field.id === selectedField.value))
+const copilotDraft = ref(null)
 const weather = ref(null)
 const weatherField = computed(() => copilotField.value ?? fieldChoices.value[0])
 const alertCount = ref(null)
@@ -46,7 +49,7 @@ let returnFocus
 let drawerCloseTimer
 let headerRequest = 0
 
-const icons = [Location, DataBoard, ChatDotRound, Document]
+const icons = [Location, DataBoard, FirstAidKit, ChatDotRound, Document]
 async function initialize() {
   bootError.value = ''
   try {
@@ -120,6 +123,11 @@ function openCopilot() {
 }
 function openFieldCopilot(field) {
   selectMapField(field)
+  if (!drawer.value?.open) openCopilot()
+}
+function openPestCopilot({ field, prompt }) {
+  if (field) selectMapField(field)
+  copilotDraft.value = { text: prompt, fieldId: field?.id }
   if (!drawer.value?.open) openCopilot()
 }
 function closeCopilot() {
@@ -271,6 +279,8 @@ onBeforeUnmount(() => {
                  @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openFieldCopilot" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
                    :field-id="selectedField || undefined" :fields="fieldChoices" @update:field-id="selectedField = $event" />
+        <component v-else-if="current.href === '#/pest'" :is="current.component" :route="hash"
+                   :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot" />
         <component v-else :is="current.component" />
       </div>
     </div>
@@ -280,7 +290,7 @@ onBeforeUnmount(() => {
         <div class="copilot-title"><h2 id="copilot-title">Agri-Copilot</h2><p>结合地块画像、实时监测与权威文献库提供精准农艺决策</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Copilot" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <CopilotConversation :field="copilotField" :route="patrolPage?.href ?? current.href" />
+      <CopilotConversation :field="copilotField" :route="patrolPage?.href ?? current.href" :draft="copilotDraft" />
     </dialog>
   </div>
 </template>

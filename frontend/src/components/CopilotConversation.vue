@@ -4,7 +4,7 @@ import { ArrowRight, ChatDotRound, Location, Position } from '@element-plus/icon
 import AnswerContent from './AnswerContent.vue'
 import { stageQuestions, useKnowledgeConversation } from '../composables/useKnowledgeConversation'
 
-const props = defineProps({ field: Object, route: String })
+const props = defineProps({ field: Object, route: String, draft: Object })
 const timeline = ref(null)
 const {question,turns,pending,send,stop,reset}=useKnowledgeConversation(()=>props.field?.id??null,timeline)
 const routePrompts = {
@@ -22,6 +22,9 @@ const prompts=computed(()=>{
 })
 const context = computed(() => props.field ? props.field.name + ' · ' + props.field.currentGrowthStage : '未选择地块')
 watch(() => props.field?.id, reset)
+watch(() => props.draft, draft => {
+  if (draft && draft.fieldId === props.field?.id) question.value = draft.text
+}, { flush: 'post' })
 </script>
 
 <template>

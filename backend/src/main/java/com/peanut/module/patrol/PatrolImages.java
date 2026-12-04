@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.peanut.module.pest.PestScanService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,15 +30,17 @@ class PatrolImages {
     private final PatrolRepository repository;
     private final PatrolService patrol;
     private final PatrolDeviceService devices;
+    private final PestScanService pests;
     private final RestClient ai;
     private final Path directory;
 
-    PatrolImages(PatrolRepository repository, PatrolService patrol, PatrolDeviceService devices,
+    PatrolImages(PatrolRepository repository, PatrolService patrol, PatrolDeviceService devices, PestScanService pests,
             @Value("${ai-service.base-url}") String aiUrl,
             @Value("${patrol.image-directory}") String directory) {
         this.repository = repository;
         this.patrol = patrol;
         this.devices = devices;
+        this.pests = pests;
         this.directory = Path.of(directory).toAbsolutePath().normalize();
         var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build());
         factory.setReadTimeout(Duration.ofMinutes(4));
@@ -95,7 +98,7 @@ class PatrolImages {
                 repository.finishImage(job, null, error);
                 return;
             }
-            repository.finishImage(job, result, null);
+            if (repository.finishImage(job, result, null)) pests.afterNdvi(job.id(), job.rawPath());
         });
     }
 

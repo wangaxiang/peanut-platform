@@ -29,7 +29,7 @@ class Stage05MigrationTest {
         assertThat(before).hasSize(9);
         assertThat(db.queryForObject("SELECT count(*) FROM field", Long.class)).isPositive();
         var areas = db.queryForList("SELECT id,area_mu FROM field ORDER BY id");
-        var flyway = Flyway.configure().dataSource(source).load();
+        var flyway = Flyway.configure().dataSource(source).target("10").load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
         var after = history(db);
         assertThat(after).hasSize(10);

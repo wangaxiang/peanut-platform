@@ -226,9 +226,9 @@ class PatrolRepository {
                         time(rs, "processing_started_at"))).optional();
     }
 
-    void finishImage(ImageJob job, JsonNode result, String error) {
+    boolean finishImage(ImageJob job, JsonNode result, String error) {
         boolean done = result != null;
-        jdbc.sql("""
+        return jdbc.sql("""
                 UPDATE patrol_flight SET status = :status, ndvi_stats = CAST(:stats AS jsonb),
                     ndvi_tile_url = :tiles, ndvi_image_path = :image, error_message = :error,
                     processing_started_at = NULL
@@ -238,7 +238,7 @@ class PatrolRepository {
                 .param("stats", done ? result.get("stats").toString() : null)
                 .param("image", done ? result.get("ndviPath").asText() : null)
                 .param("tiles", done ? "/api/patrol/flights/" + job.id() + "/ndvi/tilejson" : null)
-                .param("error", error).update();
+                .param("error", error).update() == 1;
     }
 
     private PatrolTask taskRow(ResultSet rs, int row) throws SQLException {

@@ -2,6 +2,7 @@ package com.peanut.module.iot;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.peanut.common.ApiResult;
+import com.peanut.module.pest.PestWorkbench;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -34,6 +35,7 @@ class IotDashboardController {
     private final IotAccess access;
     private final IotCatalog catalog;
     private final IotInflux influx;
+    private final PestWorkbench pests;
 
     record Filter(Long fieldId,String deviceType,String source,Integer hours) {}
     private record Scope(String where,Map<String,Object> params,List<Long> fields) {}
@@ -48,14 +50,15 @@ class IotDashboardController {
                     Double longitude,Double latitude,String locationSource,String status,boolean online,
                     String source,String freshness,Instant lastSeenAt,Instant nextMaintenanceAt,int maintenanceIntervalDays) {}
     record MaintenanceDue(long id,String name,Instant dueAt) {}
-    record Notifications(List<Alert> alerts,List<MaintenanceDue> maintenance) {}
+    record Notifications(List<Alert> alerts,List<MaintenanceDue> maintenance,List<Map<String,Object>> pestAlerts) {}
     record MapData(List<FieldShape> fields,List<Position> devices,boolean truncated) {}
 
-    IotDashboardController(JdbcClient jdbc,IotAccess access,IotCatalog catalog,IotInflux influx) {
+    IotDashboardController(JdbcClient jdbc,IotAccess access,IotCatalog catalog,IotInflux influx,PestWorkbench pests) {
         this.jdbc=jdbc;
         this.access=access;
         this.catalog=catalog;
         this.influx=influx;
+        this.pests=pests;
     }
 
     @GetMapping("/overview")
@@ -127,7 +130,7 @@ class IotDashboardController {
                 ORDER BY d.next_maintenance_at,d.id LIMIT 5
                 """).params(scope.params()).query((rs,n)->new MaintenanceDue(rs.getLong("id"),
                         rs.getString("device_name"),AlertEngine.instant(rs,"next_maintenance_at"))).list();
-        return ApiResult.ok(new Notifications(alerts,maintenance));
+        return ApiResult.ok(new Notifications(alerts,maintenance,pests.notifications(scope.fields())));
     }
 
     @GetMapping("/devices/map")
