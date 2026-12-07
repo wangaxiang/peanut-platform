@@ -1,0 +1,95 @@
+"""Decode bounded, uniformly spaced video samples using OpenCV."""
+import base64
+import math
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import cv2
+import numpy as np
+from PIL import Image
+
+MAX_BYTES = 50 * 1024**2
+MAX_VIDEO_PIXELS = 32_000_000
+
+
+def sample_video(upload):
+    extension = Path(upload.filename or "").suffix.lower()
+    if extension not in {".mp4", ".mov", ".webm"}:
+        raise ValueError("Expected .mp4, .mov or .webm")
+    with TemporaryDirectory(prefix="peanut-video-") as directory:
+        path = Path(directory) / ("upload" + extension)
+        total = 0
+        with path.open("wb") as output:
+            while chunk := upload.file.read(1024**2):
+                total += len(chunk)
+                if total > MAX_BYTES:
+                    raise ValueError("Video exceeds 50 MB")
+                output.write(chunk)
+        stream = cv2.VideoCapture(str(path))
+        try:
+            fps = stream.get(cv2.CAP_PROP_FPS)
+            frames = stream.get(cv2.CAP_PROP_FRAME_COUNT)
+            if not stream.isOpened() or not all(math.isfinite(n) and n > 0 for n in (fps, frames)):
+                raise ValueError("Video duration could not be verified")
+            duration = frames / fps
+            if duration > 60:
+                raise ValueError("Video exceeds 60 seconds")
+            w, h = stream.get(cv2.CAP_PROP_FRAME_WIDTH), stream.get(cv2.CAP_PROP_FRAME_HEIGHT)
+            if not 0 < w*h <= MAX_VIDEO_PIXELS:
+                raise ValueError("Unsupported video dimensions")
+            limit = min(16, math.ceil(duration), int(frames))
+            indexes = np.linspace(0, frames - 1, limit, dtype=int)
+            samples = []
+            for index in indexes:
+                if not stream.set(cv2.CAP_PROP_POS_FRAMES, int(index)) and index != 0:
+                    raise ValueError("Video cannot seek to the requested sample")
+                ok, frame = stream.read()
+                if not ok:
+                    raise ValueError("Video could not decode a sampled frame")
+                current = int(stream.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+                height, width = frame.shape[:2]
+                if max(height, width) > 1920:
+                    ratio = 1920 / max(height, width)
+                    frame = cv2.resize(frame, (max(1, round(width*ratio)), max(1, round(height*ratio))),
+                                       interpolation=cv2.INTER_AREA)
+                samples.append(((current if current >= 0 else int(index))/fps,
+                                Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))))
+            return duration, samples
+        finally:
+            stream.release()
+
+
+def jpeg(image, thumbnail=False):
+    if thumbnail:
+        image = image.copy()
+        image.thumbnail((320, 320))
+    encoded = BytesIO()
+    image.save(encoded, format="JPEG", quality=85)
+    return base64.b64encode(encoded.getvalue()).decode("ascii")
+
+
+def summarize(duration, samples, results):
+    classes, ranked = {}, []
+    for index, ((timestamp, image), boxes) in enumerate(zip(samples, results, strict=True)):
+        if not boxes:
+            continue
+        ranked.append((timestamp, image, boxes, index))
+        for name in {box["name"] for box in boxes}:
+            scores = [box["confidence"] for box in boxes if box["name"] == name]
+            entry = classes.setdefault(name, dict(name=name, frames=0, instances=0, maxConfidence=0.0))
+            entry["frames"] += 1
+            entry["instances"] += len(scores)
+            entry["maxConfidence"] = max(entry["maxConfidence"], max(scores))
+    ranked.sort(key=lambda frame: (len({box["name"] for box in frame[2]}),
+                                    max(box["confidence"] for box in frame[2])), reverse=True)
+    _, main, boxes, primary = ranked[0] if ranked else (*samples[0], [], 0)
+    keyframes = []
+    for timestamp, image, boxes_at_time, _ in sorted(ranked[:4], key=lambda frame: frame[0]):
+        best = max(boxes_at_time, key=lambda box: box["confidence"])
+        keyframes.append(dict(timestampSec=round(timestamp, 3), name=best["name"], confidence=best["confidence"],
+                              thumbnailBase64=jpeg(image, thumbnail=True)))
+    return dict(durationSec=round(duration, 3), sampledFrames=len(samples), affectedFrames=len(ranked),
+                infectionRate=round(len(ranked) / len(samples), 4), classSummary=list(classes.values()),
+                width=main.width, height=main.height, imageBase64=jpeg(main), imageFormat="jpg",
+                detections=boxes, keyFrames=keyframes, simulated=False), primary

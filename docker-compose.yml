@@ -147,6 +147,9 @@ services:
       PATROL_IMAGE_DIRECTORY: /var/lib/peanut/patrol
       PEST_MODEL_PATH: ${PEST_MODEL_PATH:-weights/peanut_pest_v8.pt}
       PEST_DEMO_MODE: ${PEST_DEMO_MODE:-false}
+      PEST_PREFER_ONNX: ${PEST_PREFER_ONNX:-true}
+      PEST_TTA_UNCERTAINTY: ${PEST_TTA_UNCERTAINTY:-false}
+      PEST_FUSION_MODEL_PATH: ${PEST_FUSION_MODEL_PATH:-weights/agronomic_fusion.pt}
       MQTT_BROKER_URL: tcp://emqx:1883
       MQTT_USERNAME: ${MQTT_USERNAME:-}
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}

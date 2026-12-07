@@ -33,7 +33,7 @@ class PestMigrationTest {
                     WHERE conrelid='pest_detection'::regclass AND contype='f'
                     """;
             var originalKeys = jdbc.queryForList(keys);
-            var flyway = Flyway.configure().dataSource(source).load();
+            var flyway = Flyway.configure().dataSource(source).target("14").load();
             assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
             flyway.validate();
             var after = jdbc.queryForList(history);
@@ -44,6 +44,18 @@ class PestMigrationTest {
                     .containsEntry("image_url", "old-image").containsEntry("severity", "low")
                     .containsEntry("handling_status", "pending").containsEntry("is_simulated", false)
                     .containsEntry("expert_status", "unreviewed").containsEntry("location_lat", null);
+            var latest = Flyway.configure().dataSource(source).load();
+            assertThat(latest.migrate().migrationsExecuted).isEqualTo(1);
+            latest.validate();
+            assertThat(jdbc.queryForList(history).subList(0, 14)).isEqualTo(after);
+            assertThat(jdbc.queryForMap("""
+                    SELECT image_url, env_snapshot, fusion_result, suspected_detections::text AS suspected,
+                           priority_reasons::text AS reasons FROM pest_detection WHERE id=?
+                    """, id)).containsEntry("image_url", "old-image").containsEntry("env_snapshot", null)
+                    .containsEntry("fusion_result", null).containsEntry("suspected", "[]").containsEntry("reasons", "[]");
+            jdbc.update("UPDATE pest_detection SET source='iot_trap' WHERE id=?", id);
+            jdbc.update("UPDATE pest_detection SET source='video_patrol' WHERE id=?", id);
+            assertThat(jdbc.queryForList(keys)).containsAll(originalKeys);
         } finally {
             jdbc.update("DELETE FROM pest_detection WHERE field_id=?", field);
             jdbc.update("DELETE FROM field WHERE id=?", field);

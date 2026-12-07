@@ -27,7 +27,7 @@ public class FieldWeather {
                Double precipitationProbabilityPct, Double precipitationMm, Double maxWindKmh) {}
     record FlightConditions(boolean available, boolean risky, List<String> reasons) {}
     public record Forecast(List<Day> days, List<String> tips, Instant fetchedAt, boolean cached, FlightConditions flight) {}
-    private record Cache(Observation current, Double windKmh, Double rainMm, List<Day> days, Instant fetchedAt, Instant expires) {}
+    private record Cache(Observation current, Double windKmh, Double rainMm, Double direction, List<Day> days, Instant fetchedAt, Instant expires) {}
     private static final double WIND_ADVISORY_KMH = 20;
     private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
 
@@ -114,8 +114,39 @@ public class FieldWeather {
         return new SprayWindow("potential", wind, probability, forecastRain, List.of("可考虑安排作业，施药前复核现场风况和产品标签。"));
     }
 
+    public record CaptureWeather(Observation observation, List<Day> days, Instant fetchedAt) {}
+
+    public CaptureWeather atCapture(long id, Instant capture, boolean live) {
+        Cache value = live ? remote(id, clock.instant()) : cache.get(center(id));
+        if (value == null || value.fetchedAt() == null || !live && value.fetchedAt().isAfter(capture)) {
+            return new CaptureWeather(null, List.of(), null);
+        }
+        Observation current = value.current();
+        if (current != null && (current.time().isAfter(capture)
+                || current.time().isBefore(capture.minusSeconds(3600)))) current = null;
+        LocalDate date = LocalDate.ofInstant(capture, ZONE);
+        var days = value.days().stream().filter(day -> !day.date().isBefore(date)).limit(2).toList();
+        if (value.fetchedAt().isBefore(capture.minusSeconds(3600))) days = List.of();
+        return new CaptureWeather(current, days, value.fetchedAt());
+    }
+
     private boolean cached(Cache value,Instant now) {
         return value.fetchedAt()!=null && !value.fetchedAt().plusSeconds(600).isAfter(now);
+    }
+
+    public record Wind(Double directionDegrees, Double speedKmh) {}
+
+    public Wind wind(long id) {
+        Instant now = clock.instant();
+        Double direction = stationMetric(id, now, "wind_direction_deg");
+        Double speed = stationMetric(id, now, "wind_speed_m_s");
+        if (direction != null && direction >= 0 && direction <= 360 && speed != null && speed >= 0)
+            return new Wind(direction, speed*3.6);
+        Cache forecast = remote(id, now);
+        if (forecast.current() == null || forecast.current().time().isBefore(now.minusSeconds(3600))
+                || forecast.direction() == null || forecast.direction() < 0 || forecast.direction() > 360)
+            return new Wind(null, null);
+        return new Wind(forecast.direction(), forecast.windKmh());
     }
 
     public Coordinates center(long id) {
@@ -137,7 +168,7 @@ public class FieldWeather {
         try {
             var result=meteo.get().uri(builder->builder.path("/v1/forecast")
                     .queryParam("latitude",center.lat()).queryParam("longitude",center.lon())
-                    .queryParam("current","temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,precipitation")
+                    .queryParam("current","temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation")
                     .queryParam("daily","weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max")
                     .queryParam("timezone",ZONE.getId()).queryParam("forecast_days",6)
                     .queryParam("wind_speed_unit","kmh").build())
@@ -152,15 +183,15 @@ public class FieldWeather {
                                         ? current.path("relative_humidity_2m").asDouble() : null) : null;
                 var days=days(result.path("daily"));
                 if (observation!=null || !days.isEmpty()) return new Cache(observation, number(current.path("wind_speed_10m")),
-                        number(current.path("precipitation")), days, now, now.plusSeconds(600));
+                        number(current.path("precipitation")), number(current.path("wind_direction_10m")), days, now, now.plusSeconds(600));
             }
         } catch (RestClientException | java.time.format.DateTimeParseException unavailable) {
             // A failed upstream request is cached briefly before retrying.
         }
         if (previous!=null && previous.fetchedAt()!=null && previous.fetchedAt().isAfter(now.minusSeconds(21600))) {
-            return new Cache(previous.current(),previous.windKmh(),previous.rainMm(),previous.days(),previous.fetchedAt(),now.plusSeconds(60));
+            return new Cache(previous.current(),previous.windKmh(),previous.rainMm(),previous.direction(),previous.days(),previous.fetchedAt(),now.plusSeconds(60));
         }
-        return new Cache(null,null,null,List.of(),null,now.plusSeconds(60));
+        return new Cache(null,null,null,null,List.of(),null,now.plusSeconds(60));
     }
 
     private static List<Day> days(JsonNode daily) {

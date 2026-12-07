@@ -33,9 +33,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class PestWorkbench {
     private static final String BOXES =
-            "jsonb_array_elements(CASE WHEN jsonb_typeof(p.detections)='array' THEN p.detections ELSE '[]'::jsonb END)";
+            "jsonb_array_elements(COALESCE(p.expert_boxes, CASE WHEN jsonb_typeof(p.detections)='array' THEN p.detections ELSE '[]'::jsonb END))";
     private static final String PEST_TYPE = """
-            CASE WHEN p.expert_pest_name IS NULL THEN b->>'type'
+            CASE WHEN p.expert_pest_name IS NULL OR p.expert_boxes IS NOT NULL THEN b->>'type'
                 WHEN p.expert_pest_name IN ('叶斑病','锈病','茎腐病','白绢病') THEN 'disease' ELSE 'insect' END
             """;
     private static final List<String> SEVERITIES = List.of("none", "low", "medium", "high");
@@ -49,17 +49,18 @@ public class PestWorkbench {
     private final FarmEventService events;
     private final PestScanService scans;
     private final Clock clock;
+    private final PestMonitoringAnalytics analytics;
 
     record Detection(long id, long fieldId, Long flightId, String source, String imageUrl, JsonNode detections,
             String severity, String handlingStatus, boolean simulated, Integer imageWidth, Integer imageHeight,
             Double locationLat, Double locationLng, String locationSource, String expertStatus, String expertPestName,
             String expertAdvice, String expertReviewer, OffsetDateTime expertReviewedAt, Long treatedEventId,
-            OffsetDateTime treatedAt, boolean alertSent, OffsetDateTime createdAt) {}
+            OffsetDateTime treatedAt, boolean alertSent, OffsetDateTime createdAt, JsonNode expertBoxes, JsonNode suspectedDetections, JsonNode envSnapshot) {}
     record Filter(Long fieldId, String pestName, String pestType, String source, String handlingStatus,
             String expertStatus, Boolean includeSimulated,
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime start,
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime end, Integer page, Integer size) {}
-    record Review(String status, String pestName, String severity, String advice) {}
+    record Review(String status, String pestName, String severity, String advice, JsonNode expertBoxes) {}
     record Treatment(String status, boolean createFarmEvent, @Valid FarmEventRequest farmEvent) {
         Treatment {
             if (status == null) status = "treated";
@@ -70,7 +71,7 @@ public class PestWorkbench {
             Double sporeCount, boolean rainForecast, List<String> tips) {}
 
     PestWorkbench(JdbcClient jdbc, ObjectMapper json, FieldWeather weather, FieldService fieldService, FarmEventService events, PestScanService scans,
-            Clock clock) {
+            Clock clock, PestMonitoringAnalytics analytics) {
         this.jdbc = jdbc;
         this.json = json;
         this.weather = weather;
@@ -78,6 +79,7 @@ public class PestWorkbench {
         this.events = events;
         this.scans = scans;
         this.clock = clock;
+        this.analytics = analytics;
     }
 
     static List<Long> fields(HttpServletRequest request, Long fieldId) {
@@ -100,7 +102,7 @@ public class PestWorkbench {
         var params = scope.params();
         validate(filter.handlingStatus(), STATUSES);
         validate(filter.expertStatus(), EXPERT);
-        validate(filter.source(), List.of("flight", "demo", "manual_upload"));
+        validate(filter.source(), List.of("flight", "demo", "manual_upload", "video_patrol", "iot_trap"));
         validate(filter.pestType(), List.of("disease", "insect"));
         if (filter.start() != null && filter.end() != null && filter.start().isAfter(filter.end())) throw bad("时间范围无效");
         condition(where, params, "source=:source", "source", filter.source());
@@ -112,7 +114,7 @@ public class PestWorkbench {
         if (filter.pestName() != null || filter.pestType() != null) {
             where.append(" AND EXISTS (SELECT 1 FROM (SELECT 1) AS source LEFT JOIN LATERAL ")
                     .append(BOXES).append(" b ON true WHERE (b IS NOT NULL OR p.expert_pest_name IS NOT NULL)");
-            condition(where, params, "COALESCE(p.expert_pest_name,b->>'name')=:name", "name", filter.pestName());
+            condition(where, params, "COALESCE(CASE WHEN p.expert_boxes IS NULL THEN p.expert_pest_name END,b->>'name')=:name", "name", filter.pestName());
             condition(where, params, PEST_TYPE + "=:type", "type", filter.pestType());
             where.append(")");
         }
@@ -132,20 +134,68 @@ public class PestWorkbench {
         return result;
     }
 
+    @Transactional(rollbackFor = java.io.IOException.class)
+    public byte[] heatmap(HttpServletRequest request, long id) throws java.io.IOException {
+        return scans.heatmap(get(request, id, false, true));
+    }
+
+    List<Map<String,Object>> stressZones(HttpServletRequest request, Long field) {
+        var scope = scope(fields(request, field));
+        return jdbc.sql("""
+                SELECT p.id,p.field_id,p.is_simulated,zone.value->>'meanNdvi' AS mean_ndvi,
+                    zone.value->>'areaMu' AS area_mu,zone.value #>> '{geoLocation,lat}' AS lat,
+                    zone.value #>> '{geoLocation,lng}' AS lng,zone.ordinality AS zone_index
+                FROM pest_detection p
+                CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ndvi_stress_zones,'[]'::jsonb))
+                    WITH ORDINALITY zone(value,ordinality)
+                """ + scope.where() + """
+                AND p.source='flight' AND p.created_at>=now()-interval '14 days'
+                AND p.handling_status<>'ignored' AND p.expert_status<>'rejected'
+                AND zone.value->'needsGroundCheck'='true'::jsonb
+                AND jsonb_typeof(zone.value #> '{geoLocation,lat}')='number'
+                AND jsonb_typeof(zone.value #> '{geoLocation,lng}')='number'
+                ORDER BY p.created_at DESC,p.id DESC,zone.ordinality
+                """).params(scope.params()).query().listOfRows();
+    }
+
+    Map<String,Object> spread(HttpServletRequest request, Long field, int days) {
+        return analytics.spread(map(request, field, days));
+    }
+
     Map<String, Object> detail(HttpServletRequest request, long id) {
         Detection detection = get(request, id, false, false);
         var names = new LinkedHashSet<String>();
-        if (detection.expertPestName() != null) names.add(detection.expertPestName());
+        if (detection.expertBoxes() != null && !detection.expertBoxes().isEmpty())
+            detection.expertBoxes().forEach(box -> names.add(box.path("name").asText()));
+        else if (detection.expertPestName() != null) names.add(detection.expertPestName());
         else if (detection.detections().isArray()) detection.detections().forEach(box -> {
             if (box.path("name").isTextual() && !box.path("name").asText().isBlank()) names.add(box.path("name").asText());
         });
         var advice = new ArrayList<JsonNode>();
-        if (!names.isEmpty()) scans.catalog().required("labels").forEach(label -> {
-            if (names.contains(label.required("name").asText())) advice.add(label);
-        });
+        if (!names.isEmpty()) {
+            try {
+                scans.catalog().required("labels").forEach(label -> {
+                    if (names.contains(label.required("name").asText())) advice.add(label);
+                });
+            } catch (org.springframework.web.server.ResponseStatusException unavailable) {
+                // The saved diagnosis remains available when the reference catalog is offline.
+            }
+        }
         var alerts = jdbc.sql("SELECT * FROM pest_alert_log WHERE detection_id=:id ORDER BY created_at DESC,id DESC")
                 .param("id", id).query().listOfRows();
         var spray = weather.sprayWindow(detection.fieldId());
+        var monitoring = monitoring(id);
+        monitoring.put("effectiveAreaRatio", PestBoxes.ratio(PestBoxes.effective(detection), detection.imageWidth(), detection.imageHeight()));
+        monitoring.put("efficacy", analytics.efficacy(detection));
+        JsonNode snapshot = (JsonNode) monitoring.get("envSnapshot");
+        JsonNode fusion = (JsonNode) monitoring.get("fusionResult");
+        if (snapshot != null && !snapshot.isNull()) {
+            String stage = snapshot.path("growthStage").asText("未设置播期");
+            PestAgronomicCheck.Result check = fusion != null && fusion.path("agronomicConflict").asBoolean()
+                    ? new PestAgronomicCheck.Result("caution", stage, fusion.path("summary").asText())
+                    : frozenCheck(detection, names, snapshot, stage);
+            return detailResponse(detection, advice, alerts, spray, check, monitoring);
+        }
         var field = fieldService.get(detection.fieldId());
         var current = weather.current(detection.fieldId());
         var forecast = weather.daily(detection.fieldId(), field.currentGrowthStage(), null).days();
@@ -162,7 +212,65 @@ public class PestWorkbench {
         var check = PestAgronomicCheck.assess(field.currentGrowthStage(), names, maxConfidence, detection.expertStatus(),
                 temperature, current == null ? null : current.humidityPct(), recentMetrics(detection.fieldId()).get("leaf_wetness_pct"),
                 rainToday || rainTomorrow, rainToday && rainTomorrow);
-        return Map.of("detection", detection, "advice", advice, "sprayWindow", spray, "alerts", alerts, "agronomicCheck", check);
+        return detailResponse(detection, advice, alerts, spray, check, monitoring);
+    }
+
+    private static PestAgronomicCheck.Result frozenCheck(Detection detection, LinkedHashSet<String> names,
+            JsonNode snapshot, String stage) {
+        Double confidence = java.util.stream.StreamSupport.stream(detection.detections().spliterator(), false)
+                .map(box -> PestFusionService.number(box, "confidence")).filter(java.util.Objects::nonNull)
+                .max(Double::compareTo).orElse(null);
+        return PestAgronomicCheck.assess(stage, names, confidence, detection.expertStatus(),
+                PestFusionService.number(snapshot, "temperatureC"), PestFusionService.number(snapshot, "humidityPct"),
+                PestFusionService.number(snapshot, "leafWetnessPct"), snapshot.path("rainForecast").asBoolean(),
+                snapshot.path("consecutiveRain").asBoolean());
+    }
+
+    private static Map<String, Object> detailResponse(Detection detection, List<JsonNode> advice,
+            List<Map<String, Object>> alerts, FieldWeather.SprayWindow spray, PestAgronomicCheck.Result check,
+            Map<String, Object> monitoring) {
+        var response = new LinkedHashMap<>(monitoring);
+        response.putAll(Map.of("detection", detection, "advice", advice, "sprayWindow", spray,
+                "alerts", alerts, "agronomicCheck", check));
+        return response;
+    }
+
+    private Map<String, Object> monitoring(long id) {
+        return jdbc.sql("""
+                SELECT inference_engine,inference_ms,slicing_mode,slicing_tiles,device_id,
+                    suspected_detections,video_summary,ndvi_stress_zones,env_snapshot,fusion_result,
+                    image_phash,uncertainty_score,tta_disagreement,priority_score,priority_reasons,expert_boxes
+                FROM pest_detection WHERE id=:id
+                """).param("id", id).query((rs, n) -> {
+            var fields = new LinkedHashMap<String, Object>();
+            fields.put("inferenceEngine", rs.getString("inference_engine"));
+            fields.put("inferenceMs", rs.getObject("inference_ms", Integer.class));
+            fields.put("slicingMode", rs.getString("slicing_mode"));
+            fields.put("slicingTiles", rs.getObject("slicing_tiles", Integer.class));
+            fields.put("deviceId", rs.getObject("device_id", Long.class));
+            fields.put("suspectedDetections", jsonColumn(rs, "suspected_detections"));
+            fields.put("videoSummary", jsonColumn(rs, "video_summary"));
+            fields.put("ndviStressZones", jsonColumn(rs, "ndvi_stress_zones"));
+            fields.put("envSnapshot", jsonColumn(rs, "env_snapshot"));
+            fields.put("fusionResult", jsonColumn(rs, "fusion_result"));
+            fields.put("imagePhash", rs.getString("image_phash"));
+            fields.put("uncertaintyScore", rs.getObject("uncertainty_score", Double.class));
+            fields.put("ttaDisagreement", rs.getObject("tta_disagreement", Double.class));
+            fields.put("priorityScore", rs.getObject("priority_score", Double.class));
+            fields.put("priorityReasons", jsonColumn(rs, "priority_reasons"));
+            fields.put("expertBoxes", jsonColumn(rs, "expert_boxes"));
+            return fields;
+        }).optional().orElseThrow(() -> missing("识别记录不存在"));
+    }
+
+    private JsonNode jsonColumn(ResultSet rs, String column) throws SQLException {
+        String raw = rs.getString(column);
+        if (raw == null) return null;
+        try {
+            return json.readTree(raw);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new DataRetrievalFailureException("Invalid detection JSON in " + column, failure);
+        }
     }
 
     Map<String, Object> overview(HttpServletRequest request, Long fieldId) {
@@ -173,7 +281,9 @@ public class PestWorkbench {
                     count(*) FILTER (WHERE handling_status IN ('pending','confirmed')
                         AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS pending_count,
                     count(*) FILTER (WHERE expert_status IN ('agreed','revised','rejected') AND NOT is_simulated) AS reviewed_real_count,
-                    count(*) FILTER (WHERE expert_status IN ('agreed','revised','rejected')) AS reviewed_total_count
+                    count(*) FILTER (WHERE expert_status IN ('agreed','revised','rejected')) AS reviewed_total_count,
+                    count(*) FILTER (WHERE expert_status='unreviewed' AND priority_score>=60) AS unreviewed_high_priority_count,
+                    COALESCE(sum(jsonb_array_length(expert_boxes)) FILTER (WHERE jsonb_typeof(expert_boxes)='array'),0) AS annotated_box_count
                 FROM pest_detection
                 """ + scope.where()).params(scope.params()).query().singleRow();
         var distribution = jdbc.sql("SELECT " + PEST_TYPE + " AS pest_type, count(*) AS count, "
@@ -189,6 +299,7 @@ public class PestWorkbench {
         var spray = fieldId == null ? null : weather.sprayWindow(fieldId);
         response.put("risk", fieldId == null ? null : risk(fieldId, spray));
         response.put("sprayWindow", spray);
+        response.put("monitoringTrend", analytics.trend(fields(request, fieldId)));
         return response;
     }
 
@@ -233,7 +344,7 @@ public class PestWorkbench {
         if (days < 1 || days > 365) throw bad("days 必须在 1 到 365 之间");
         Scope scope = scope(fields(request, fieldId));
         return jdbc.sql("""
-                SELECT p.id,p.field_id,COALESCE(p.expert_pest_name,b->>'name') AS pest_name,
+                SELECT p.id,p.field_id,COALESCE(CASE WHEN p.expert_boxes IS NULL THEN p.expert_pest_name END,b->>'name') AS pest_name,
                 """ + PEST_TYPE + """
                     AS pest_type,p.severity,p.is_simulated,p.location_source,
                     COALESCE((b #>> '{geoLocation,lat}')::double precision,p.location_lat) AS lat,
@@ -247,7 +358,7 @@ public class PestWorkbench {
                      item
                     ORDER BY CASE WHEN jsonb_typeof(item->'confidence')='number'
                         THEN (item->>'confidence')::double precision END DESC NULLS LAST
-                    LIMIT CASE WHEN p.expert_pest_name IS NOT NULL AND p.source<>'flight' THEN 1 END
+                    LIMIT CASE WHEN p.expert_boxes IS NULL AND p.expert_pest_name IS NOT NULL AND p.source<>'flight' THEN 1 END
                 ) boxes ON true
                 """ + scope.where() + """
                 AND p.handling_status<>'ignored' AND p.expert_status<>'rejected'
@@ -277,21 +388,33 @@ public class PestWorkbench {
         Detection detection = get(request, id, true, true);
         required(review.status(), EXPERT.subList(1, EXPERT.size()));
         validate(review.severity(), SEVERITIES);
-        if ("revised".equals(review.status()) && review.pestName() == null) throw bad("请选择改判类别");
+        JsonNode edited = PestBoxes.validate(review.expertBoxes(), detection.imageWidth(), detection.imageHeight(), json);
+        boolean rejected = "rejected".equals(review.status());
+        if (rejected && edited != null && !edited.isEmpty()) throw bad("误报复核不能保留正样本框");
+        JsonNode effective = edited != null ? edited : rejected ? null : detection.expertBoxes();
+        String name = review.pestName();
+        if ("revised".equals(review.status()) && name == null) {
+            name = effective == null ? null : PestBoxes.primary(effective);
+            if (name == null) throw bad("请选择改判类别或新增目标框");
+        }
+        double area = effective == null ? 0 : PestBoxes.ratio(effective, detection.imageWidth(), detection.imageHeight());
+        String severity = review.severity() != null ? review.severity() : edited == null ? detection.severity()
+                : edited.isEmpty() ? "none" : area >= .20 ? "high" : area >= .05 ? "medium" : "low";
         if (review.pestName() != null) {
             if (!"revised".equals(review.status())) throw bad("仅改判时填写病虫害名称");
             if (!PestDatasetExporter.CLASSES.contains(review.pestName())) throw bad("未知病虫害名称");
         }
         jdbc.sql("""
                 UPDATE pest_detection SET expert_status=:status,expert_pest_name=:name,expert_advice=:advice,
-                    expert_reviewer=:reviewer,expert_reviewed_at=now(),severity=:severity,
+                    expert_reviewer=:reviewer,expert_reviewed_at=now(),severity=:severity,expert_boxes=CAST(:expertBoxes AS jsonb),
                     handling_status=CASE WHEN :status='rejected' THEN 'ignored'
                         WHEN expert_status='rejected' AND handling_status='ignored'
                             THEN CASE WHEN treated_at IS NOT NULL THEN 'treated' ELSE 'pending' END
                         ELSE handling_status END
                 WHERE id=:id
-                """).param("status", review.status()).param("name", review.pestName()).param("advice", review.advice())
-                .param("reviewer", actor(request)).param("severity", review.severity() == null ? detection.severity() : review.severity())
+                """).param("status", review.status()).param("name", name).param("advice", review.advice())
+                .param("expertBoxes", effective == null ? null : effective.toString())
+                .param("reviewer", actor(request)).param("severity", severity)
                 .param("id", id).update();
         return get(request, id, false, false);
     }
@@ -333,10 +456,12 @@ public class PestWorkbench {
                 .params(scope.params()).param("after", after).query(this::row).list();
     }
 
-    public List<String> deleteSimulated(HttpServletRequest request, Long fieldId) {
+    record Deleted(long id, String imageUrl) {}
+
+    public List<Deleted> deleteSimulated(HttpServletRequest request, Long fieldId) {
         Scope scope = scope(fields(request, fieldId));
-        return jdbc.sql("DELETE FROM pest_detection" + scope.where() + " AND is_simulated RETURNING image_url")
-                .params(scope.params()).query(String.class).list();
+        return jdbc.sql("DELETE FROM pest_detection" + scope.where() + " AND is_simulated RETURNING id,image_url")
+                .params(scope.params()).query((rs,n) -> new Deleted(rs.getLong(1), rs.getString(2))).list();
     }
 
     private static String actor(HttpServletRequest request) {
@@ -375,6 +500,7 @@ public class PestWorkbench {
                 rs.getString("expert_pest_name"), rs.getString("expert_advice"), rs.getString("expert_reviewer"),
                 rs.getObject("expert_reviewed_at", OffsetDateTime.class), rs.getObject("treated_event_id", Long.class),
                 rs.getObject("treated_at", OffsetDateTime.class), rs.getBoolean("alert_sent"),
-                rs.getObject("created_at", OffsetDateTime.class));
+                rs.getObject("created_at", OffsetDateTime.class), jsonColumn(rs, "expert_boxes"),
+                jsonColumn(rs, "suspected_detections"), jsonColumn(rs, "env_snapshot"));
     }
 }

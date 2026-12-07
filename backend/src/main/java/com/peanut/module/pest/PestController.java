@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.PathResource;
@@ -29,14 +30,18 @@ class PestController {
     private final PestWorkbench workbench;
     private final JdbcClient jdbc;
     private final PestDatasetExporter dataset;
+    private final PestPriorityService priorities;
+
+    record Snapshot(long fieldId, long deviceId, String demoSample) {}
 
     record Demo(long fieldId, String demoSample, boolean placeOnField) {}
 
-    PestController(PestScanService scans, PestWorkbench workbench, JdbcClient jdbc, PestDatasetExporter dataset) {
+    PestController(PestScanService scans, PestWorkbench workbench, JdbcClient jdbc, PestDatasetExporter dataset, PestPriorityService priorities) {
         this.scans = scans;
         this.workbench = workbench;
         this.jdbc = jdbc;
         this.dataset = dataset;
+        this.priorities = priorities;
     }
 
     @GetMapping("/dataset/export")
@@ -60,9 +65,55 @@ class PestController {
 
     @PostMapping(value = "/detect/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ApiResult<?> upload(HttpServletRequest request, @RequestParam long fieldId, @RequestParam MultipartFile file,
-            @RequestParam(required = false) Double lat, @RequestParam(required = false) Double lng) throws IOException {
+            @RequestParam(required = false) Double lat, @RequestParam(required = false) Double lng,
+            @RequestParam(required = false) Instant capturedAt,
+            @RequestParam(defaultValue = "auto") String slicingMode) throws IOException {
         checkField(request, fieldId);
-        return saved(request, scans.upload(fieldId, file, lat, lng));
+        return saved(request, scans.upload(fieldId, file, lat, lng, capturedAt, null, slicingMode));
+    }
+
+    @PostMapping(value = "/detect/video", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResult<?> video(HttpServletRequest request, @RequestParam long fieldId, @RequestParam MultipartFile file,
+            @RequestParam(required = false) Double lat, @RequestParam(required = false) Double lng,
+            @RequestParam(required = false) Instant capturedAt) throws IOException {
+        checkField(request, fieldId);
+        return saved(request, scans.video(fieldId, file, lat, lng, capturedAt));
+    }
+
+    @PostMapping(value = "/detect/trap", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResult<?> trap(HttpServletRequest request, @RequestParam long fieldId, @RequestParam long deviceId,
+            @RequestParam MultipartFile file, @RequestParam(required = false) Instant capturedAt) throws IOException {
+        checkField(request, fieldId);
+        return saved(request, scans.upload(fieldId, file, null, null, capturedAt, deviceId));
+    }
+
+    @PostMapping("/detect/iot-snapshot")
+    ApiResult<?> snapshot(HttpServletRequest request, @RequestBody Snapshot options) throws IOException {
+        checkField(request, options.fieldId());
+        return saved(request, scans.snapshotDevice(options.fieldId(), options.deviceId(), options.demoSample()));
+    }
+
+    @GetMapping("/review-queue")
+    ApiResult<?> queue(HttpServletRequest request, @RequestParam(required = false) Long fieldId,
+            @RequestParam(defaultValue = "false") boolean includeSimulated, @RequestParam(defaultValue = "20") int limit) {
+        return ApiResult.ok(priorities.queue(request, fieldId, includeSimulated, limit));
+    }
+
+    @GetMapping("/detections/stress-zones")
+    ApiResult<?> stressZones(HttpServletRequest request, @RequestParam(required=false) Long fieldId) {
+        return ApiResult.ok(workbench.stressZones(request, fieldId));
+    }
+
+    @GetMapping("/detections/spread-risk")
+    ApiResult<?> spread(HttpServletRequest request, @RequestParam(required = false) Long fieldId,
+            @RequestParam(defaultValue = "14") int days) {
+        return ApiResult.ok(workbench.spread(request, fieldId, days));
+    }
+
+    @GetMapping(value="/detections/{id}/heatmap", produces=MediaType.IMAGE_PNG_VALUE)
+    ResponseEntity<byte[]> heatmap(HttpServletRequest request, @PathVariable long id) throws IOException {
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options","nosniff").body(workbench.heatmap(request, id));
     }
 
     @PostMapping("/detect/demo")
@@ -124,6 +175,7 @@ class PestController {
     ApiResult<?> delete(HttpServletRequest request, @PathVariable long id) {
         requireAdmin(request);
         removeImage(workbench.delete(request, id));
+        removeHeatmap(id);
         return ApiResult.ok(null);
     }
 
@@ -131,7 +183,10 @@ class PestController {
     ApiResult<?> deleteSimulated(HttpServletRequest request, @RequestParam(required = false) Long fieldId) {
         requireAdmin(request);
         var deleted = workbench.deleteSimulated(request, fieldId);
-        deleted.forEach(this::removeImage);
+        deleted.forEach(item -> {
+            removeImage(item.imageUrl());
+            removeHeatmap(item.id());
+        });
         return ApiResult.ok(java.util.Map.of("deleted", deleted.size()));
     }
 
@@ -149,6 +204,14 @@ class PestController {
     private static void requireAdmin(HttpServletRequest request) {
         var user = AuthHttp.user(request);
         if (user != null && user.scoped()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅管理员可删除识别记录");
+    }
+
+    private void removeHeatmap(long id) {
+        try {
+            scans.deleteHeatmap(id);
+        } catch (IOException failure) {
+            LOG.warn("Could not remove pest heatmap {}", id, failure);
+        }
     }
 
     private void removeImage(String url) {

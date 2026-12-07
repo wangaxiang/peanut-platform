@@ -129,6 +129,15 @@ public class FieldService {
         return new FieldStats(count, area, varieties);
     }
 
+    public String growthStageAt(long fieldId, java.time.Instant capturedAt) {
+        Field field = requireField(fieldId);
+        LocalDate date = LocalDate.ofInstant(capturedAt, clock.getZone());
+        Double gdd = telemetry != null && needsGdd(field, date)
+                ? telemetry.gdd(field.id, field.sowDate, date, clock.getZone()) : null;
+        return Agronomy.stage(field.sowDate, date, field.varietyCycleDays, gdd,
+                field.calibratedGrowthStage, field.calibratedStageAt);
+    }
+
     public String calcGrowthStage(LocalDate sowDate) {
         return Agronomy.stage(sowDate, LocalDate.now(clock), 125, null, null, null);
     }

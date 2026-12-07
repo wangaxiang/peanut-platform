@@ -44,6 +44,10 @@ class PestDatasetExporter {
         var samples = new ArrayList<Sample>();
         var classificationOnly = new ArrayList<Sample>();
         var trainingPool = new StringBuilder();
+        var snapshots = new StringBuilder();
+        var correction = new ArrayList<Sample>();
+        var added = new ArrayList<Sample>();
+        var background = new ArrayList<Sample>();
         var counts = new LinkedHashMap<>(Map.of("agreed", 0, "revised", 0, "rejected", 0));
         try (var zip = new ZipOutputStream(output, StandardCharsets.UTF_8)) {
             text(zip, "classes.txt", String.join("\n", CLASSES) + "\n");
@@ -98,21 +102,56 @@ class PestDatasetExporter {
                     samples.add(sample);
                     counts.merge(item.expertStatus(), 1, Integer::sum);
                     if ("classificationOnly".equals(mode)) classificationOnly.add(sample);
+                    else if (rejected) background.add(sample);
+                    else if (labelEntry != null && item.detections().isEmpty() && !PestBoxes.effective(item).isEmpty()) added.add(sample);
+                    else if (labelEntry != null && "revised".equals(item.expertStatus())) correction.add(sample);
+                    appendSnapshot(snapshots, item, rejected);
                 }
             }
             text(zip, "detection.txt", trainingPool.toString());
+            text(zip, "env_snapshots.jsonl", snapshots.toString());
             text(zip, "manifest.json", json.writeValueAsString(Map.of("exportedAt", clock.instant().toString(),
                     "totalRecords", samples.size(), "counts", counts, "samples", samples,
-                    "classificationOnly", classificationOnly)));
+                    "classificationOnly", classificationOnly, "needs_bbox_queue", classificationOnly,
+                    "correction_samples", correction, "added_positives", added, "background_negatives", background)));
+        }
+    }
+
+    private void appendSnapshot(StringBuilder output, PestWorkbench.Detection item, boolean rejected) throws IOException {
+        var truth = new java.util.LinkedHashSet<String>();
+        if (!rejected) {
+            PestBoxes.effective(item).forEach(box -> truth.add(PestBoxes.name(item, box)));
+            if (truth.isEmpty() && item.expertPestName() != null) truth.add(item.expertPestName());
+            truth.retainAll(CLASSES);
+            if (truth.isEmpty() && (item.expertBoxes() == null || !item.expertBoxes().isEmpty())) return;
+        }
+        var record = json.createObjectNode().put("field_id", item.fieldId()).put("record_id", item.id())
+                .put("simulated", item.simulated());
+        var features = record.putObject("vision_features");
+        visual(features.putArray("detections"), item.detections());
+        visual(features.putArray("suspectedDetections"), item.suspectedDetections());
+        record.set("env_snapshot", item.envSnapshot());
+        record.set("label", json.valueToTree(truth));
+        output.append(json.writeValueAsString(record)).append('\n');
+    }
+
+    private static void visual(com.fasterxml.jackson.databind.node.ArrayNode output, JsonNode boxes) {
+        if (boxes == null) return;
+        for (JsonNode box : boxes) {
+            if (!CLASSES.contains(box.path("name").asText()) || !box.path("confidence").isNumber()) continue;
+            double confidence = box.path("confidence").asDouble();
+            if (!Double.isFinite(confidence) || confidence < 0 || confidence > 1) continue;
+            output.addObject().put("name", box.get("name").asText()).put("confidence", confidence)
+                  .put("areaRatio", Math.clamp(box.path("areaRatio").asDouble(), 0, 1));
         }
     }
 
     static String normalizedLabels(PestWorkbench.Detection item) {
         if (item.imageWidth() == null || item.imageHeight() == null || item.imageWidth() <= 0
-                || item.imageHeight() <= 0 || !item.detections().isArray()) return "";
+                || item.imageHeight() <= 0 || !PestBoxes.effective(item).isArray()) return "";
         StringBuilder rows = new StringBuilder();
-        for (JsonNode box : item.detections()) {
-            String name = "revised".equals(item.expertStatus()) ? item.expertPestName() : box.path("name").asText();
+        for (JsonNode box : PestBoxes.effective(item)) {
+            String name = PestBoxes.name(item, box);
             int id = name == null ? -1 : CLASSES.indexOf(name);
             JsonNode bbox = box.path("bbox");
             if (id < 0 || !bbox.isArray() || bbox.size() != 4) continue;

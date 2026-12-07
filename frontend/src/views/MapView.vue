@@ -7,7 +7,8 @@ import MapboxDraw from '@mapbox/mapbox-gl-draw'
 import { basemapName, imagery, labels, labelLayer } from '../api/basemap'
 import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, getMapMetrics, lookupRegion, searchPlaces, updateEvent, updateField } from '../api/fields'
 import { getDeviceMap } from '../api/iot'
-import { getPestMap, pestError } from '../api/pest'
+import { getPestMap, getPestSpread, getPestStress, pestError } from '../api/pest'
+import { addPestSpread, addPestStressMarkers } from '../composables/pestRiskLayers'
 import { addPestMarkers } from '../composables/pestMapMarkers'
 import { useAuthStore } from '../stores/auth'
 import { useFields } from '../stores/fields'
@@ -19,7 +20,7 @@ import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMa
 
 import { addMetricScale, mapMotion, useMapPosition } from '../composables/mapNavigation'
 
-const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, initialPestLayer: Boolean, dark: Boolean })
+const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, initialPestLayer: Boolean, initialPestPoint: Array, dark: Boolean })
 const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot'])
 const fields = useFields()
 const auth = useAuthStore()
@@ -153,6 +154,9 @@ const eventSaving = ref(false)
 const eventError = ref('')
 const deviceLayer = ref(props.initialDeviceLayer)
 const pestLayer = ref(props.initialPestLayer)
+const spreadLayer = ref(false)
+const spreadNotice = ref('')
+watch(() => props.initialPestLayer, enabled => { if (enabled) pestLayer.value = true })
 const openPestPopups = new Set()
 let pointerOverPopup = false
 function pestPopupChanged(popup, open) {
@@ -371,7 +375,8 @@ onMounted(() => {
         hover.value=null
       })
       map.on('click', 'field-fill', event => {
-        if (drawing.value || fieldForm.value) return
+        if (drawing.value || fieldForm.value || (map.getLayer('pest-spread-fill') &&
+          map.queryRenderedFeatures(event.point, { layers: ['pest-spread-fill'] }).length)) return
         const row = fields.mapRows.find(field => field.id === event.features[0].properties.id)
         if (row) selectField(row, false)
       })
@@ -410,10 +415,14 @@ watch([mapReady, () => fields.mapRows], () => {
   const field = fields.mapRows.find(row => row.id === props.initialFieldId)
   if (field) {
     initialFieldOpened = true
-    selectField(field)
+    selectField(field, !props.initialPestPoint)
+    if (props.initialPestPoint) map.easeTo({ center: props.initialPestPoint, zoom: Math.max(17, map.getZoom()) })
   }
   else if (fields.stats) listError.value = '找不到所选地块。'
 })
+watch([mapReady, () => props.initialPestPoint], ([ready, point]) => {
+  if (ready && point && !props.initialFieldId) map.easeTo({ center: point, zoom: Math.max(17, map.getZoom()) })
+}, { flush: 'post' })
 watch(() => selected.value?.id, () => {
   if (!mapReady.value) return
   for (const layer of ['field-selected', 'field-selected-line']) map.setFilter(layer, selectedFilter())
@@ -441,6 +450,33 @@ watch([mapReady, pestLayer, drawing, fieldForm, () => selected.value?.id], async
     }
   }
 })
+const stopPestRiskLayers = watch([mapReady, pestLayer, spreadLayer, drawing, fieldForm, () => selected.value?.id], async (_, __, cleanup) => {
+  spreadNotice.value = ''
+  if (!mapReady.value || !pestLayer.value || drawing.value || fieldForm.value) return
+  const request = new AbortController()
+  let markers = []
+  let removeSpread
+  cleanup(() => {
+    request.abort()
+    markers.forEach(marker => marker.remove())
+    removeSpread?.()
+  })
+  const field = selected.value?.id
+  const tasks = [
+    getPestStress(field, request.signal).then(rows => {
+      if (!request.signal.aborted) markers = addPestStressMarkers(map, rows, pestPopupChanged)
+    }),
+  ]
+  if (spreadLayer.value) tasks.push(getPestSpread(field, request.signal).then(result => {
+    if (request.signal.aborted) return
+    removeSpread = addPestSpread(map, result.sectors, pestPopupChanged)
+    spreadNotice.value = result.degraded || !result.sectors.length ? result.message : ''
+  }))
+  const results = await Promise.allSettled(tasks)
+  if (!request.signal.aborted && results.some(result => result.status === 'rejected')) {
+    spreadNotice.value = '部分植保图层暂不可用。'
+  }
+})
 onBeforeUnmount(() => {
   clearTimeout(keywordTimer)
   clearTimeout(regionTimer)
@@ -453,6 +489,7 @@ onBeforeUnmount(() => {
   deviceRequest++
   pestRequest++
   pestMarkers.forEach(marker => marker.remove())
+  stopPestRiskLayers()
   removeDeviceMarkers(deviceMarkers)
   map?.remove()
 })
@@ -789,11 +826,14 @@ async function saveEvent(values) {
               </form>
               <div class="map-orb-section">
                 <span class="map-orb-label">图层与定位</span>
+                <small v-if="spreadNotice" role="status" class="pest-spread-notice">{{ spreadNotice }}</small>
                 <div class="map-orb-grid">
                   <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
                     @click="deviceLayer = !deviceLayer"><Box aria-hidden="true" /> 设备图层</button>
                   <button type="button" :aria-pressed="pestLayer" :disabled="!mapReady || drawing || fieldForm"
                     @click="pestLayer = !pestLayer"><FirstAidKit aria-hidden="true" /> 病虫害图层</button>
+                  <button v-if="pestLayer" type="button" :aria-pressed="spreadLayer" :disabled="!mapReady || drawing || fieldForm"
+                    @click="spreadLayer = !spreadLayer"><MapLocation aria-hidden="true" /> 风向传播扇区</button>
                   <button type="button" :disabled="!mapReady" :aria-pressed="showLabels" @click="showLabels = !showLabels">
                     <MapLocation aria-hidden="true" /> 地名路网
                   </button>

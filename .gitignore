@@ -37,6 +37,12 @@ pnpm-debug.log*
 !.env.example
 docker-compose.override.yml
 
+# Local model binaries
+/ai-service/weights/*.pt
+*.onnx
+/ai-service/weights/*.metrics.json
+/ai-service/weights/*.history.json
+
 # Local runtime data
 .local/
 /docs/knowledge-pack*/

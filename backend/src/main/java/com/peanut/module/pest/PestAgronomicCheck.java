@@ -36,6 +36,12 @@ final class PestAgronomicCheck {
         return new Result("caution", stage, "现有生育期和环境信息不足以确认农艺吻合，建议结合田间特征复核。");
     }
 
+    static boolean contradicts(String stage, String pest, Double humidity, boolean consecutiveRain) {
+        return ("苗期".equals(stage) && Set.of("锈病", "白绢病").contains(pest))
+                || ("收获期".equals(stage) && Set.of("叶斑病", "锈病").contains(pest))
+                || ("红蜘蛛".equals(pest) && humidity != null && humidity > 85 && consecutiveRain);
+    }
+
     private static boolean atLeast(Double value, double threshold) {
         return value != null && value >= threshold;
     }

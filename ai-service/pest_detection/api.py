@@ -1,12 +1,14 @@
 import base64
-from functools import lru_cache
+import json
+from typing import Annotated, Literal
 from io import BytesIO
+from datetime import datetime
 import os
 from pathlib import Path
-from threading import Lock
+from time import perf_counter
 from uuid import uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 import numpy as np
 from PIL import ExifTags, Image, ImageDraw, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
@@ -18,10 +20,15 @@ from pyproj import Geod
 
 from .catalog import LABEL_MAP, SAMPLES
 from .demo import specimen
-from .metrics import read_metrics
+from .metrics import read_history, read_metrics
+from .engine import MODEL_LOCK, LOG, load_model, load_onnx, onnx_path, predict, select_engine
+from . import explain, slicing, video
+from .agronomic_fusion import router as fusion_router
+from .stress import match_detections, stress_zones
 
 router = APIRouter(prefix="/pest", tags=["Pest"])
-MODEL_LOCK = Lock()
+router.include_router(fusion_router)
+SlicingMode = Literal["auto", "standard", "fixed_sahi", "adaptive"]
 MAX_PIXELS = 32_000_000
 
 
@@ -43,15 +50,26 @@ def model_status():
     configured = weight_size is not None
     ready = False
     error = "MODEL_NOT_CONFIGURED"
+    engine, onnx_ready = None, False
+    artifact = onnx_path(path) if configured else None
     if configured:
         try:
             with MODEL_LOCK:
-                load_model(path, path.stat().st_mtime_ns)
+                _, engine = select_engine(path)
             ready, error = True, None
         except Exception:
             error = "MODEL_INVALID"
+        if artifact:
+            try:
+                with MODEL_LOCK:
+                    load_onnx(artifact, artifact.stat().st_mtime_ns)
+                onnx_ready = True
+            except Exception:
+                LOG.debug("ONNX availability check failed", exc_info=True)
     return dict(ready=ready, configured=configured, error=error, demoMode=demo_enabled(), labels=list(LABEL_MAP.values()),
                 weightFileSizeMb=round(weight_size / 1024**2, 4) if configured else None,
+                engine=engine, onnxReady=onnx_ready, history=read_history(path),
+                onnxFileSizeMb=file_size(path.with_suffix(".onnx")),
                 metrics=read_metrics(path), classMapping=[dict(id=i, name=label["name"]) for i, label in LABEL_MAP.items()],
                 demoSamples=[dict(key=k, name=v["name"]) for k, v in SAMPLES.items()])
 
@@ -62,14 +80,11 @@ def detection(label, confidence, bbox, size):
                 areaRatio=(x2 - x1) * (y2 - y1) / (size[0] * size[1]))
 
 
-@lru_cache(maxsize=1)
-def load_model(path, modified):
-    from ultralytics import YOLO
-    model = YOLO(str(path), task="detect")
-    if set(model.names) != set(LABEL_MAP) or any(
-            model.names[i] not in {label["name"], label["key"]} for i, label in LABEL_MAP.items()):
-        raise ValueError("Weights must contain the eight configured peanut pest classes in order")
-    return model
+def file_size(path):
+    try:
+        return round(path.stat().st_size / 1024**2, 4)
+    except OSError:
+        return None
 
 
 def require_weights():
@@ -79,14 +94,61 @@ def require_weights():
     return path
 
 
-def infer(image):
-    path = require_weights()
+def thresholds(path):
+    metrics = read_metrics(path)
+    return {i: row.get("optimalConf") or slicing.DEFAULT_CONF
+            for i, row in enumerate(metrics["perClass"])} if metrics else {}
+
+
+def classify(candidates, limits, size, suspected_limit=10):
+    confirmed, suspected = [], []
+    for cls, score, box in sorted(candidates, key=lambda row: -row[1]):
+        if score < slicing.MIN_CONF:
+            continue
+        accepted = score >= limits.get(cls, slicing.DEFAULT_CONF)
+        item = detection(LABEL_MAP[cls], score, box, size)
+        item["tier"] = "confirmed" if accepted else "suspected"
+        (confirmed if accepted else suspected).append(item)
+    return confirmed, suspected[:suspected_limit]
+
+
+def execute(path, operation):
     with MODEL_LOCK:
-        model = load_model(path, path.stat().st_mtime_ns)
-        boxes = model.predict(image, conf=0.45, iou=0.5, verbose=False)[0].boxes
-        return [detection(LABEL_MAP[int(cls)], float(conf), box, image.size)
-                for cls, conf, box in zip(boxes.cls.tolist(), boxes.conf.tolist(), boxes.xyxy.tolist())
-                if box[2] > box[0] and box[3] > box[1]]
+        model, engine = select_engine(path)
+        started = perf_counter()
+        try:
+            output = operation(model, engine)
+        except RuntimeError:
+            if engine != "onnxruntime":
+                raise
+            LOG.warning("ONNX inference failed, retrying with PyTorch", exc_info=True)
+            model, engine = load_model(path, path.stat().st_mtime_ns), "pytorch"
+            output = operation(model, engine)
+        return output, engine, round((perf_counter() - started) * 1000, 1)
+
+
+def infer(image, mode="auto", tta=None, priority=(), path=None, include_uncertainty=True, suspected_limit=10):
+    path = path if path is not None else require_weights()
+    limits = thresholds(path)
+    if tta is None:
+        tta = os.getenv("PEST_TTA_UNCERTAINTY", "false").lower() == "true"
+
+    def run(model, engine):
+        def single(frame):
+            return predict(model, engine, [frame])[0]
+
+        candidates, count, resolved_mode = slicing.scan(image, single, mode, limits, priority)
+        confirmed, suspected = classify(candidates, limits, image.size, suspected_limit)
+        signals = {}
+        if include_uncertainty:
+            repeat = tta and (bool(suspected) or any(box["confidence"] < .65 for box in confirmed))
+            signals["uncertainty"] = slicing.uncertainty(image, candidates, single if repeat else None)
+        return dict(detections=confirmed, suspectedDetections=suspected, tileCount=count,
+                    slicingMode=resolved_mode, **signals)
+
+    output, engine, elapsed = execute(path, run)
+    return dict(output, engine=engine, inferenceMs=elapsed)
+
 
 
 def demo_image(sample_key):
@@ -122,7 +184,8 @@ def result(image, boxes, simulated, **metadata):
 
 @router.post("/detect")
 def detect(file: UploadFile | None = File(None), demo_sample: str | None = Form(None),
-           demo_mode: bool = Form(False)):
+           demo_mode: bool = Form(False), slicing_mode: Annotated[SlicingMode, Form()] = "auto",
+           tta: Annotated[bool | None, Form()] = None):
     if demo_sample is not None or demo_mode or demo_enabled():
         sample = demo_sample if demo_sample is not None else "leaf_spot"
         if sample not in SAMPLES:
@@ -134,6 +197,13 @@ def detect(file: UploadFile | None = File(None), demo_sample: str | None = Form(
     require_weights()
     if file is None:
         raise HTTPException(422, "An image file is required")
+    image, location, image_format, captured_at = read_image(file)
+    prediction = infer(image, slicing_mode, tta)
+    return result(image, prediction["detections"], False, exifGps=location, imageFormat=image_format, capturedAt=captured_at,
+                  **{key: value for key, value in prediction.items() if key != "detections"})
+
+
+def read_image(file):
     try:
         with Image.open(file.file) as source:
             formats = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
@@ -141,10 +211,85 @@ def detect(file: UploadFile | None = File(None), demo_sample: str | None = Form(
                 raise HTTPException(422, "Unsupported image type or dimensions")
             location = gps(source)
             image_format = formats[source.format]
+            captured_at = exif_capture_time(source)
             image = ImageOps.exif_transpose(source).convert("RGB")
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise HTTPException(422, "Invalid image") from exc
-    return result(image, infer(image), False, exifGps=location, imageFormat=image_format)
+    return image, location, image_format, captured_at
+
+
+def exif_capture_time(image):
+    try:
+        tags = image.getexif().get_ifd(ExifTags.IFD.Exif)
+        local, offset = tags.get(36867), tags.get(36881)
+        if not isinstance(local, str) or not isinstance(offset, str):
+            return None
+        return datetime.strptime(local + offset, "%Y:%m:%d %H:%M:%S%z").isoformat()
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+@router.post("/explain")
+def explain_image(file: UploadFile | None = File(None), demo_sample: str | None = Form(None),
+                  reference_boxes: Annotated[str | None, Form()] = None):
+    if file is not None and reference_boxes is not None:
+        image, _, _, _ = read_image(file)
+        try:
+            boxes = json.loads(reference_boxes)
+            if not isinstance(boxes, list) or len(boxes) > 1000:
+                raise ValueError("Invalid reference boxes")
+            for item in boxes:
+                x1, y1, x2, y2 = item["bbox"]
+                if not (0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height
+                        and 0 <= item["confidence"] <= 1):
+                    raise ValueError("Invalid reference box")
+        except (ValueError, TypeError, KeyError) as error:
+            raise HTTPException(422, "Invalid reference boxes") from error
+        return Response(explain.heatmap_png(image, boxes), media_type="image/png",
+                        headers={"X-Explain-Method": "simulated-box-saliency"})
+    if demo_sample is not None or demo_enabled():
+        sample = demo_sample if demo_sample is not None else "leaf_spot"
+        if sample not in SAMPLES:
+            raise HTTPException(422, "Unknown demo_sample")
+        image, boxes = demo_image(sample)
+        return Response(explain.heatmap_png(image, boxes), media_type="image/png",
+                        headers={"X-Explain-Method": "simulated-box-saliency"})
+    if file is None:
+        raise HTTPException(422, "An image file is required")
+    image, _, _, _ = read_image(file)
+    path = require_weights()
+    with MODEL_LOCK:
+        model, engine = select_engine(path)
+        if engine == "pytorch":
+            features = explain.eigen_cam(model, image)
+            return Response(explain.heatmap_png(image, activation=features), media_type="image/png",
+                            headers={"X-Explain-Method": "eigen-cam"})
+    output = infer(image, include_uncertainty=False)
+    return Response(explain.heatmap_png(image, output["detections"] + output["suspectedDetections"]),
+                    media_type="image/png", headers={"X-Explain-Method": "box-saliency"})
+
+
+@router.post("/detect-video")
+def detect_video(file: UploadFile = File(...)):
+    path = require_weights()
+    try:
+        duration, samples = video.sample_video(file)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    limits = thresholds(path)
+
+    def run(model, engine):
+        images = [image for _, image in samples]
+        return [rows for offset in range(0, len(images), 4)
+                for rows in predict(model, engine, images[offset:offset+4])]
+
+    output, engine, elapsed = execute(path, run)
+    tiers = [classify(rows, limits, image.size) for rows, (_, image) in zip(output, samples, strict=True)]
+    summary, primary = video.summarize(duration, samples, [confirmed for confirmed, _ in tiers])
+    return dict(summary, engine=engine, inferenceMs=elapsed, slicingMode="standard", tileCount=1,
+                suspectedDetections=tiers[primary][1],
+                uncertainty=slicing.uncertainty(samples[primary][1], output[primary]))
+
 
 
 class GeoRequest(BaseModel):
@@ -210,6 +355,8 @@ def geotiff(request: GeoRequest):
             if ds.width * ds.height > MAX_PIXELS:
                 raise ValueError("GeoTIFF dimensions exceed limit")
             image = render_rgb(ds, request)
+            zones, stress_labels, stress_ids = stress_zones(ds, request.red_band, request.nir_band, geo)
+            metadata = {}
             if simulated:
                 # NDVI demos mask pixels outside the polygon. Place the synthetic spot on a valid pixel.
                 mask = ds.read_masks(request.red_band)
@@ -224,13 +371,16 @@ def geotiff(request: GeoRequest):
                 ImageDraw.Draw(image).ellipse((box[0], box[1], box[2]-1, box[3]-1), fill="#834325")
                 boxes = [detection(SAMPLES["leaf_spot"], 0.96, box, image.size)]
             else:
-                boxes = infer(image)
-            for item in boxes:
+                metadata = infer(image, "adaptive" if zones else "auto", priority=[zone["bbox"] for zone in zones])
+                boxes = metadata.pop("detections")
+            for item in boxes + metadata.get("suspectedDetections", []):
                 item["geoLocation"], item["areaMu"] = geo(ds, item["bbox"])
+            if not simulated:
+                match_detections(zones, stress_labels, stress_ids, boxes)
     except (RasterioError, ValueError, IndexError) as exc:
         raise HTTPException(422, str(exc)) from exc
     directory = root / "pest" / "previews"
     directory.mkdir(parents=True, exist_ok=True)
     filename = f"{uuid4().hex}.png"
     image.save(directory / filename, format="PNG")
-    return result(image, boxes, simulated, previewFile=filename)
+    return result(image, boxes, simulated, previewFile=filename, ndviStressZones=zones, **metadata)

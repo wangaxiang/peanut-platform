@@ -93,6 +93,39 @@ public class AgronomyTelemetry {
         }
     }
 
+    public List<Reading> pestDaily(long field, Instant start, Instant end) {
+        var ids = jdbc.sql("""
+                SELECT d.id FROM patrol_device d JOIN iot_device_type t ON t.code=d.device_type
+                WHERE d.field_id=:field AND d.access_mode='real' AND t.category='pest_monitor'
+                """).param("field", field).query(Long.class).list();
+        if (ids.isEmpty()) return List.of();
+        record Key(long device, String metric, LocalDate day) {}
+        var peaks = new HashMap<Key, IotInflux.Row>();
+        try {
+            for (var row : influx.history(ids, field, List.of("insect_count", "spore_count"), "real", start, end, "1h")) {
+                if (!"good".equals(row.quality()) || row.value() == null || row.value() < 0) continue;
+                var key = new Key(row.deviceId(), row.metric(), row.time().atZone(ZoneId.of("Asia/Shanghai")).toLocalDate());
+                peaks.merge(key, row, (a,b) -> a.value() >= b.value() ? a : b);
+            }
+        } catch (ResponseStatusException failure) {
+            if (failure.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE) throw failure;
+        }
+        return peaks.values().stream().map(row -> new Reading(row.metric(), row.value(), row.source(), row.time())).toList();
+    }
+
+    public Map<String, Reading> captureMetrics(long field, List<String> metrics, Instant capturedAt) {
+        var rows = read(field, metrics, "real", capturedAt.minus(180, ChronoUnit.MINUTES), capturedAt, null);
+        var readings = new HashMap<String, Reading>();
+        for (var row : rows) {
+            if (row.value() == null || row.time().isAfter(capturedAt)) continue;
+            var current = readings.get(row.metric());
+            if (current == null || row.time().isAfter(current.time())) {
+                readings.put(row.metric(), new Reading(row.metric(), row.value(), row.source(), row.time()));
+            }
+        }
+        return readings;
+    }
+
     private List<IotInflux.Row> read(long fieldId, List<String> metrics, String source, Instant start, Instant end,
                                     String interval) {
         try {

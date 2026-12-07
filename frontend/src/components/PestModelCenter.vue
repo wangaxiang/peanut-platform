@@ -11,8 +11,11 @@ const stats = ref(null)
 const errorMessage = ref('')
 const exporting = ref(false)
 const metrics = [['mAP@50', 'mAP50'], ['mAP@50-95', 'mAP50_95'], ['Precision', 'precision'], ['Recall', 'recall']]
+const benchmarks = [['普通全图', 'standard'], ['固定 SAHI', 'fixed_sahi'], ['自适应精检', 'adaptive']]
+const millis = value => Number.isFinite(value) ? value.toFixed(1) + ' ms' : '—'
+const megabytes = value => Number.isFinite(value) ? value.toFixed(2) + ' MB' : '—'
 const classes = computed(() => (props.catalog?.classMapping ?? []).map(item => ({
-  ...item, type: props.catalog.labels.find(label => label.name === item.name)?.type,
+  ...item, type: props.catalog.labels?.find(label => label.name === item.name)?.type,
 })).sort((a, b) => a.id - b.id))
 const steps = [
   { title: '安装 CUDA 版 PyTorch 后，安装训练依赖', commands: 'python -m pip install ultralytics pillow pyyaml\npython -c "import torch; print(torch.cuda.is_available())"' },
@@ -69,9 +72,12 @@ async function download() {
       <dl class="pest-model-facts">
         <div><dt>权重路径</dt><dd><code>{{ catalog?.modelPath ?? '/app/weights/peanut_pest_v8.pt' }}</code></dd></div>
         <div><dt>就绪状态</dt><dd><span class="pest-badge pest-model-badge" :data-ready="catalog?.ready">
-          {{ catalogError ? '状态读取失败' : !catalog ? '正在读取' : catalog.ready ? 'YOLOv8 已就绪' : catalog.configured ? '权重校验失败' : '待微调挂载' }}
+          {{ catalogError ? '状态读取失败' : !catalog ? '正在读取' : catalog.ready ? (catalog.metrics?.modelArch || 'YOLOv8') + ' 已就绪' : catalog.configured ? '权重校验失败' : '待微调挂载' }}
         </span></dd></div>
         <div><dt>权重体积</dt><dd>{{ Number.isFinite(catalog?.weightFileSizeMb) ? catalog.weightFileSizeMb.toFixed(2) + ' MB' : '—' }}</dd></div>
+        <div><dt>推理引擎</dt><dd>{{ { onnxruntime: 'ONNX Runtime', pytorch: 'PyTorch' }[catalog?.engine] ?? '—' }}</dd></div>
+        <div><dt>ONNX 体积</dt><dd>{{ megabytes(catalog?.onnxFileSizeMb ?? catalog?.metrics?.onnxSizeMb) }}</dd></div>
+        <div><dt>平均耗时</dt><dd>{{ millis(catalog?.metrics?.avgLatencyMs) }}</dd></div>
       </dl>
       <template v-if="catalog?.metrics">
         <div class="pest-metric-grid">
@@ -83,6 +89,7 @@ async function download() {
             <el-progress v-if="Number.isFinite(item.ap50)" :percentage="item.ap50 * 100" :show-text="false" color="#156144" :stroke-width="6" />
             <span v-else class="pest-muted">暂无验证样本</span>
             <strong>{{ percent(item.ap50) }}</strong>
+            <small>阈值 {{ (item.optimalConf ?? .45).toFixed(2) }}</small>
           </li>
         </ul>
       </template>
@@ -106,6 +113,30 @@ async function download() {
         </li>
       </ul>
     </section>
+    <section v-if="catalog?.metrics?.slicingBenchmark" class="pest-model-section">
+      <h2>自适应切片三组基准对比</h2>
+      <div class="pest-table-scroll"><table class="pest-model-table">
+        <thead><tr><th>策略</th><th>小目标召回率</th><th>平均耗时</th><th>mAP@50</th></tr></thead>
+        <tbody><tr v-for="[name, key] in benchmarks" :key="key">
+          <th scope="row">{{ name }}</th><td>{{ percent(catalog.metrics.slicingBenchmark[key]?.smallObjectRecall) }}</td>
+          <td>{{ millis(catalog.metrics.slicingBenchmark[key]?.avgLatencyMs) }}</td>
+          <td>{{ percent(catalog.metrics.slicingBenchmark[key]?.mAP50) }}</td>
+        </tr></tbody>
+      </table></div>
+    </section>
+    <section class="pest-model-section">
+      <h2>模型版本迭代消融表</h2>
+      <div v-if="catalog?.history?.length" class="pest-table-scroll"><table class="pest-model-table">
+        <thead><tr><th>版本</th><th>架构</th><th>mAP@50</th><th>mAP@50-95</th><th>Precision</th><th>Recall</th><th>训练日期</th></tr></thead>
+        <tbody><tr v-for="(item, i) in catalog.history" :key="i">
+          <th scope="row" :title="item.notes">{{ item.version }}</th><td>{{ item.modelArch }}</td>
+          <td>{{ percent(item.mAP50) }}</td><td>{{ percent(item.mAP50_95) }}</td>
+          <td>{{ percent(item.precision) }}</td><td>{{ percent(item.recall) }}</td>
+          <td>{{ item.trainedAt?.slice(0, 10) }}</td>
+        </tr></tbody>
+      </table></div>
+      <p v-else class="pest-muted">暂无发布版本的消融记录。</p>
+    </section>
     <section v-if="admin" class="pest-model-section">
       <h2>专家复核主动学习数据集</h2>
       <div class="pest-metric-grid pest-review-counts">
@@ -113,7 +144,7 @@ async function download() {
         <div><span>全部已复核样本</span><strong>{{ stats?.reviewed_total_count ?? '—' }}</strong></div>
       </div>
       <p v-if="errorMessage" class="pest-warning" role="alert">{{ errorMessage }}</p>
-      <p class="pest-model-note">ZIP 包含图像、YOLO 标签和样本清单。误报忽略样本自动生成空白标签，作为负样本。</p>
+      <p class="pest-model-note">ZIP 包含图像、精修检测框、负样本空标签、样本清单和农艺融合训练用的 env_snapshots.jsonl。</p>
       <div class="pest-export-actions">
         <el-checkbox v-model="includeSimulated">包含演示复核样本（仅用于格式联调）</el-checkbox>
         <el-button type="primary" :icon="Download" :loading="exporting" @click="download">导出 YOLO 训练集 (.zip)</el-button>

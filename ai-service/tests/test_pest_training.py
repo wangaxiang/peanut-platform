@@ -83,6 +83,11 @@ class PreparePestDatasetTest(unittest.TestCase):
             failed.train.side_effect = CudaOom()
             trained.trainer = SimpleNamespace(best=str(best), batch_size=4)
             checkpoint = root / "weights/peanut_pest_v8.pt"
+            config = root / "data.yaml"
+            val = root / "val"
+            val.mkdir()
+            Image.new("RGB", (8, 8)).save(val / "valid.png")
+            config.write_text(f'val: "{val.as_posix()}"\n', encoding="utf-8")
             cuda = SimpleNamespace(OutOfMemoryError=CudaOom, is_available=lambda: False)
             with patch.dict(sys.modules, {"torch": SimpleNamespace(cuda=cuda),
                                           "ultralytics": SimpleNamespace(YOLO=Mock(side_effect=[failed, trained]))}), \
@@ -90,12 +95,13 @@ class PreparePestDatasetTest(unittest.TestCase):
                  patch.object(train_yolov8, "WEIGHTS", checkpoint), \
                  patch.object(train_yolov8, "resolved_dataset",
                               return_value=nullcontext((root / "data.yaml", {"train": 8, "val": 1}))), \
-                 patch.object(train_yolov8, "evaluate") as assess, patch.object(train_yolov8, "write_metrics"):
+                 patch.object(train_yolov8, "evaluate") as assess, patch.object(train_yolov8, "publish") as publish, \
+                 patch.object(train_yolov8, "augmented_dataset", return_value=nullcontext(config)):
                 train_yolov8.main()
             self.assertEqual(failed.train.call_args.kwargs["batch"], 8)
             self.assertEqual(trained.train.call_args.kwargs["batch"], 4)
             self.assertEqual(assess.call_args.kwargs["epochs"], 2)
-            self.assertEqual(checkpoint.read_bytes(), best.read_bytes())
+            self.assertEqual(publish.call_args.args[0], best)
 
 
 if __name__ == "__main__":

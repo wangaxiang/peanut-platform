@@ -73,7 +73,7 @@ class PestTests(unittest.TestCase):
                           perClass=[{"name": label["name"], "ap50": .81} for label in api.LABEL_MAP.values()])
             app = FastAPI()
             app.include_router(api.router)
-            with patch.dict(os.environ, {"PEST_MODEL_PATH": str(weights)}), patch.object(api, "load_model"), TestClient(app) as client:
+            with patch.dict(os.environ, {"PEST_MODEL_PATH": str(weights)}), patch.object(api, "select_engine", return_value=(None, "pytorch")), TestClient(app) as client:
                 card.write_text(json.dumps(report), encoding="utf-8")
                 status = client.get("/pest/model-status").json()
                 self.assertTrue(status["ready"])
@@ -88,7 +88,7 @@ class PestTests(unittest.TestCase):
     def test_upload_reads_exif_gps_or_returns_null(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "PEST_MODEL_PATH": str(Path(tmp) / "test.pt"), "PEST_DEMO_MODE": "false"
-        }), patch.object(api, "infer", return_value=[]):
+        }), patch.object(api, "infer", return_value={"detections": []}):
             Path(os.environ["PEST_MODEL_PATH"]).touch()
             exif = Image.Exif()
             rational = TiffImagePlugin.IFDRational

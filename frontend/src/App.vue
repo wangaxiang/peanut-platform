@@ -166,10 +166,14 @@ const fieldRoute = computed(() => {
   if (hash.value.split('?')[0] !== '#/fields') return {}
   const params = new URLSearchParams(hash.value.split('?')[1])
   const id = params.get('fieldId')
+  const lng = params.get('lng'), lat = params.get('lat')
+  const point = lng?.trim() && lat?.trim() && Math.abs(Number(lng)) <= 180 && Math.abs(Number(lat)) <= 90
+    ? [Number(lng), Number(lat)] : undefined
   return {
     initialFieldId: /^\d+$/.test(id) ? Number(id) : selectedField.value || undefined,
     initialDeviceLayer: params.get('devices') === '1',
     initialPestLayer: params.get('pests') === '1',
+    initialPestPoint: point,
   }
 })
 const patrolPage = computed(() => patrolTabs.find(tab => tab.href === hash.value.split('?')[0]))

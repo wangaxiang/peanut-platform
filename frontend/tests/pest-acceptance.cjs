@@ -80,12 +80,29 @@ async function run() {
     await until(async () => Number(await badge.innerText()) === beforeCount, 'Initial bell count mismatch')
     await btn('模型与训练中心').click()
     const model = page.getByRole('dialog', { name: '深度学习模型与主动学习中心' })
-    await model.getByText('/app/weights/peanut_pest_v8.pt', { exact: true }).waitFor()
+    await model.getByText(catalog.modelPath ?? '/app/weights/peanut_pest_v8.pt', { exact: true }).waitFor()
     await model.locator('.pest-class-grid li').nth(7).waitFor()
+    await model.getByRole('heading', { name: '模型版本迭代消融表' }).waitFor()
+    if (catalog.history?.length) await model.getByRole('cell', { name: catalog.history[0].modelArch, exact: true }).first().waitFor()
+    else await model.getByText('暂无发布版本的消融记录。').waitFor()
     assert.deepEqual(await model.locator('.pest-class-grid code').allTextContents(), ['0','1','2','3','4','5','6','7'])
     if (!catalog.ready) await btn('复制三步命令', model).waitFor()
     await capture('05-model-training-center')
     await model.locator('.el-drawer__close-btn').click()
+    if (!catalog.history?.length) {
+      // Exercise the populated table with a browser-only contract fixture when no version has been published.
+      await page.route('**/api/pest/catalog', route => route.fulfill({
+        json: { code: 200, data: { ...catalog, history: [
+          { version: 'acceptance-v1', modelArch: 'yolov8s', trainedAt: '2026-01-01T00:00:00Z' },
+          { version: 'acceptance-v2', modelArch: 'yolo11s', trainedAt: '2026-01-02T00:00:00Z' },
+        ] } },
+      }), { times: 1 })
+      await page.reload()
+      await btn('模型与训练中心').click()
+      await model.getByRole('cell', { name: 'yolo11s', exact: true }).waitFor()
+      await model.locator('.el-drawer__close-btn').click()
+      await page.reload()
+    }
     await page.locator('.pest-sample-grid button').filter({ hasText: '叶斑病' }).click()
     await box.first().waitFor()
     assert.ok(await box.count() >= 2, 'Standard plant sample must have multiple boxes')
@@ -110,6 +127,11 @@ async function run() {
       }
     }
     await checkOverlay()
+    await page.getByRole('heading', { name: '视觉与农艺融合' }).waitFor()
+    await btn('AI 关注热力图').click()
+    await page.getByAltText('AI 视觉关注热力图').waitFor({ timeout: 90000 })
+    await capture('08-explain-fusion')
+    await btn('AI 关注热力图').click()
     await capture('01-ai-workbench')
     await page.setViewportSize({ width: 390, height: 900 })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Mobile workspace overflows')
@@ -151,9 +173,14 @@ async function run() {
     } else {
       assert.equal((await submitUpload()).status(), 200)
     }
-    await box.first().waitFor()
+    await page.locator('.pest-diagnosis .pest-picture > img').waitFor()
+    assert.ok(await page.locator('.pest-diagnosis').getByText(/个目标/).isVisible())
 
-    await btn('预警台账与专家复核').click()
+    await btn('监测趋势与台账').click()
+    await page.getByRole('img', { name: '近 14 天病害和虫害记录数折线图' }).locator('svg').waitFor()
+    const monitoring = await api('GET', '/pest/overview?fieldId=' + field.id)
+    assert.equal(monitoring.monitoringTrend.dailySeries.length, 14)
+    await capture('07-monitoring-trend')
     await page.getByText('识别时间', { exact: true }).waitFor()
     await btn('重置筛选').click()
     await btn('诊断详情', page.getByRole('row').filter({ hasText: '演示数据' }).first()).click()
@@ -255,6 +282,103 @@ async function run() {
     await btn('扫描病虫害').first().click()
     await detail.getByText('演示数据', { exact: true }).first().waitFor()
     assert.match(page.url(), /#\/pest\?detectionId=\d+/)
+
+    const replay = key => api('POST', '/pest/detect/demo', { fieldId: field.id, demoSample: key, placeOnField: true })
+    const first = await replay(catalog.demoSamples[0].key)
+    const second = await replay(catalog.demoSamples[0].key)
+    sql("UPDATE pest_detection SET is_simulated=false, image_phash='0101010101010101', uncertainty_score=.99, " +
+      "fusion_result=COALESCE(fusion_result,'{}'::jsonb)||'{\"agronomicConflict\":true}'::jsonb " +
+      "WHERE field_id=" + field.id + ' AND id IN (' + first.id + ',' + second.id + ')')
+    await go('#/pest?fieldId=' + field.id)
+    await page.getByRole('button', { name: /^优先复核队列/ }).click()
+    const queue = page.locator('.pest-queue-item').filter({ hasText: /相似连拍/ }).first()
+    await queue.waitFor()
+    const pending = await api('GET', '/pest/review-queue?fieldId=' + field.id)
+    const pair = pending.find(row => [first.id, second.id].includes(row.id))
+    assert.ok(pair?.similarIds.some(id => [first.id, second.id].includes(id) && id !== pair.id))
+    await capture('09-priority-queue')
+    await btn('精修框并复核', queue).click()
+    const canvas = review.locator('.pest-annotator-image > svg[aria-label="目标框标注画布"]')
+    await canvas.waitFor()
+    await canvas.scrollIntoViewIfNeeded()
+    const bounds = await canvas.boundingBox()
+    const initial = await canvas.locator('g').count()
+    await page.mouse.move(bounds.x + bounds.width * .65, bounds.y + bounds.height * .25)
+    await page.mouse.down()
+    await page.mouse.move(bounds.x + bounds.width * .84, bounds.y + bounds.height * .43, { steps: 7 })
+    await page.mouse.up()
+    await canvas.locator('g').nth(initial).waitFor()
+    await capture('10-expert-annotator')
+    await btn('保存复核', review).click()
+    await review.waitFor({ state: 'hidden' })
+    const revised = await api('GET', '/pest/detections/' + pair.id)
+    assert.equal(revised.detection.expertBoxes.length, initial + 1)
+    assert.equal(revised.detection.expertBoxes.at(-1).source, 'expert_added')
+
+    const followup = pair.id === first.id ? second : first
+    sql("UPDATE pest_detection SET created_at=now()-interval '4 days', treated_at=now()-interval '3 days'," +
+      " handling_status='treated' WHERE id=" + pair.id + ' AND field_id=' + field.id)
+    await go('#/pest?detectionId=' + followup.id)
+    await detail.getByRole('heading', { name: '施药防效量化对比' }).waitFor()
+    await capture('11-treatment-efficacy')
+
+    sql("UPDATE pest_detection SET ndvi_stress_zones='[{\"needsGroundCheck\":true,\"meanNdvi\":0.22,\"areaMu\":0.8," +
+      "\"geoLocation\":{\"lat\":35.723,\"lng\":116.692}}]'::jsonb WHERE field_id=" + field.id + " AND source='flight'")
+    sql("INSERT INTO patrol_device(device_type,device_sn,device_name,field_id,online,last_seen_at,latest_metrics)" +
+      " VALUES('weather_station','" + fixture + "','验收气象站'," + field.id + ",true,now()," +
+      "jsonb_build_object('wind_direction_deg',jsonb_build_object('value',270,'quality','good','timestamp',now())," +
+      "'wind_speed_m_s',jsonb_build_object('value',4,'quality','good','timestamp',now())))")
+    const spread = await api('GET', '/pest/detections/spread-risk?fieldId=' + field.id)
+    const downwind = spread.sectors.find(sector => sector.id === followup.id)
+    assert.equal(downwind?.centerAngle, 90)
+    await go('#/fields?fieldId=' + field.id + '&pests=1&lat=' + downwind.lat + '&lng=' + downwind.lng)
+    await page.locator('.map-orb-btn').click()
+    const [spreadResponse] = await Promise.all([
+      page.waitForResponse(response => response.url().includes('/detections/spread-risk')),
+      btn('风向传播扇区').click(),
+    ])
+    assert.equal((await spreadResponse.json()).data.sectors.length, spread.sectors.length)
+    await page.locator('.map-orb-btn').click()
+    const ground = page.getByRole('button', { name: '待地面复核', exact: true }).first()
+    await ground.waitFor()
+    const mapBounds = await page.locator('.map-canvas canvas.maplibregl-canvas').boundingBox()
+    const windPopup = page.locator('.pest-risk-popup').getByText(/下风向排查/)
+    await until(async () => {
+      if (await windPopup.isVisible()) return true
+      await page.mouse.click(mapBounds.x + mapBounds.width / 2 + 65, mapBounds.y + mapBounds.height / 2)
+      return false
+    }, 'Wind polygon did not open its popup', 9000)
+    await capture('12-map-wind-sector')
+    await page.locator('.pest-map-popup-shell .maplibregl-popup-close-button').click()
+    await ground.click()
+    const groundPopup = page.locator('.pest-risk-popup')
+    await groundPopup.getByText('平均 NDVI 0.22').waitFor()
+    await capture('14-map-ndvi-ground-check')
+    await groundPopup.getByRole('link', { name: /上传近景复核照/ }).click()
+    await page.waitForURL(/capture=1/)
+    await page.getByText(/35\.723/).first().waitFor()
+
+    if (catalog.ready) {
+      const clip = docker('exec', '-T', 'ai-service', 'python', '-c', [
+        'import base64, cv2, os, tempfile, numpy as np',
+        'with tempfile.TemporaryDirectory() as folder:',
+        '    path = os.path.join(folder, "acceptance.mp4")',
+        '    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 5, (320, 240))',
+        '    for i in range(15):',
+        '        frame = np.full((240, 320, 3), (39, 90, 55), np.uint8)',
+        '        cv2.ellipse(frame, (120+i, 105), (67, 38), 15, 0, 360, (58, 140, 67), -1)',
+        '        writer.write(frame)',
+        '    writer.release()',
+        '    with open(path, "rb") as stream: print(base64.b64encode(stream.read()).decode())',
+      ].join('\n'))
+      await btn('短视频巡田').click()
+      await upload.setInputFiles({ name: 'acceptance.mp4', mimeType: 'video/mp4', buffer: Buffer.from(clip, 'base64') })
+      await btn('开始视频巡田').click()
+      await page.getByRole('heading', { name: '短视频巡田摘要' }).waitFor({ timeout: 120000 })
+      await capture('13-video-summary')
+    } else {
+      console.log('Video browser check requires mounted peanut weights.')
+    }
     assert.deepEqual(pageErrors, [])
     if (signedIn) await api('POST', '/auth/logout')
     if (process.env.PEANUT_E2E_AUTH_BACKEND) await checkAuthenticatedExport(browser)
@@ -277,6 +401,9 @@ async function run() {
         const files = sql("SELECT replace(image_url,'/api/pest/images/','') FROM pest_detection WHERE field_id IN (" + match +
           ") UNION SELECT raw_image_path FROM patrol_flight WHERE field_id IN (" + match +
           ") UNION SELECT ndvi_image_path FROM patrol_flight WHERE field_id IN (" + match + ")").split(/\r?\n/).filter(Boolean)
+        const heatmaps = sql("SELECT 'heatmap/'||id||'.png' FROM pest_detection WHERE field_id IN (" + match + ")")
+          .split(/\r?\n/).filter(Boolean)
+        files.push(...heatmaps)
         if (rawPath) files.push(rawPath)
         const entries = [...new Set(files)]
         docker('exec', '-T', 'ai-service', 'python', '-c', [
@@ -287,17 +414,20 @@ async function run() {
           '        candidates = [root / entry]',
           '    elif re.fullmatch(r"[a-f0-9-]{32,36}\\.(jpg|png|webp)", entry):',
           '        candidates = [root / "pest" / folder / entry for folder in ("uploads", "previews")]',
+          '    elif re.fullmatch(r"heatmap/[0-9]+\\.png", entry):',
+          '        candidates = [root / "pest" / "heatmaps" / Path(entry).name]',
           '    else:',
           '        raise ValueError("Unexpected fixture asset path: " + entry)',
           '    for candidate in candidates:',
           '        if not candidate.resolve().is_relative_to(root): raise ValueError("Invalid path")',
           '        candidate.unlink(missing_ok=True)',
+          '        assert not candidate.exists(), candidate',
         ].join('\n'), ...entries)
         sql('BEGIN; DELETE FROM pest_detection WHERE field_id IN (' + match +
           '); DELETE FROM farm_event WHERE field_id IN (' + match +
           '); DELETE FROM patrol_flight WHERE field_id IN (' + match +
           '); DELETE FROM patrol_task WHERE field_id IN (' + match +
-          "); DELETE FROM field WHERE id IN (" + match + '); COMMIT;')
+          "); DELETE FROM patrol_device WHERE field_id IN (" + match + "); DELETE FROM field WHERE id IN (" + match + '); COMMIT;')
         assert.equal(sql('SELECT count(*) FROM field WHERE id=' + id), '0')
       }
       assert.equal(countRows(), rowsBefore, 'Business table counts changed during browser acceptance')

@@ -47,7 +47,10 @@ class PestWorkbenchPostgisTest {
             """;
     private static final CountDownLatch SCANNED = new CountDownLatch(1);
     private static volatile boolean withExif;
+    private static final java.util.concurrent.atomic.AtomicInteger HEATMAP_CALLS = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile String boxes = A;
+    private static volatile boolean fusionOffline;
+    private static volatile String fusionInput;
     private static HttpServer ai;
     private static Path imageRoot;
     @Autowired MockMvc http;
@@ -59,11 +62,43 @@ class PestWorkbenchPostgisTest {
         imageRoot = Files.createTempDirectory("peanut-pest-tests-");
         ai = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         ai.createContext("/pest/detect", request -> {
-            request.getRequestBody().transferTo(java.io.OutputStream.nullOutputStream());
+            var input = new String(request.getRequestBody().readAllBytes(), StandardCharsets.ISO_8859_1);
+            if (input.contains("name=\"demo_sample\"")) {
+                respond(request, 200, "{\"width\":100,\"height\":100,\"simulated\":true,\"imageBase64\":\"AQID\",\"detections\":[" + A + "]}");
+                return;
+            }
             String gps = withExif ? "{\"lat\":36.5,\"lng\":117.25}" : "null";
             respond(request, 200, """
-                    {"width":100,"height":100,"simulated":false,"imageFormat":"jpg","exifGps":%s,"detections":[%s]}
+                    {"width":100,"height":100,"simulated":false,"imageFormat":"jpg","exifGps":%s,"detections":[%s],
+                    "engine":"onnxruntime","inferenceMs":123.4,"slicingMode":"adaptive","tileCount":3,
+                    "suspectedDetections":[{"name":"锈病","confidence":0.35,"areaRatio":0.02}],
+                    "uncertainty":{"imagePhash":"0123456789abcdef","marginUncertainty":0.61,"ttaDisagreement":0.1}}
                     """.formatted(gps, boxes));
+        });
+        ai.createContext("/pest/explain", request -> {
+            HEATMAP_CALLS.incrementAndGet();
+            request.getRequestBody().transferTo(java.io.OutputStream.nullOutputStream());
+            byte[] png = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPioAAAAASUVORK5CYII=");
+            try (request) {
+                request.getResponseHeaders().set("Content-Type", "image/png");
+                request.sendResponseHeaders(200,png.length);
+                request.getResponseBody().write(png);
+            }
+        });
+        ai.createContext("/pest/fusion/rescore", request -> {
+            fusionInput = new String(request.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            respond(request, fusionOffline ? 503 : 200, """
+                    {"fusionMode":"bayesian_prior","agronomicConflict":false,"needsReview":false,
+                     "summary":"融合已完成","candidates":[]}
+                    """);
+        });
+        ai.createContext("/pest/detect-video", request -> {
+            request.getRequestBody().transferTo(java.io.OutputStream.nullOutputStream());
+            respond(request, 200, """
+                    {"width":100,"height":100,"simulated":false,"detections":[%s],"imageBase64":"AQID",
+                     "engine":"pytorch","durationSec":3.0,"sampledFrames":3,"affectedFrames":2,"infectionRate":0.667,
+                     "classSummary":[],"keyFrames":[]}
+                    """.formatted(A));
         });
         ai.createContext("/pest/model-status", request -> respond(request, 200, """
                 {"ready":false,"labels":[{"name":"叶斑病","type":"disease"},{"name":"蚜虫","type":"insect"}],"demoSamples":[]}
@@ -78,7 +113,7 @@ class PestWorkbenchPostgisTest {
             var now = java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).withSecond(0).withNano(0);
             respond(request, 200, """
                     {"current":{"time":"%s","temperature_2m":27,"relative_humidity_2m":88,
-                        "weather_code":61,"wind_speed_10m":5,"precipitation":0},
+                        "weather_code":61,"wind_speed_10m":5,"wind_direction_10m":45,"precipitation":0},
                         "daily":{"time":["%s"],"precipitation_probability_max":[80],"precipitation_sum":[2],
                         "wind_speed_10m_max":[8],"weather_code":[61]}}
                     """.formatted(now, now.toLocalDate()));
@@ -250,6 +285,109 @@ class PestWorkbenchPostgisTest {
         }
     }
 
+    @Test
+    void ranksReviewClustersExportsExpertBoxesAndServesMonitoring() throws Exception {
+        long field = field(), other = field();
+        String adminName = UUID.randomUUID().toString(), operatorName = UUID.randomUUID().toString();
+        Long trap = null;
+        try {
+            String admin = token(adminName, "ADMIN", field), operator = token(operatorName, "OPERATOR", other);
+            boxes = A;
+            long primary = upload(field, admin, "36").required("id").asLong();
+            long similar = upload(field, admin, "36").required("id").asLong();
+            jdbc.update("UPDATE pest_detection SET image_phash='0123456789abcdef',uncertainty_score=1,tta_disagreement=1, fusion_result='{\"agronomicConflict\":true}' WHERE id=?", primary);
+            jdbc.update("UPDATE pest_detection SET image_phash='0123456789abcdee',uncertainty_score=.1,tta_disagreement=0 WHERE id=?", similar);
+            http.perform(get("/api/pest/review-queue").header("Authorization", admin).param("fieldId", Long.toString(field)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                    .andExpect(jsonPath("$.data[0].id").value(primary))
+                    .andExpect(jsonPath("$.data[0].similarCount").value(1))
+                    .andExpect(jsonPath("$.data[0].similarIds[0]").value(similar));
+            http.perform(get("/api/pest/review-queue").header("Authorization", operator).param("fieldId", Long.toString(field)))
+                    .andExpect(status().isForbidden());
+
+            int initialHeatmaps = HEATMAP_CALLS.get();
+            http.perform(get("/api/pest/detections/{id}/heatmap", primary).header("Authorization", operator))
+                    .andExpect(status().isForbidden());
+            for (int i=0; i<2; i++) http.perform(get("/api/pest/detections/{id}/heatmap", primary).header("Authorization", admin))
+                    .andExpect(status().isOk()).andExpect(content().contentType("image/png"));
+            assertThat(HEATMAP_CALLS.get()).isEqualTo(initialHeatmaps+1);
+
+            String edited = """
+                    {"status":"revised","expertBoxes":[{"name":"叶斑病","type":"disease","bbox":[10,10,30,30],"source":"expert_added"}]}
+                    """;
+            http.perform(post("/api/pest/detections/{id}/expert", primary).header("Authorization", admin)
+                    .contentType(MediaType.APPLICATION_JSON).content(edited.replace("30,30","130,30"))).andExpect(status().isBadRequest());
+            http.perform(post("/api/pest/detections/{id}/expert", primary).header("Authorization", admin)
+                    .contentType(MediaType.APPLICATION_JSON).content(edited.replace("expert_added","ai_adjusted")))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.detections[0].bbox[0]").value(4));
+            boxes = "";
+            long added = upload(field, admin, "36").required("id").asLong();
+            http.perform(post("/api/pest/detections/{id}/expert", added).header("Authorization", admin)
+                    .contentType(MediaType.APPLICATION_JSON).content(edited)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.expertPestName").value("叶斑病"))
+                    .andExpect(jsonPath("$.data.expertBoxes[0].areaRatio").value(.04));
+            var data = exported(admin, false);
+            var manifest = json.readTree(data.get("manifest.json"));
+            assertThat(manifest.path("correction_samples").get(0).path("recordId").asLong()).isEqualTo(primary);
+            assertThat(manifest.path("added_positives").get(0).path("recordId").asLong()).isEqualTo(added);
+            assertThat(data.get("labels/"+added+".txt")).startsWith("0 ");
+            for (var line : data.get("env_snapshots.jsonl").lines().toList()) {
+                var row = json.readTree(line);
+                assertThat(row.has("env_snapshot") && row.has("label") && row.has("vision_features")).isTrue();
+                assertThat(line).doesNotContain("expertBoxes","expertStatus","priorityScore");
+            }
+
+            jdbc.update("UPDATE pest_detection SET created_at=now()-interval '10 days',treated_at=now()-interval '4 days',handling_status='treated' WHERE id=?", similar);
+            jdbc.update("UPDATE pest_detection SET created_at=now()-interval '2 days' WHERE id=?", primary);
+            http.perform(get("/api/pest/detections/{id}", similar).header("Authorization", admin))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.efficacy.followUpDetectionId").value(primary))
+                    .andExpect(jsonPath("$.data.efficacy.reductionPct").value(84.6));
+            boxes = A;
+            upload(field, admin, "36");
+            upload(field, admin, "36");
+            http.perform(get("/api/pest/overview").header("Authorization", admin).param("fieldId", Long.toString(field)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.monitoringTrend.dailySeries.length()").value(14))
+                    .andExpect(jsonPath("$.data.monitoringTrend.dailySeries[0].totalInstances").value(0))
+                    .andExpect(jsonPath("$.data.monitoringTrend.outbreakWarning.active").value(true))
+                    .andExpect(jsonPath("$.data.stats.annotated_box_count").value(2));
+            http.perform(get("/api/pest/detections/spread-risk").header("Authorization", admin).param("fieldId", Long.toString(field)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.sectors[0].centerAngle").value(225.0))
+                    .andExpect(jsonPath("$.data.sectors[0].radiusMeters").value(90));
+            http.perform(get("/api/pest/detections/spread-risk").header("Authorization", operator).param("fieldId", Long.toString(field)))
+                    .andExpect(status().isForbidden());
+
+            trap = jdbc.queryForObject("""
+                    INSERT INTO patrol_device(device_sn,device_name,device_type,field_id,longitude,latitude)
+                    VALUES (?,'虫情抓拍','insect_light',?,118,36) RETURNING id
+                    """, Long.class, UUID.randomUUID().toString(), field);
+            Path snapshots = Files.createDirectories(imageRoot.resolve("iot-snapshots"));
+            Files.write(snapshots.resolve(trap+".jpg"), new byte[]{1,2,3});
+            http.perform(post("/api/pest/detect/iot-snapshot").header("Authorization", admin)
+                    .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("fieldId",field,"deviceId",trap))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.source").value("iot_trap"))
+                    .andExpect(jsonPath("$.data.simulated").value(false));
+            var request = post("/api/pest/detect/iot-snapshot").header("Authorization", admin)
+                    .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of(
+                            "fieldId", field, "deviceId", trap, "demoSample", "leaf_spot")));
+            long demo = json.readTree(http.perform(request).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.locationLat").value(36.0)).andReturn().getResponse().getContentAsByteArray())
+                    .path("data").required("id").asLong();
+            http.perform(get("/api/pest/detections/{id}/heatmap", demo).header("Authorization", admin)).andExpect(status().isOk());
+            http.perform(delete("/api/pest/detections/simulated").param("fieldId", Long.toString(field))
+                    .header("Authorization", admin)).andExpect(status().isOk());
+            assertThat(imageRoot.resolve("pest/heatmaps/"+demo+".png")).doesNotExist();
+            http.perform(delete("/api/pest/detections/{id}", primary).header("Authorization", admin)).andExpect(status().isOk());
+            assertThat(imageRoot.resolve("pest/heatmaps/"+primary+".png")).doesNotExist();
+        } finally {
+            boxes = A;
+            jdbc.update("DELETE FROM pest_detection WHERE field_id IN (?,?)", field, other);
+            if (trap != null) jdbc.update("DELETE FROM patrol_device WHERE id=?", trap);
+            jdbc.update("DELETE FROM auth_refresh_session WHERE user_id IN (SELECT id FROM sys_user WHERE username IN (?,?))", adminName, operatorName);
+            jdbc.update("DELETE FROM sys_user WHERE username IN (?,?)", adminName, operatorName);
+            jdbc.update("DELETE FROM field WHERE id IN (?,?)", field, other);
+        }
+    }
+
     private void review(long id, String admin, String status, String name) throws Exception {
         var body = json.createObjectNode().put("status", status);
         if (name != null) body.put("pestName", name);
@@ -287,6 +425,92 @@ class PestWorkbenchPostgisTest {
             assertThat(jdbc.queryForObject("SELECT count(*) FROM pest_detection WHERE flight_id=?", Long.class, flight)).isZero();
         } finally {
             jdbc.update("DELETE FROM pest_detection WHERE field_id=?", field);
+            jdbc.update("DELETE FROM field WHERE id=?", field);
+        }
+    }
+
+    @Test
+    void freezesCaptureSnapshotPersistsInferenceAndFallsBackWithoutLosingStrongSignal() throws Exception {
+        long field = field();
+        String operator = UUID.randomUUID().toString();
+        var capture = java.time.Instant.now().minusSeconds(60);
+        long device = jdbc.queryForObject("""
+                INSERT INTO patrol_device(device_sn,device_name,device_type,field_id,online,access_mode,latest_metrics)
+                VALUES (?,'叶湿测试','leaf_sensor',?,true,'real',CAST(? AS jsonb)) RETURNING id
+                """, Long.class, UUID.randomUUID().toString(), field, """
+                {"leaf_wetness_pct":{"value":82,"timestamp":"%s","quality":"good"},
+                 "spore_count":{"value":20,"timestamp":"%s","quality":"good"}}
+                """.formatted(capture.minusSeconds(300), capture.plusSeconds(10)));
+        try {
+            jdbc.update("UPDATE field SET sow_date=current_date-10 WHERE id=?", field);
+            String authorization = token(operator, "OPERATOR", field);
+            var image = new MockMultipartFile("file", "peanut.jpg", "image/jpeg", new byte[]{1,2,3});
+            var upload = multipart("/api/pest/detect/upload").file(image)
+                    .param("fieldId", Long.toString(field)).param("capturedAt", capture.toString())
+                    .header("Authorization", authorization);
+            boxes = A.replace("叶斑病", "锈病");
+            fusionOffline = false;
+            var saved = json.readTree(http.perform(upload).andExpect(status().isOk()).andReturn()
+                    .getResponse().getContentAsByteArray()).path("data");
+            long id = saved.required("id").asLong();
+            JsonNode sent = json.readTree(fusionInput);
+            assertThat(sent.size()).isEqualTo(3);
+            var env = sent.required("envSnapshot");
+            assertThat(env.path("capturedAt").asText()).isEqualTo(capture.toString());
+            assertThat(env.path("growthStage").asText()).isEqualTo("苗期");
+            assertThat(env.path("leafWetnessPct").asDouble()).isEqualTo(82);
+            assertThat(env.path("sensorAgeMinutes").path("leafWetnessPct").asDouble())
+                    .isCloseTo(5, org.assertj.core.data.Offset.offset(.02));
+            assertThat(env.path("missingFlags").path("sporeCount").asBoolean()).isTrue();
+            assertThat(sent.toString()).doesNotContain("expert_status", "expertPestName");
+
+            jdbc.update("UPDATE field SET sow_date=current_date-90 WHERE id=?", field);
+            jdbc.update("UPDATE patrol_device SET latest_metrics='{}' WHERE id=?", device);
+            http.perform(get("/api/pest/detections/" + id).header("Authorization", authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.envSnapshot.growthStage").value("苗期"))
+                    .andExpect(jsonPath("$.data.envSnapshot.leafWetnessPct").value(82.0))
+                    .andExpect(jsonPath("$.data.fusionResult.fusionMode").value("bayesian_prior"))
+                    .andExpect(jsonPath("$.data.inferenceEngine").value("onnxruntime"))
+                    .andExpect(jsonPath("$.data.inferenceMs").value(123))
+                    .andExpect(jsonPath("$.data.slicingTiles").value(3))
+                    .andExpect(jsonPath("$.data.suspectedDetections[0].confidence").value(0.35))
+                    .andExpect(jsonPath("$.data.imagePhash").value("0123456789abcdef"))
+                    .andExpect(jsonPath("$.data.ttaDisagreement").value(0.1));
+
+            fusionOffline = true;
+            jdbc.update("UPDATE field SET sow_date=current_date-10 WHERE id=?", field);
+            long fallback = upload(field, authorization, null).required("id").asLong();
+            http.perform(get("/api/pest/detections/" + fallback).header("Authorization", authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.fusionResult.fallback").value(true))
+                    .andExpect(jsonPath("$.data.fusionResult.agronomicConflict").value(true))
+                    .andExpect(jsonPath("$.data.fusionResult.needsReview").value(true))
+                    .andExpect(jsonPath("$.data.fusionResult.candidates[0].fusedConf").value(0.91))
+                    .andExpect(jsonPath("$.data.detection.detections[0].name").value("锈病"));
+
+            var video = new MockMultipartFile("file", "patrol.mp4", "video/mp4", new byte[]{1,2,3});
+            var videoRow = json.readTree(http.perform(multipart("/api/pest/detect/video").file(video)
+                    .param("fieldId", Long.toString(field)).header("Authorization", authorization))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).path("data");
+            assertThat(videoRow.path("source").asText()).isEqualTo("video_patrol");
+            http.perform(get("/api/pest/detections/" + videoRow.path("id").asLong()).header("Authorization", authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.videoSummary.sampledFrames").value(3));
+
+            jdbc.update("UPDATE patrol_device SET device_type='insect_light' WHERE id=?", device);
+            var trapRow = json.readTree(http.perform(multipart("/api/pest/detect/trap").file(image)
+                    .param("fieldId", Long.toString(field)).param("deviceId", Long.toString(device))
+                    .header("Authorization", authorization)).andExpect(status().isOk()).andReturn()
+                    .getResponse().getContentAsByteArray()).path("data");
+            assertThat(trapRow.path("source").asText()).isEqualTo("iot_trap");
+            http.perform(get("/api/pest/detections/" + trapRow.path("id").asLong()).header("Authorization", authorization))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.deviceId").value(device));
+        } finally {
+            boxes = A;
+            fusionOffline = false;
+            withExif = false;
+            jdbc.update("DELETE FROM pest_detection WHERE field_id=?", field);
+            jdbc.update("DELETE FROM patrol_device WHERE id=?", device);
+            jdbc.update("DELETE FROM auth_refresh_session WHERE user_id=(SELECT id FROM sys_user WHERE username=?)", operator);
+            jdbc.update("DELETE FROM sys_user WHERE username=?", operator);
             jdbc.update("DELETE FROM field WHERE id=?", field);
         }
     }
