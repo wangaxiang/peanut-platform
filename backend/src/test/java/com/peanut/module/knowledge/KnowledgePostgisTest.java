@@ -80,7 +80,7 @@ class KnowledgePostgisTest {
         LocalDate date = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         long fieldId = addField(date.minusDays(35));
         long chunkId = exampleChunk("花针期管理手册");
-        when(model.answer(any(), any())).thenReturn(new KnowledgeModels.ModelAnswer("关注土壤水分。", List.of(chunkId)));
+        when(model.answer(any(), any())).thenReturn(new KnowledgeModels.ModelAnswer("关注土壤水分。", List.of(chunkId), false));
 
         http.perform(post("/api/knowledge/qa").contentType(MediaType.APPLICATION_JSON)
                         .content(json.createObjectNode().put("question", "花针期需要注意什么？")
@@ -103,7 +103,7 @@ class KnowledgePostgisTest {
             java.util.function.BiConsumer<String,com.fasterxml.jackson.databind.JsonNode> events=call.getArgument(2);
             events.accept("stage",json.createObjectNode().put("phase","retrieved").put("hits",2));
             events.accept("delta",json.createObjectNode().put("text","先复核墒情。"));
-            return new KnowledgeModels.ModelAnswer("先复核墒情。",List.of());
+            return new KnowledgeModels.ModelAnswer("先复核墒情。",List.of(),true);
         });
         try {
             var result=http.perform(post("/api/knowledge/qa/stream").contentType(MediaType.APPLICATION_JSON)
@@ -113,6 +113,7 @@ class KnowledgePostgisTest {
             String stream=http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(result))
                     .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
             assertThat(stream).containsSubsequence("event:stage","event:stage","event:delta","event:sources","event:done");
+            assertThat(stream).contains("\"truncated\":true");
             long id=jdbc.queryForObject("SELECT id FROM qa_log WHERE question=?",Long.class,prompt);
             http.perform(get("/api/knowledge/qa/history").param("keyword",prompt)).andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.totalElements").value(1));

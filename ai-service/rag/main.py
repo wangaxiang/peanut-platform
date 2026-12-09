@@ -31,11 +31,20 @@ EMBEDDING_DIMENSIONS = 1024
 MIN_SIMILARITY = 0.46
 CITATION = re.compile(r'【资料\s*(\d+)】')
 TOP_K = 5
-OLLAMA_CONTEXT_TOKENS = int(os.getenv("OLLAMA_CONTEXT_TOKENS", "4096"))
-OLLAMA_ANSWER_TOKENS = int(os.getenv("OLLAMA_ANSWER_TOKENS", "512"))
+OLLAMA_CONTEXT_TOKENS = int(os.getenv("OLLAMA_CONTEXT_TOKENS", "8192"))
+OLLAMA_ANSWER_TOKENS = int(os.getenv("OLLAMA_ANSWER_TOKENS", "1536"))
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2:7b")
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE")
-SENTENCE_END = re.compile(r"(?:[。！？!?…]|\.(?=\s|$))[”’」』\"]?")
+SENTENCE_END = re.compile(
+    r'(?:[。！？!?]|(?<![\d.])\.(?=["”’」』]?(?:\*\*)?(?:\s|$|【资料)))'
+    r'["”’」』]?(?:\*\*)?'
+    rf'(?:[^\S\n]*{CITATION.pattern})*'
+)
+DANGLING_LINE = re.compile(
+    r"\s*(?:\d+[.)、]|[-*•]|#{1,6}(?:\s+.*)?|"
+    r"(?:(?:\d+[.)、]|[-*•])\s+)?\*\*[^*]+\*\*[:：]?)\s*"
+)
+CONTINUE_PROMPT = "请接着上一条回答继续补充剩余要点，不要重复前面已说过的内容"
 PEANUT_BILINGUAL_TERMS: tuple[tuple[str, str], ...] = (
     ("花生", "peanut groundnut"),
     ("白绢病", "southern blight stem rot Sclerotium rolfsii"),
@@ -151,7 +160,7 @@ class KnowledgeChunk(BaseModel):
 
 class PriorTurn(BaseModel):
     question: Question
-    answer: str = Field(min_length=1, max_length=3000)
+    answer: str = Field(min_length=1, max_length=8000)
 
 
 class QARequest(BaseModel):
@@ -164,6 +173,7 @@ class QARequest(BaseModel):
 class QAResponse(BaseModel):
     answer: str
     sources: list[int]
+    truncated: bool = False
 
 
 def database():
@@ -202,7 +212,7 @@ def encode(text: str) -> str:
 
 @lru_cache(maxsize=1)
 def ollama() -> Client:
-    return Client(host=os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=270)
+    return Client(host=os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=540)
 
 
 @app.get("/health")
@@ -339,6 +349,9 @@ GENERAL_AGRONOMY = re.compile(r"几月|几号|什么季节|哪[个一]月|今天
 
 def retrieval_question(request: QARequest) -> str:
     question = request.question
+    if question == CONTINUE_PROMPT:
+        return next((turn.question for turn in reversed(request.history)
+                     if turn.question != CONTINUE_PROMPT), question)
     if request.history and (len(question.strip()) <= 18 or FOLLOW_UP.search(question)):
         return f"{request.history[-1].question} {question}"
     return question
@@ -377,8 +390,17 @@ def prompt_messages(request: QARequest, rows):
         f"【资料 {index}】{title or '未命名资料'}\n{trim_passage(content, passage_limit)}"
         for index, (_, title, content) in enumerate(rows, start=1)
     )
-    context = "\n".join(f"先前问题：{turn.question[:240]}\n先前回复：{turn.answer[:400]}"
-                        for turn in request.history)
+    previous = [f"先前问题：{turn.question[:240]}\n先前回复：{turn.answer[:400]}"
+                for turn in request.history[:-1]]
+    if request.history:
+        turn = request.history[-1]
+        limit = max(400, (OLLAMA_CONTEXT_TOKENS - OLLAMA_ANSWER_TOKENS) // 2)
+        reply = turn.answer
+        if len(reply) > limit:
+            head = min(400, limit // 2)
+            reply = f"{reply[:head]}\n[…]\n{reply[-(limit - head):]}"
+        previous.append(f"先前问题：{turn.question[:240]}\n先前回复：{reply}")
+    context = "\n".join(previous)
     profile = ""
     if request.field_context:
         data = request.field_context.copy()
@@ -405,6 +427,7 @@ def prompt_messages(request: QARequest, rows):
                 "地域追问只回答该地的农时及适播条件，省略产业背景、政策和文献综述。"
                 "仅凭月份不能断定当地当日地温或降雨。无文献时标明属于通用农艺参考。"
                 "你是花生农技助手。结合地块实测与参考资料，给出结构清晰、分点可执行的农艺诊断与建议。"
+                "回答要重点突出、结构完整，控制在 4～6 条可执行要点内，确保完整收尾。"
                 "回答当前地块的品种、土壤类型、田间持水量和其他事实时，逐项采用地块台账和观测值。"
                 "田间持水量是换算基准，不是当前土壤含水量或当前相对持水量，不能用它判断偏旱、偏湿或饱和。"
                 "评价墒情只采用画像中带来源的相对田间持水量，若只有模拟读数，先说明暂无实测，建议现场复核。"
@@ -422,21 +445,37 @@ def prompt_messages(request: QARequest, rows):
     ]
 
 
+def strip_dangling_lines(text):
+    lines = text.splitlines()
+    while lines:
+        line = CITATION.sub("", lines[-1]).strip()
+        if line and not DANGLING_LINE.fullmatch(line):
+            break
+        lines.pop()
+    return "\n".join(lines).rstrip()
+
+
 def finish_answer(text, reason, rows, facts_only):
     text = text.strip()
-    if not text:
+    truncated = reason == "length"
+    if not text and not truncated:
         raise ValueError("Empty model response")
-    if reason == "length":
-        # The final sentence may have stopped halfway through a date, amount, or instruction.
-        finished = list(SENTENCE_END.finditer(text))
-        if not finished:
-            return QAResponse(answer="本次回答未能完整生成。请缩小问题范围后再试。", sources=[])
-        text = text[:finished[-1].end()]
+    if truncated:
+        text = strip_dangling_lines(text)
+        while finished := list(SENTENCE_END.finditer(text)):
+            complete = text[:finished[-1].end()]
+            text = strip_dangling_lines(complete)
+            if text == complete:
+                break
+        else:
+            return QAResponse(answer="本次回答未能完整生成。请缩小问题范围后再试。",
+                              sources=[], truncated=True)
     used = list(dict.fromkeys(int(match) for match in CITATION.findall(text) if len(match) < 4))
     text = CITATION.sub("", text).strip()
     if not rows and not facts_only:
         text += "\n\n本次未检索到可引用的知识库资料。"
-    return QAResponse(answer=text, sources=[rows[index - 1][0] for index in used if 1 <= index <= len(rows)])
+    return QAResponse(answer=text, sources=[rows[index - 1][0] for index in used if 1 <= index <= len(rows)],
+                      truncated=truncated)
 
 
 @app.post("/qa", response_model=QAResponse)

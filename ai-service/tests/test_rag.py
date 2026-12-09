@@ -1,3 +1,4 @@
+import json
 import math
 import os
 from contextlib import closing
@@ -133,12 +134,14 @@ class AnswerTest(TestCase):
             self.assertIn("命中 2 条", frames[2])
             self.assertIn("data: [7]", frames[-2])
             self.assertIn("先复核墒情。", frames[-1])
+            self.assertFalse(json.loads(frames[-1].splitlines()[1][6:])["truncated"])
             self.assertTrue(model.return_value.chat.call_args.kwargs["stream"])
 
     def test_length_limit_never_returns_an_unfinished_sowing_date(self):
         cases = [
             ("length", "播种前先看地温【资料 1】。建议在5月1", "播种前先看地温。", [1]),
             ("length", "建议在5月1", "本次回答未能完整生成。请缩小问题范围后再试。", []),
+            ("length", "", "本次回答未能完整生成。请缩小问题范围后再试。", []),
             ("stop", "建议在5月上旬播种。", "建议在5月上旬播种。", []),
         ]
         with patch.object(main, "retrieve", return_value=[(1, "播种手册", "了解地温和播期。")]), \
@@ -150,6 +153,49 @@ class AnswerTest(TestCase):
                     reply = main.answer(main.QARequest(question="什么时候播种？"))
                     self.assertEqual(reply.answer, expected)
                     self.assertEqual(reply.sources, sources)
+                    self.assertEqual(reply.truncated, reason == "length")
+
+    def test_length_limit_keeps_last_complete_point(self):
+        complete = "5. 优先选择发芽率达到 98.5% 的种子。"
+        for tail in (
+            "6. 品种抗逆性……", "10. ", "6.", "估算发芽率 98. 5%",
+            "### 6. 注意事项", "### 6. 注意事项。\n选择适宜",
+            "**注意事项**：\n-\n\n*\n•\n6.",
+            "6. **品种抗逆性**：", "6. **品种抗逆性。** 尚需结合当地",
+        ):
+            with self.subTest(tail=tail):
+                result = main.finish_answer(f"{complete}\n{tail}", "length", [], True)
+                self.assertEqual(result.answer, complete)
+                self.assertTrue(result.truncated)
+
+    def test_length_limit_keeps_english_sentence_and_its_citation(self):
+        result = main.finish_answer('5. "Check the seed label."【资料 1】\n6. Review the',
+                                    "length", [(3, "手册", "正文")], False)
+        self.assertEqual(result.answer, '5. "Check the seed label."')
+        self.assertEqual(result.sources, [3])
+
+    def test_stream_done_replaces_unfinished_delta_and_reports_length(self):
+        with patch.object(main, "retrieve", return_value=[(3, "手册", "正文")]), \
+                patch.object(main, "ollama") as model:
+            model.return_value.chat.return_value = (
+                reply for reply in [SimpleNamespace(done_reason="length",
+                    message=SimpleNamespace(content="5. 核对当地试验结果。\n6. 品种抗逆性"))]
+            )
+            frames = list(main.stream_answer(main.QARequest(question="如何选择花生品种？")))
+        self.assertIn("6. 品种抗逆性", frames[-3])
+        self.assertEqual(json.loads(frames[-1].splitlines()[1][6:]),
+                         {"answer": "5. 核对当地试验结果。", "sources": [], "truncated": True})
+
+    def test_continuation_retrieves_original_topic_and_keeps_latest_answer_tail(self):
+        topic = "如何选择适宜的花生品种？"
+        request = main.QARequest(question=main.CONTINUE_PROMPT, history=[
+            {"question": topic, "answer": "先核对品种的适宜区域。"},
+            {"question": main.CONTINUE_PROMPT, "answer": "核实生育期。" * 700 + "最后核对购种渠道。"},
+        ])
+        with patch.object(main, "retrieve", return_value=[]) as retrieve:
+            main.passages_for(request)
+            retrieve.assert_called_once_with(topic)
+        self.assertIn("最后核对购种渠道。", main.prompt_messages(request, [])[-1]["content"])
 
 
 @skipUnless(os.getenv("PEANUT_TEST_RAG") == "true", "Requires a disposable PostGIS/pgvector database")

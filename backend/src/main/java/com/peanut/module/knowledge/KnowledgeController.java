@@ -129,7 +129,7 @@ class KnowledgeController {
     ResponseEntity<SseEmitter> stream(@Valid @RequestBody Question question, HttpServletRequest request) {
         var user = AuthHttp.user(request);
         if (user != null && question.fieldId() != null) user.checkField(question.fieldId());
-        var emitter = new SseEmitter(295_000L);
+        var emitter = new SseEmitter(600_000L);
         var live = new java.util.concurrent.atomic.AtomicBoolean(true);
         var task = new FutureTask<Void>(() -> {
             try {

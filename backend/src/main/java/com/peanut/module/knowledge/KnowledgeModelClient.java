@@ -33,7 +33,7 @@ class KnowledgeModelClient {
     KnowledgeModelClient(@Value("${ai-service.base-url}") String url, ObjectMapper json) {
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
-        factory.setReadTimeout(Duration.ofSeconds(285));
+        factory.setReadTimeout(Duration.ofSeconds(570));
         this.client = RestClient.builder().baseUrl(url).requestFactory(factory).build();
         this.json = json;
         var documentFactory = new JdkClientHttpRequestFactory(http);

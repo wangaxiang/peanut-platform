@@ -21,7 +21,7 @@ const fieldId = computed({
 })
 const history = ref([])
 const messages = ref(null)
-const {turns,question,pending,send,stop,reset,scroll}=useKnowledgeConversation(()=>fieldId.value,messages,loadHistory)
+const {turns,question,pending,send,continueAnswer,stop,reset,scroll}=useKnowledgeConversation(()=>fieldId.value,messages,loadHistory)
 const auth=useAuthStore()
 const keyword=ref('')
 const deleting=ref(null)
@@ -161,7 +161,8 @@ async function createReport() {
               <p v-if="turn.pending" class="rag-stage" role="status">{{ turn.stage || '正在连接问答服务' }}
                 <span v-if="turn.hits!=null">命中 {{ turn.hits }} 条</span>
               </p>
-              <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id" />
+              <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id"
+                :truncated="turn.truncated" :continuing-disabled="pending" @continue="continueAnswer(index)" />
               <p v-if="turn.stopped" role="status">已停止生成</p>
               <p v-if="turn.error" class="knowledge-error" role="alert">{{ turn.error }}</p>
             </div>

@@ -32,7 +32,7 @@ final class KnowledgeModels {
     record ImportFailure(long row, String message) {
     }
 
-    record PriorTurn(@NotBlank @Size(max = 2000) String question, @NotBlank @Size(max = 3000) String answer) {
+    record PriorTurn(@NotBlank @Size(max = 2000) String question, @NotBlank @Size(max = 8000) String answer) {
     }
 
     record Question(@NotBlank @Size(max = 2000) String question, @Positive Long fieldId,
@@ -43,21 +43,21 @@ final class KnowledgeModels {
     }
 
     record Answer(long id, String question, String answer, Long fieldId, List<Source> sources,
-                  OffsetDateTime createdAt) {
+                  OffsetDateTime createdAt, boolean truncated) {
     }
 
     record LoggedAnswer(long id, String question, String answer, Long fieldId, List<Long> sourceIds,
                         OffsetDateTime createdAt) {
-        Answer withSources(Map<Long, String> titles) {
+        Answer withSources(Map<Long, String> titles, boolean truncated) {
             return new Answer(id, question, answer, fieldId,
                     sourceIds.stream().map(chunkId -> new Source(chunkId,
-                            titles.getOrDefault(chunkId, "资料 #" + chunkId))).toList(), createdAt);
+                            titles.getOrDefault(chunkId, "资料 #" + chunkId))).toList(), createdAt, truncated);
         }
     }
 
     record EmbedResponse(@JsonProperty("chunk_id") Long chunkId) {
     }
 
-    record ModelAnswer(String answer, List<Long> sources) {
+    record ModelAnswer(String answer, List<Long> sources, boolean truncated) {
     }
 }

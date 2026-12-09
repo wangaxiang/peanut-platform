@@ -2,7 +2,7 @@ import { client } from './client'
 import { useAuthStore } from '../stores/auth'
 const data = response => response.data.data
 
-export const askQuestion = (body, signal) => client.post('/knowledge/qa', body, { timeout: 295000, signal }).then(data)
+export const askQuestion = (body, signal) => client.post('/knowledge/qa', body, { timeout: 610000, signal }).then(data)
 export const getQuestionHistory = (fieldId, keyword) =>
   client.get('/knowledge/qa/history', { params: { fieldId, keyword, page: 0, size: 20 } }).then(data)
 export const deleteQuestionHistory = id => client.delete(`/knowledge/qa/history/${id}`).then(data)

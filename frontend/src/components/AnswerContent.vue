@@ -4,7 +4,8 @@ import { Collection, CopyDocument, Download } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { getCitation } from '../api/knowledge'
 
-const props = defineProps({ answer: String, sources: Array, actions: Boolean })
+const props = defineProps({ answer: String, sources: Array, actions: Boolean, truncated: Boolean, continuingDisabled: Boolean })
+const emit = defineEmits(['continue'])
 const uniqueSources = computed(() => {
   const titles = new Set()
   return (props.sources ?? []).filter(source => {
@@ -117,6 +118,10 @@ function restoreFocus() {
       <el-button link type="primary" :icon="CopyDocument" @click="copy">复制建议</el-button>
       <el-button link type="primary" :icon="Download" @click="exportMarkdown">导出 Markdown</el-button>
     </div>
+    <div v-if="truncated" class="answer-continuation">
+      <span role="status">回答较长已自动收尾</span>
+      <el-button link type="primary" :disabled="continuingDisabled" @click="emit('continue')">继续补充</el-button>
+    </div>
   </div>
 </template>
 
@@ -129,6 +134,10 @@ function restoreFocus() {
 .answer-tools,.citation-tags { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; margin-top:8px; }
 .answer-tools a { color:#156144; font-size:.84rem; }
 .answer-tools .el-button + .el-button { margin-left:0; }
+.answer-continuation { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px;
+  margin-top:8px; color:#4e6758; font-size:.84rem; animation:citation-enter 160ms ease-out; }
+.answer-continuation .el-button { min-height:24px; transition:transform 140ms ease; }
+.answer-continuation .el-button:active:not(:disabled) { transform:scale(.97); }
 .answer-content :is(ol, ul) { margin: .5rem 0; padding-inline-start: 1.4rem; }
 .answer-content li + li, .answer-content p + p { margin-top: .4rem; }
 .answer-citations { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
@@ -143,6 +152,9 @@ function restoreFocus() {
 .citation-preview { padding: 20px; }
 .citation-preview p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55dvh; overflow-y: auto; }
 @keyframes citation-enter { from { opacity: 0; transform: translateY(6px); } }
-@media (prefers-reduced-motion: reduce) { .citation-dialog[open] { animation: none; } }
-@media (pointer: coarse) { .answer-citations > button { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) {
+  .citation-dialog[open], .answer-continuation { animation:none; }
+  .answer-continuation .el-button { transition:none; transform:none !important; }
+}
+@media (pointer: coarse) { .answer-citations > button, .answer-continuation .el-button { min-height:44px; } }
 </style>

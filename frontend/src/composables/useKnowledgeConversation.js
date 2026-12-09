@@ -1,6 +1,9 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { streamQuestion } from '../api/knowledge'
 
+const continuePrompt = '请接着上一条回答继续补充剩余要点，不要重复前面已说过的内容'
+const historyAnswerLimit = 8000
+
 const byStage = {
   苗期: ['苗期如何清棵蹲苗？','怎样识别苗期根腐病？','当前地块是否需要补水？','怎样检查缺苗和弱苗？'],
   花针期: ['花针期如何判断补钙时机？','如何识别旺长并安排化控？','如何巡查白绢病？','花针期如何根据墒情安排灌溉？'],
@@ -33,13 +36,26 @@ export function useKnowledgeConversation(fieldId, timeline, completed) {
   }
   onBeforeUnmount(reset)
 
-  async function send(text=question.value) {
+  function continueAnswer(index) {
+    return send(continuePrompt, turns.value.slice(0,index+1))
+  }
+
+  async function send(text=question.value, previousTurns=turns.value) {
     const prompt=text.trim()
     if(!prompt||pending.value) return
     const active=new AbortController()
     request=active
-    const history=turns.value.filter(turn=>turn.id&&turn.answer).slice(-3)
-      .map(turn=>({question:turn.question,answer:turn.answer.slice(0,3000)}))
+    const completedTurns=previousTurns.filter(turn=>turn.id&&turn.answer)
+    const recent=completedTurns.slice(-3)
+    if(prompt===continuePrompt && recent.every(turn=>turn.question===continuePrompt)) {
+      const topic=completedTurns.findLast(turn=>turn.question!==continuePrompt)
+      if(topic && recent.length===3) recent[0]=topic
+    }
+    const history=recent.map(({question,answer})=>{
+      if(answer.length<=historyAnswerLimit) return {question,answer}
+      const start=answer.slice(0,400)+'\n[…]\n'
+      return {question,answer:start+answer.slice(-(historyAnswerLimit-start.length))}
+    })
     turns.value.push({question:prompt,pending:true,answer:'',sources:[],stage:''})
     const turn=turns.value.at(-1)
     question.value=''
@@ -72,5 +88,5 @@ export function useKnowledgeConversation(fieldId, timeline, completed) {
       }
     }
   }
-  return {turns,question,pending,send,stop,reset,scroll}
+  return {turns,question,pending,send,continueAnswer,stop,reset,scroll}
 }

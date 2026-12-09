@@ -220,5 +220,11 @@
 .connection-facts dd .el-button { margin-left:0; }
 .simulator-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
 .simulator-actions .el-button + .el-button { margin:0; }
-.copilot-shortcuts { min-width:0; display:flex; flex-wrap:nowrap; gap:6px; padding:7px 14px 0; overflow-x:auto; scrollbar-width:thin; }
-.copilot-shortcuts button { flex:none; border:1px solid #dcece2; background:#f3f8f5; color:#156144; padding:7px 10px; border-radius:999px; font:inherit; font-size:.8rem; cursor:pointer; }
+.copilot-shortcuts { min-width:0; display:flex; flex-wrap:nowrap; gap:6px; padding:7px 14px 3px; overflow-x:auto;
+  scrollbar-width:thin; scrollbar-color:#c9ded1 transparent; }
+.copilot-shortcuts button { flex:none; min-height:24px; border:1px solid #dcece2; background:#f3f8f5; color:#156144; padding:7px 10px; border-radius:999px; font:inherit; font-size:.8rem; cursor:pointer; }
+@media (pointer:coarse) { .copilot-shortcuts button { min-height:44px; } }
+@media (prefers-reduced-motion:no-preference) {
+  .copilot-shortcuts button { transition:transform 140ms ease; }
+  .copilot-shortcuts button:active:not(:disabled) { transform:scale(.97); }
+}

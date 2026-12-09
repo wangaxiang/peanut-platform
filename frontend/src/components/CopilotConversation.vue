@@ -7,7 +7,7 @@ import { stageQuestions, useKnowledgeConversation } from '../composables/useKnow
 const props = defineProps({ field: Object, route: String, draft: Object })
 const timeline = ref(null)
 const questionInput = ref(null)
-const {question,turns,pending,send,stop,reset}=useKnowledgeConversation(()=>props.field?.id??null,timeline)
+const {question,turns,pending,send,continueAnswer,stop,reset}=useKnowledgeConversation(()=>props.field?.id??null,timeline)
 const routePrompts = {
   '#/fields': ['根据近期天气和墒情，这块田接下来应优先做什么？','如何检查当前地块播种和出苗情况？'],
   '#/patrol/overview': ['哪些实时监测指标值得优先巡查？','如何区分异常读数和真实农情变化？'],
@@ -24,6 +24,16 @@ const prompts=computed(()=>{
 })
 const context = computed(() => props.field
   ? [props.field.name, props.field.currentGrowthStage].filter(Boolean).join(' · ') : '未选择地块')
+
+function scrollShortcuts(event) {
+  if (event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY) return
+  const strip = event.currentTarget
+  if (strip.scrollWidth <= strip.clientWidth) return
+  const previous = strip.scrollLeft
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? strip.clientWidth : 1
+  strip.scrollLeft += event.deltaY * unit
+  if (strip.scrollLeft !== previous) event.preventDefault()
+}
 watch([() => props.field?.id, () => props.draft], async ([fieldId, draft], [previousFieldId, previousDraft]) => {
   if (fieldId !== previousFieldId) reset()
   if (!draft || draft === previousDraft || draft.fieldId !== fieldId) return
@@ -53,13 +63,14 @@ watch([() => props.field?.id, () => props.draft], async ([fieldId, draft], [prev
         <p v-if="turn.pending" class="rag-stage" role="status">{{ turn.stage || '正在连接问答服务' }}
           <span v-if="turn.hits!=null">命中 {{ turn.hits }} 条</span>
         </p>
-        <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id" />
+        <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id"
+          :truncated="turn.truncated" :continuing-disabled="pending" @continue="continueAnswer(index)" />
         <p v-if="turn.stopped" role="status">已停止生成</p>
         <p v-if="turn.error" class="copilot-error" role="alert">{{ turn.error }}</p>
       </div>
     </article>
   </div>
-  <div v-if="turns.length" class="copilot-shortcuts" aria-label="快捷提问">
+  <div v-if="turns.length" class="copilot-shortcuts" role="group" aria-label="快捷提问" @wheel="scrollShortcuts">
     <button v-for="prompt in prompts" :key="prompt" type="button" :disabled="!!pending" @click="send(prompt)">{{ prompt }}</button>
   </div>
   <form class="copilot-composer" @submit.prevent="send()">

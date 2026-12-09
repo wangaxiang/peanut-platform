@@ -157,7 +157,7 @@ class KnowledgeService {
         Set<Long> distinctIds = new java.util.LinkedHashSet<>(reply.sources());
         Map<Long, String> titles = records.titles(distinctIds);
         List<Long> sources = distinctIds.stream().filter(titles::containsKey).toList();
-        return records.saveAnswer(question, reply.answer(), sources).withSources(titles);
+        return records.saveAnswer(question, reply.answer(), sources).withSources(titles, reply.truncated());
     }
 
     void deleteHistory(long id, List<Long> fields) {
@@ -182,7 +182,7 @@ class KnowledgeService {
         Set<Long> ids = new HashSet<>();
         result.forEach(entry -> ids.addAll(entry.sourceIds()));
         Map<Long, String> titles = records.titles(ids);
-        return result.map(entry -> entry.withSources(titles));
+        return result.map(entry -> entry.withSources(titles, false));
     }
 
     private List<NumberedChunk> readCsv(InputStream input, int limit, String documentTitle, String sourceFile) {
