@@ -48,6 +48,9 @@ public class FarmEvent {
         return id;
     }
 
+    FarmEventType type() { return eventType; }
+    LocalDate date() { return eventDate; }
+
     FarmEvent(long fieldId, FarmEventRequest request) {
         this.fieldId = fieldId;
         update(request);

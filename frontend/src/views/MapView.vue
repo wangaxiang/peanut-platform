@@ -1,10 +1,10 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { Aim, Box, Close, FirstAidKit, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
-import { basemapName, imagery, labels, labelLayer } from '../api/basemap'
+import { basemapName, imagery, labels, labelLayer, street, streetLabels } from '../api/basemap'
 import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, getMapMetrics, lookupRegion, searchPlaces, updateEvent, updateField } from '../api/fields'
 import { getDeviceMap } from '../api/iot'
 import { getPestMap, getPestSpread, getPestStress, pestError } from '../api/pest'
@@ -16,6 +16,8 @@ import FarmEventForm from '../components/FarmEventForm.vue'
 import FieldDetail from '../components/FieldDetail.vue'
 import FieldForm from '../components/FieldForm.vue'
 import FieldList from '../components/FieldList.vue'
+import { isStaleSample, moistureStatusFromFc } from '../api/agronomy'
+import { estimateAreaMu, outerRing, validCoordinate } from '../composables/fieldGeometry'
 import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMarkers'
 
 import { addMetricScale, mapMotion, useMapPosition } from '../composables/mapNavigation'
@@ -26,11 +28,13 @@ const fields = useFields()
 const auth = useAuthStore()
 const canWrite = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
 const canDelete = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
+const canDraw = computed(() => canDelete.value && mapReady.value && !drawing.value && !fieldForm.value)
 const mapElement = ref(null)
 const orbDock = ref(null), orbTrigger = ref(null), toolsOpen = ref(false)
 const panelTop = ref(80), showLabels = ref(true)
+const basemap=ref('satellite'), mobileList=ref(true)
 const query = ref(''), results = ref([]), searching = ref(false), searchMessage = ref('')
-const center = ref(null), region = ref('')
+const center = ref(null), region = ref(''), regionMessage = ref('')
 let mapResizeObserver, regionTimer, regionRequest = 0, regionKey
 const { locatePosition, positionMessage, positionPending } = useMapPosition(() => map)
 const hasActiveLayers = computed(() => deviceLayer.value || pestLayer.value || theme.value !== 'standard' || props.dark || !showLabels.value)
@@ -47,6 +51,11 @@ function dismissTools(event) {
   if (toolsOpen.value && !orbDock.value?.contains(event.target)) closeTools()
 }
 function handleToolsKeydown(event) {
+  if (event.key==='Escape' && drawing.value && adjusting.value) {
+    event.preventDefault()
+    cancelDrawing()
+    return
+  }
   if (toolsOpen.value && event.key === 'Escape') {
     event.stopPropagation()
     closeTools(true)
@@ -58,32 +67,36 @@ function runLocatePosition() {
 }
 
 function updateCenter() {
-  center.value = map.getCenter().wrap()
+  if (map) center.value = map.getCenter().wrap()
 }
 
 function updateRegion() {
   updateCenter()
+  if (!center.value) return
   const { lng, lat } = center.value
   const key = lng.toFixed(2) + ',' + lat.toFixed(2)
   if (key === regionKey) return
   regionKey = key
   region.value = ''
+  regionMessage.value = ''
   const request = ++regionRequest
   clearTimeout(regionTimer)
   regionTimer = setTimeout(async () => {
     try {
       const place = await lookupRegion(Number(lng.toFixed(2)), Number(lat.toFixed(2)))
       if (request === regionRequest) region.value = place?.label || ''
-    } catch {
+    } catch (error) {
       if (request === regionRequest) {
         regionKey = null
         region.value = ''
+        regionMessage.value = error.response?.status===429?'区域定位已限流，请稍后再试。':'区域定位暂不可用。'
       }
     }
   }, 800)
 }
 
 function jumpToPlace(longitude, latitude) {
+  if (!mapReady.value || !validCoordinate([longitude,latitude])) return
   results.value = []
   closeTools()
   map.flyTo({ center: [longitude, latitude], zoom: 14, duration: mapMotion() })
@@ -111,31 +124,41 @@ async function findPlace() {
     if (query.value.trim() !== value) return
     results.value = places
     if (!places.length) searchMessage.value = '未找到匹配地点，请加上省市名称或输入经纬度。'
-  } catch {
-    searchMessage.value = '地点搜索暂不可用，请稍后重试或输入经纬度。'
+  } catch (error) {
+    if (query.value.trim()===value) searchMessage.value = error.response?.status===429
+      ? '地点搜索已限流，请稍后再试。' : '地点搜索暂不可用，请稍后重试或输入经纬度。'
   } finally {
     searching.value = false
   }
 }
 
 function resetView() {
+  if (!mapReady.value || !map) return
   closeTools()
-  if (selected.value) return locate(selected.value)
+  if (outerRing(selected.value?.geometry)) return locate(selected.value)
   const bounds = new maplibregl.LngLatBounds()
   for (const field of fields.mapRows) {
-    for (const point of field.geometry.coordinates[0]) bounds.extend(point)
+    for (const point of outerRing(field.geometry)??[]) bounds.extend(point)
   }
   if (bounds.isEmpty()) map.flyTo({ center: [115.6107, 36.1367], zoom: 14.8, duration: mapMotion() })
   else fitFields(bounds)
 }
 
-watch(showLabels, visible => {
-  if (mapReady.value) map.setLayoutProperty('place-labels', 'visibility', visible ? 'visible' : 'none')
+watch([basemap,showLabels],([mode,visible])=>{
+  if(!mapReady.value) return
+  const satellite=mode==='satellite'
+  for(const [layer,shown] of [['imagery',satellite],['street',!satellite],['place-labels',satellite&&visible],
+    ['street-labels',!satellite&&visible]]) {
+    if(map.getLayer(layer)) map.setLayoutProperty(layer,'visibility',shown?'visible':'none')
+  }
 })
 const mapReady = ref(false)
 const mapFailure = ref('')
 const drawing = ref(false)
+const adjusting = ref(false)
+const draftArea = ref(null), vertexCount = ref(0)
 const keyword = ref('')
+const stageFilter = ref(''), alertsOnly = ref(false)
 const page = ref(0)
 const selected = ref(null)
 const events = ref([])
@@ -156,7 +179,8 @@ const deviceLayer = ref(props.initialDeviceLayer)
 const pestLayer = ref(props.initialPestLayer)
 const spreadLayer = ref(false)
 const spreadNotice = ref('')
-watch(() => props.initialPestLayer, enabled => { if (enabled) pestLayer.value = true })
+watch(() => props.initialDeviceLayer, enabled => { deviceLayer.value = enabled })
+watch(() => props.initialPestLayer, enabled => { pestLayer.value = enabled })
 const openPestPopups = new Set()
 let pointerOverPopup = false
 function pestPopupChanged(popup, open) {
@@ -174,29 +198,47 @@ const deviceLoading = ref(false)
 const deviceNotice = ref('')
 const deviceError = ref('')
 const mapMetrics = ref(new Map())
+const sampleClock=ref(Date.now())
+const isFiltered=computed(()=>!!stageFilter.value || alertsOnly.value)
+const filteredRows=computed(()=>{
+  if (!isFiltered.value) return []
+  const search=keyword.value.trim().toLowerCase()
+  return fields.mapRows.filter(field=>
+    (!stageFilter.value || field.currentGrowthStage===stageFilter.value)
+    && (!alertsOnly.value || mapMetrics.value.get(field.id)?.activeAlertCount>0)
+    && (!search || [field.name,field.variety].some(value=>value?.toLowerCase().includes(search))))
+})
+const listRows=computed(()=>isFiltered.value?filteredRows.value.slice(page.value*20,(page.value+1)*20):fields.rows)
+const listTotal=computed(()=>isFiltered.value?filteredRows.value.length:fields.total)
 const theme = ref('standard')
 const hover = ref(null)
+const hoverCard=ref(null)
 const unknownColor = '#aeb8b6'
 const themes = {
   standard: { label:'标准边界', legend:[['已登记地块','#8ae9a2']] },
   stage: { label:'生育期分布', legend:[
-    ['待播种','#aab7c6'],['苗期','#9fd885'],['花针期','#eed169'],['结荚期','#43c299'],['饱果期','#4d91bb'],['收获期','#e99f58'],
+    ['待播种','#aab7c6'],['播种期','#b6b47d'],['出苗期','#8dbe9b'],['苗期','#9fd885'],['花针期','#eed169'],
+    ['结荚期','#43c299'],['饱果期','#4d91bb'],['收获期','#e99f58'],['已收获/休耕','#9b9280'],
   ] },
-  moisture: { label:'墒情旱涝(%FC)', legend:[['偏旱 <60%','#e08f46'],['适宜 60–90%','#48b67d'],['偏湿 >90%','#57a8e7'],['暂无数据',unknownColor]] },
+  moisture: { label:'墒情旱涝(%FC)', legend:[['偏旱','#e08f46'],['适宜','#48b67d'],['偏湿','#57a8e7'],['暂无数据',unknownColor]] },
   ndvi: { label:'NDVI长势', legend:[['低 <0.30','#e47065'],['中 0.30–<0.60','#eebc52'],['高 ≥0.60','#56c784'],['暂无数据',unknownColor]] },
   alerts: { label:'活动告警', legend:[['无活动告警','#66bb93'],['1–2 条','#f2a642'],['3 条及以上','#ee6b64'],['暂无数据',unknownColor]] },
 }
 const hoverField = computed(()=>hover.value && fields.mapRows.find(row=>row.id===hover.value.id))
 const hoverMetrics = computed(()=>mapMetrics.value.get(hover.value?.id))
+const hoverMoisture=computed(()=>moistureStatusFromFc(hoverMetrics.value?.relativeFcPct,hoverField.value?.currentGrowthStage))
 const numeric = (value,digits=1,unit='') => Number.isFinite(value) ? value.toFixed(digits)+unit : '暂无'
 const displayStage=stage=>stage==='未播种'?'待播种':stage
 function plotBands(field) {
   const metrics=mapMetrics.value.get(field.id)
-  const fc=metrics?.relativeFcPct, mean=metrics?.ndviStats?.mean, count=metrics?.activeAlertCount
+  const moisture=moistureStatusFromFc(metrics?.relativeFcPct,field.currentGrowthStage)
+  const mean=metrics?.ndviStats?.mean, count=metrics?.activeAlertCount
   return {
     stage: themes.stage.legend.findIndex(([label])=>label===displayStage(field.currentGrowthStage)),
-    moisture: !Number.isFinite(fc)?3:fc<60?0:fc<=90?1:2,
+    moisture: moisture ? ['dry','normal','wet'].indexOf(moisture.tone) : 3,
+    moistureStale: !!moisture && isStaleSample(metrics?.moistureAt,sampleClock.value),
     ndvi: !Number.isFinite(mean)?3:mean<0.3?0:mean<0.6?1:2,
+    ndviStale: Number.isFinite(mean) && isStaleSample(metrics?.ndviAt,sampleClock.value),
     alerts: count==null?3:count===0?0:count<3?1:2,
   }
 }
@@ -204,47 +246,58 @@ const fillLayer = key => key==='standard'?'field-fill':'field-fill-'+key
 function applyTheme() {
   if(!mapReady.value) return
   for (const key of Object.keys(themes)) {
-    map.setPaintProperty(fillLayer(key),'fill-opacity',key===theme.value?(key==='standard'?0.28:0.54):0)
+    const opacity=key==='moisture'||key==='ndvi'?['case',['get',key+'Stale'],0.2,0.54]:key==='standard'?0.28:0.54
+    map.setPaintProperty(fillLayer(key),'fill-opacity',key===theme.value?opacity:0)
   }
   map.setPaintProperty('field-selected','fill-opacity',theme.value==='standard'?0.39:0)
 }
-function moveHover(event) {
-  if(drawing.value||fieldForm.value||openPestPopups.size||pointerOverPopup||event.originalEvent?.pointerType==='touch') return
-  const id=event.features[0]?.properties.id
+async function moveHover(event) {
+  if(drawing.value||fieldForm.value||devicePopup?.isOpen()||openPestPopups.size||pointerOverPopup||event.originalEvent?.pointerType==='touch') return
+  const id=event.features?.[0]?.properties.id
   if(!id) return
-  hover.value={id,x:Math.max(8,Math.min(event.point.x+12,mapElement.value.clientWidth-246)),
-    y:Math.max(8,Math.min(event.point.y+12,mapElement.value.clientHeight-126))}
+  const container=mapElement.value
+  if (!container) return
+  const x=Math.max(8,Math.min(event.point.x+12,container.clientWidth-246))
+  const y=Math.max(8,Math.min(event.point.y+12,container.clientHeight-(hoverCard.value?.offsetHeight??150)-8))
+  hover.value={id,x,y}
+  const current=hover.value
+  await nextTick()
+  if (hover.value===current && hoverCard.value) {
+    current.y=Math.max(8,Math.min(y,container.clientHeight-hoverCard.value.offsetHeight-8))
+  }
 }
 let metricsTimer, metricsRequest=0
 async function refreshMetrics() {
   const current=++metricsRequest
+  sampleClock.value=Date.now()
   try {
     const result=await getMapMetrics()
     if(current===metricsRequest) mapMetrics.value=new Map(result.map(row=>[row.fieldId,row]))
   } catch { /* Keep the last successful snapshot if the refresh is interrupted. */ }
-}
-function diagnoseSelected() {
-  if(selected.value) emit('copilot',selected.value)
 }
 
 const formattedArea = computed(() => fields.stats
   ? Number(fields.stats.totalAreaMu).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   : '—')
 const listError = ref('')
+const routeError = ref('')
+const routeRetry=ref(0)
 let map
 let draw
 let draft
+let previousDraft, activePolygon
+let selectionRequest=0
 let eventRequest = 0
 let keywordTimer
 let deviceMarkers = []
 let devicePopup
 let deviceRequest = 0
-let initialFieldOpened = false
 const labelImages = new Map()
 
 const fieldCollection = () => ({
   type: 'FeatureCollection',
-  features: fields.mapRows.map(field => ({
+  features: fields.mapRows.filter(field => outerRing(field.geometry)
+    && !(drawing.value&&redrawingBoundary.value&&editing.value?.id===field.id)).map(field => ({
     id: field.id,
     type: 'Feature',
     geometry: field.geometry,
@@ -257,6 +310,7 @@ function updateLabels() {
   const labels=[]
   const activeImages=new Set()
   for (const field of fields.mapRows) {
+    if (drawing.value&&redrawingBoundary.value&&editing.value?.id===field.id) continue
     const rings=field.geometry?.coordinates
     if (!rings?.[0]?.length) continue
     const latitudes=rings[0].map(point=>point[1])
@@ -310,6 +364,7 @@ function updateLabels() {
 const selectedFilter = () => ['==', ['get', 'id'], selected.value?.id ?? -1]
 
 onMounted(() => {
+  window.addEventListener('peanut:farm-event-saved',onQuickFarmEvent)
   refreshFields()
   metricsTimer=setInterval(()=>{if(!document.hidden) refreshMetrics()},30000)
   try {
@@ -327,12 +382,14 @@ onMounted(() => {
       attributionControl: { compact: true },
       style: {
         version: 8,
-        sources: { imagery, labels },
+        sources: { imagery, labels, street, ...(streetLabels?{streetLabels}:{}) },
         layers: [
           { id: 'map-background', type: 'background', paint: { 'background-color': '#425747' } },
           { id: 'imagery', type: 'raster', source: 'imagery',
             paint: { 'raster-saturation': -0.16, 'raster-brightness-max': 0.9 } },
           labelLayer,
+          { id:'street',type:'raster',source:'street',layout:{visibility:'none'} },
+          ...(streetLabels?[{id:'street-labels',type:'raster',source:'streetLabels',layout:{visibility:'none'}}]:[]),
         ],
       },
     })
@@ -346,7 +403,14 @@ onMounted(() => {
     mapResizeObserver.observe(mapElement.value)
     document.addEventListener('pointerdown', dismissTools, true)
     document.addEventListener('keydown', handleToolsKeydown)
-    draw = new MapboxDraw({ displayControlsDefault: false })
+    const polygonMode=MapboxDraw.modes.draw_polygon
+    draw = new MapboxDraw({ displayControlsDefault: false, modes: {
+      ...MapboxDraw.modes,
+      draw_polygon: { ...polygonMode, onSetup(options) {
+        activePolygon=polygonMode.onSetup.call(this,options)
+        return activePolygon
+      } },
+    } })
     map.addControl(draw, 'top-right')
     map.on('load', () => {
       map.addSource('fields', { type: 'geojson', data: fieldCollection() })
@@ -377,24 +441,19 @@ onMounted(() => {
       map.on('click', 'field-fill', event => {
         if (drawing.value || fieldForm.value || (map.getLayer('pest-spread-fill') &&
           map.queryRenderedFeatures(event.point, { layers: ['pest-spread-fill'] }).length)) return
-        const row = fields.mapRows.find(field => field.id === event.features[0].properties.id)
+        const row = fields.mapRows.find(field => field.id === event.features?.[0]?.properties.id)
         if (row) selectField(row, false)
       })
       mapReady.value = true
       updateRegion()
       if (selected.value) locate(selected.value)
     })
-    map.on('draw.create', event => {
-      discardDraft()
-      draft = event.features[0]
-      drawing.value = false
-      if (!redrawingBoundary.value) editing.value = null
-      fieldError.value = ''
-      fieldForm.value = true
-    })
+    map.on('draw.create', event => completeDrawing(event.features[0]))
+    map.on('draw.render', updateDraftArea)
     map.on('draw.modechange', event => {
-      if (event.mode !== 'draw_polygon') {
+      if (drawing.value && !adjusting.value && event.mode !== 'draw_polygon') {
         drawing.value = false
+        activePolygon=null
         resumeAfterCancelledRedraw()
       }
     })
@@ -403,25 +462,41 @@ onMounted(() => {
   }
 })
 
-watch(() => fields.mapRows, () => {
+watchEffect(() => {
+  if (!mapReady.value) return
   map?.getSource('fields')?.setData(fieldCollection())
+})
+watch([mapReady, () => fields.mapRows, drawing], () => {
   updateLabels()
 })
-watch(mapMetrics,()=>map?.getSource('fields')?.setData(fieldCollection()))
-watch(theme,applyTheme)
+watch([mapReady,theme],applyTheme)
 watch([drawing,fieldForm],()=>{ hover.value=null })
-watch([mapReady, () => fields.mapRows], () => {
-  if (!mapReady.value || !props.initialFieldId || initialFieldOpened || selected.value) return
-  const field = fields.mapRows.find(row => row.id === props.initialFieldId)
-  if (field) {
-    initialFieldOpened = true
-    selectField(field, !props.initialPestPoint)
-    if (props.initialPestPoint) map.easeTo({ center: props.initialPestPoint, zoom: Math.max(17, map.getZoom()) })
+watch([mapReady, () => props.initialFieldId, routeRetry], async ([ready,id],_,cleanup) => {
+  routeError.value=''
+  if (!ready) return
+  if (!id) {
+    if (selected.value) closeDetails()
+    return
   }
-  else if (fields.stats) listError.value = '找不到所选地块。'
+  if (selected.value?.id===id) return
+  const field = fields.mapRows.find(row => row.id===id)
+  if (field) {
+    selectField(field, !props.initialPestPoint)
+    return
+  }
+  let current=true
+  cleanup(()=>{current=false})
+  try {
+    const detail=await getField(id)
+    if(current) selectField(detail,!props.initialPestPoint,false)
+  } catch (error) {
+    if(current) routeError.value=error.response?.status===404?'找不到所选地块。':'暂时无法读取所选地块。'
+  }
 })
-watch([mapReady, () => props.initialPestPoint], ([ready, point]) => {
-  if (ready && point && !props.initialFieldId) map.easeTo({ center: point, zoom: Math.max(17, map.getZoom()) })
+watch([mapReady, () => props.initialPestPoint], ([ready, point], [wasReady, previous]) => {
+  if (ready && validCoordinate(point) && (!wasReady || point[0] !== previous?.[0] || point[1] !== previous?.[1])) {
+    map.easeTo({ center: point, zoom: Math.max(17, map.getZoom()) })
+  }
 }, { flush: 'post' })
 watch(() => selected.value?.id, () => {
   if (!mapReady.value) return
@@ -429,10 +504,19 @@ watch(() => selected.value?.id, () => {
 })
 watch(keyword, () => {
   clearTimeout(keywordTimer)
+  if(isFiltered.value) {page.value=0;return}
   keywordTimer = setTimeout(() => {
     page.value = 0
     loadList()
   }, 230)
+},{flush:'sync'})
+watch([stageFilter,alertsOnly],()=>{
+  clearTimeout(keywordTimer)
+  page.value=0
+  if(!isFiltered.value) keywordTimer=setTimeout(loadList,0)
+},{flush:'sync'})
+watch(listTotal,total=>{
+  if (isFiltered.value) page.value=Math.min(page.value,Math.max(0,Math.ceil(total/20)-1))
 })
 watch([mapReady, deviceLayer, drawing, fieldForm, () => selected.value?.id], loadDevices)
 watch([mapReady, pestLayer, drawing, fieldForm, () => selected.value?.id], async () => {
@@ -478,6 +562,9 @@ const stopPestRiskLayers = watch([mapReady, pestLayer, spreadLayer, drawing, fie
   }
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('peanut:farm-event-saved',onQuickFarmEvent)
+  selectionRequest++
+  eventRequest++
   clearTimeout(keywordTimer)
   clearTimeout(regionTimer)
   regionRequest++
@@ -522,7 +609,9 @@ async function loadDevices() {
 }
 
 function showDevice(row, coordinates) {
+  if (!mapReady.value || !validCoordinate(coordinates)) return
   devicePopup?.remove()
+  hover.value=null
   const body = document.createElement('div')
   body.className = 'field-device-popup'
   const name = document.createElement('strong')
@@ -536,8 +625,10 @@ function showDevice(row, coordinates) {
   history.href = detail.href + '?tab=history'
   history.textContent = '查看历史曲线'
   body.append(name, status, detail, history)
-  devicePopup = new maplibregl.Popup({ offset: 21, className: 'field-device-map-popup' })
+  const popup = new maplibregl.Popup({ offset: 21, className: 'field-device-map-popup' })
     .setLngLat(coordinates).setDOMContent(body).addTo(map)
+  devicePopup=popup
+  popup.on('close',()=>{ if(devicePopup===popup) devicePopup=null })
 }
 
 async function refreshFields() {
@@ -549,9 +640,16 @@ async function refreshFields() {
 }
 
 async function loadList() {
+  clearTimeout(keywordTimer)
+  if (isFiltered.value) return
   listError.value = ''
   try {
-    await fields.loadList(keyword.value, page.value)
+    const requestedPage=page.value
+    const result=await fields.loadList(keyword.value,requestedPage)
+    if(result && !isFiltered.value && requestedPage===page.value && requestedPage>=result.totalPages && requestedPage>0) {
+      page.value=Math.max(0,result.totalPages-1)
+      await fields.loadList(keyword.value,page.value)
+    }
   } catch (error) {
     listError.value = message(error, '无法读取地块，请检查后端连接。')
   }
@@ -566,44 +664,104 @@ function startDrawing() {
   if (!mapReady.value || fieldForm.value) return
   closeTools()
   if (!redrawingBoundary.value) {
+    if (!canDraw.value) return
     closeDetails()
     editing.value = null
   }
+  vertexCount.value=0
+  draftArea.value=null
+  adjusting.value=false
   draw.changeMode('draw_polygon')
   drawing.value = true
   map.getCanvas().focus()
 }
 
 function finishDrawing() {
-  const ring = draw.getAll().features.find(feature => feature.id !== draft?.id)?.geometry.coordinates[0]
-  if (!ring || ring.length < 5) {
+  if (adjusting.value) {
+    const current=draft && draw.get(draft.id)
+    if (!outerRing(current?.geometry) || estimateAreaMu(current.geometry.coordinates)<0.01) {
+      ElMessage.warning('地块边界至少需要三个拐点，且面积不得小于 0.01 亩。')
+      return
+    }
+    draw.changeMode('simple_select')
+    completeDrawing(current)
+    return
+  }
+  if (!activePolygon || activePolygon.currentVertexPosition<3) {
     ElMessage.warning('请至少标记三个边界点。')
     return
   }
+  if (estimateAreaMu([activePolygon.polygon.coordinates[0].slice(0,activePolygon.currentVertexPosition)])<0.01) {
+    ElMessage.warning('地块面积至少为 0.01 亩。')
+    return
+  }
   draw.changeMode('simple_select')
-  drawing.value = false
 }
 
 function cancelDrawing() {
-  draw.trash()
+  if (!drawing.value) return
   drawing.value = false
+  if (adjusting.value) discardDraft()
+  else draw.trash()
+  adjusting.value=false
+  activePolygon=null
   resumeAfterCancelledRedraw()
 }
 
 function resumeAfterCancelledRedraw() {
   if (!redrawingBoundary.value) return
+  if (previousDraft) {
+    draw.add(previousDraft)
+    draft=previousDraft
+    previousDraft=null
+  }
   if (editing.value || draft) fieldForm.value = true
   else redrawingBoundary.value = false
 }
 
+function completeDrawing(feature) {
+  draft=feature
+  previousDraft=null
+  activePolygon=null
+  drawing.value=false
+  adjusting.value=false
+  if (!redrawingBoundary.value) editing.value=null
+  fieldError.value=''
+  fieldForm.value=true
+}
+
+function updateDraftArea() {
+  if (!drawing.value) return
+  if (adjusting.value) {
+    draftArea.value=estimateAreaMu(draft && draw.get(draft.id)?.geometry.coordinates)
+  } else if (activePolygon) {
+    vertexCount.value=activePolygon.currentVertexPosition
+    draftArea.value=estimateAreaMu(activePolygon.polygon.coordinates)
+  }
+}
+
+function undoPoint() {
+  if (!activePolygon || activePolygon.currentVertexPosition===0) return
+  const { polygon }=activePolygon
+  const coordinates=polygon.coordinates[0]
+  const cursor=coordinates[activePolygon.currentVertexPosition]
+  activePolygon.currentVertexPosition--
+  const kept=coordinates.slice(0,activePolygon.currentVertexPosition)
+  if (cursor) kept.push(cursor)
+  polygon.setCoordinates([kept])
+  updateDraftArea()
+}
+
 function locate(field) {
-  if (!mapReady.value) return
-  const ring = field.geometry.coordinates[0]
+  if (!mapReady.value || !map) return
+  const ring = outerRing(field?.geometry)
+  if (!ring) return
   const bounds = ring.reduce((box, point) => box.extend(point), new maplibregl.LngLatBounds(ring[0], ring[0]))
   fitFields(bounds)
 }
 
 function fitFields(bounds) {
+  if (!map || !mapElement.value || !bounds || bounds.isEmpty()) return
   const camera = map.cameraForBounds(bounds, {
     padding: mapElement.value.clientWidth > 850
       ? { top: panelTop.value, left: 270, bottom: 65, right: 324 }
@@ -613,7 +771,8 @@ function fitFields(bounds) {
   if (camera) map.flyTo({ ...camera, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320 })
 }
 
-async function selectField(field, center = true) {
+async function selectField(field, center = true, fetchDetail = true) {
+  const request=++selectionRequest
   if (drawing.value) cancelDrawing()
   selected.value = field
   emit('field-change', field)
@@ -621,20 +780,23 @@ async function selectField(field, center = true) {
   events.value = []
   eventTotal.value = 0
   loadEventPage(0)
+  if (!fetchDetail) return
   try {
     const detail = await getField(field.id)
-    if (selected.value?.id === field.id) {
+    if (request===selectionRequest && selected.value?.id === field.id) {
       selected.value = detail
       emit('field-change', detail)
     }
   } catch (error) {
-    if (selected.value?.id === field.id) ElMessage.error(message(error, '无法读取地块详情。'))
+    if (request===selectionRequest && selected.value?.id === field.id) ElMessage.error(message(error, '无法读取地块详情。'))
   }
 }
 
 function closeDetails() {
+  selectionRequest++
   selected.value = null
   eventRequest++
+  emit('field-change', null)
 }
 
 async function loadEventPage(value) {
@@ -679,9 +841,29 @@ function setFieldForm(open) {
 }
 
 function redrawBoundary() {
+  previousDraft=draft
+  discardDraft()
+  vertexCount.value=0
+  draftArea.value=null
   fieldForm.value = false
   redrawingBoundary.value = true
   startDrawing()
+}
+
+function adjustBoundary() {
+  const geometry=draft?.geometry??editing.value?.geometry
+  if (!mapReady.value || !outerRing(geometry)) return
+  previousDraft=draft
+  discardDraft()
+  const [id]=draw.add({type:'Feature',properties:{},geometry})
+  draft=draw.get(id)
+  draftArea.value=estimateAreaMu(geometry.coordinates)
+  redrawingBoundary.value=true
+  adjusting.value=true
+  drawing.value=true
+  fieldForm.value=false
+  draw.changeMode('direct_select',{featureId:id})
+  map.getCanvas().focus()
 }
 
 async function saveField(values) {
@@ -699,6 +881,8 @@ async function saveField(values) {
     if (!previous) {
       keyword.value = ''
       page.value = 0
+      stageFilter.value=''
+      alertsOnly.value=false
     }
     await Promise.all([selectField(saved, !previous), refreshFields()])
     ElMessage.success(previous ? '地块档案已更新' : '地块已登记')
@@ -717,6 +901,7 @@ async function removeField() {
     await deleteField(field.id)
     if (selected.value?.id === field.id) closeDetails()
     emit('field-deleted', field.id)
+    if (!isFiltered.value && page.value>0 && fields.rows.length===1 && fields.rows[0].id===field.id) page.value--
     await refreshFields()
     ElMessage.success('地块已删除')
   } catch (error) {
@@ -735,6 +920,7 @@ async function removeEvent(event) {
   if (!id || !await confirmRemoval(`删除 ${event.eventDate} 的农事记录？`)) return
   try {
     await deleteEvent(id, event.id)
+    if (changesCrop(event.eventType)) await refreshCrop(id)
     if (selected.value?.id === id) {
       await loadEventPage(events.value.length === 1 && eventPage.value > 0 ? eventPage.value - 1 : eventPage.value)
     }
@@ -750,6 +936,25 @@ function openEventForm(event = null) {
   eventForm.value = true
 }
 
+const changesCrop=type=>type==='sow'||type==='harvest'
+function onQuickFarmEvent({detail:{fieldId,eventType}}) {
+  if(selected.value?.id!==fieldId) return
+  loadEventPage(0)
+  if(changesCrop(eventType)) refreshCrop(fieldId)
+}
+async function refreshCrop(id) {
+  const request=++selectionRequest
+  await Promise.all([
+    refreshFields(),
+    getField(id).then(detail=>{
+      if (request===selectionRequest && selected.value?.id===id) {
+        selected.value=detail
+        emit('field-change',detail)
+      }
+    }).catch(error=>ElMessage.error(message(error,'农事已保存，暂时无法刷新地块档案。'))),
+  ])
+}
+
 async function saveEvent(values) {
   const id = selected.value?.id
   if (!id) return
@@ -759,15 +964,8 @@ async function saveEvent(values) {
     const event = editingEvent.value
     const record = event ? await updateEvent(id, event.id, values) : await createEvent(id, values)
     eventForm.value = false
+    if (changesCrop(values.eventType) || changesCrop(event?.eventType)) await refreshCrop(id)
     if (selected.value?.id === id) {
-      if (!event && values.eventType === 'sow' && !selected.value.sowDate) {
-        const detail = await getField(id)
-        if (selected.value?.id === id) {
-          selected.value = detail
-          emit('field-change', detail)
-        }
-      }
-      if (selected.value?.id !== id) return
       await loadEventPage(event ? eventPage.value : 0)
       if (events.value.every(event => event.id !== record.id)) {
         ElMessage.success('农事记录已保存，可按日期翻页查看')
@@ -785,7 +983,8 @@ async function saveEvent(values) {
 
 <template>
   <div class="command-map" :class="{ 'is-dark': dark }">
-    <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}" :class="{ 'field-device-layer': deviceLayer }"
+    <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}"
+      :class="{ 'field-device-layer': deviceLayer, 'has-detail':selected, 'has-mobile-list':mobileList&&!selected }"
       aria-label="地块地图" @pointerover="mapPointerOver">
         <div ref="mapElement" class="map-canvas"></div>
         <div ref="orbDock" class="map-orb-dock">
@@ -803,6 +1002,11 @@ async function saveEvent(values) {
             </svg>
             <span v-if="hasActiveLayers && !toolsOpen" class="map-orb-dot" aria-hidden="true"></span>
           </button>
+          <button v-if="canDelete" class="map-primary map-orb-draw" type="button" :disabled="!canDraw" @click="startDrawing">
+            <Plus aria-hidden="true" /> 绘制地块
+          </button>
+          <button v-if="!selected" class="map-primary map-mobile-list-toggle" type="button" :aria-expanded="mobileList"
+            @click="mobileList=!mobileList">{{ mobileList?'收起地块':'查看地块' }}</button>
           <Transition name="map-orb-pop">
             <section v-if="toolsOpen" id="map-toolbox-panel" class="map-orb-panel" role="group" aria-label="地图工具">
               <div class="map-orb-head">
@@ -810,10 +1014,6 @@ async function saveEvent(values) {
                   <span class="command-map-stat"><MapLocation aria-hidden="true" />地块 <strong>{{ fields.stats?.totalCount ?? '—' }}</strong> 块</span>
                   <span class="command-map-stat">面积 <strong>{{ formattedArea }}</strong> 亩</span>
                 </div>
-                <button class="map-primary map-orb-draw" type="button" :disabled="!mapReady || drawing || fieldForm"
-                  v-if="!auth.enabled || auth.user?.role === 'ADMIN'" @click="startDrawing">
-                  <Plus aria-hidden="true" /> 绘制地块
-                </button>
               </div>
               <form class="map-search" role="search" @submit.prevent="findPlace">
                 <el-input v-model="query" maxlength="100" clearable aria-label="地点或经纬度" placeholder="搜索地点 / 输入经度, 纬度"
@@ -837,6 +1037,10 @@ async function saveEvent(values) {
                   <button type="button" :disabled="!mapReady" :aria-pressed="showLabels" @click="showLabels = !showLabels">
                     <MapLocation aria-hidden="true" /> 地名路网
                   </button>
+                  <button type="button" :disabled="!mapReady" :aria-pressed="basemap==='street'"
+                    @click="basemap=basemap==='street'?'satellite':'street'">
+                    <MapLocation aria-hidden="true" />{{ basemap==='street'?'切换卫星图':'切换矢量图' }}
+                  </button>
                   <button type="button" :aria-pressed="dark" @click="emit('toggle-theme')">
                     <component :is="dark ? Sunny : Moon" aria-hidden="true" />{{ dark ? '浅色地图' : '暗绿指挥' }}
                   </button>
@@ -856,14 +1060,12 @@ async function saveEvent(values) {
             </section>
           </Transition>
         </div>
-        <FieldList :fields="fields.rows" :metrics="mapMetrics" :selected-id="selected?.id" :loading="fields.loading"
-          :total="fields.total" :page="page" v-model:keyword="keyword"
-          @update:page="changePage" @select="selectField" />
-        <div class="map-caption map-region">
-          <span class="map-dot"></span><span>{{ region || basemapName }}</span>
-          <span v-if="center">{{ center.lng.toFixed(5) }}, {{ center.lat.toFixed(5) }}</span>
-        </div>
-        <p v-if="positionMessage || searchMessage" class="map-position-message" role="status">{{ searchMessage || positionMessage }}</p>
+        <FieldList :fields="listRows" :metrics="mapMetrics" :selected-id="selected?.id" :loading="fields.loading"
+          :total="listTotal" :page="page" :can-draw="canDraw" :has-fields="fields.mapRows.length>0 || fields.total>0"
+          v-model:keyword="keyword" v-model:stage="stageFilter" v-model:alerts-only="alertsOnly"
+          @update:page="changePage" @select="selectField" @draw="startDrawing" />
+        <div class="map-bottom-stack">
+        <p v-if="positionMessage || searchMessage || regionMessage" class="map-position-message" role="status">{{ searchMessage || positionMessage || regionMessage }}</p>
         <div v-if="deviceLoading || deviceNotice || deviceError" class="field-device-tools">
           <span v-if="deviceLoading" role="status">正在读取设备…</span>
           <span v-else-if="deviceNotice" role="status">{{ deviceNotice }}</span>
@@ -872,47 +1074,69 @@ async function saveEvent(values) {
         <div v-if="listError" class="map-notice map-error" role="alert">
           {{ listError }} <button type="button" @click="refreshFields">重试</button>
         </div>
+        <div v-else-if="routeError" class="map-notice map-error" role="alert">{{ routeError }}
+          <button type="button" @click="routeRetry++">重试读取地块</button>
+        </div>
         <div v-if="mapFailure" class="map-notice map-error" role="alert">{{ mapFailure }}</div>
+        <div class="map-key" aria-label="地图图例">
+          <span v-for="[label,color] in themes[theme].legend" :key="label"><i :style="{background:color}"></i>{{ label }}</span>
+          <span v-if="theme==='moisture'">按当前生育期评估</span>
+          <span v-if="theme==='moisture'||theme==='ndvi'">浅色表示采样过期或时效未知</span>
+          <span v-if="selected"><i style="background:#ffe77d"></i>已选中</span>
+          <template v-if="deviceLayer">
+            <span><i style="background:#087754"></i>在线设备</span><span><i style="background:#475467"></i>离线设备</span>
+            <span><i style="background:#702aca"></i>在线模拟</span>
+          </template>
+          <template v-if="pestLayer">
+            <span><i style="background:#dc2626"></i>病害</span><span><i style="background:#d97706"></i>虫害</span>
+            <span><i style="background:#d97706;transform:rotate(45deg)"></i>NDVI 待复核</span>
+            <span v-if="spreadLayer"><i style="background:#d9770638;border-style:dashed;border-color:#d97706"></i>传播风险</span>
+          </template>
+        </div>
+        <div class="map-caption map-region">
+          <span class="map-dot"></span><span>{{ region || (basemap==='street'?'矢量底图':basemapName) }}</span>
+          <span v-if="center">{{ center.lng.toFixed(5) }}, {{ center.lat.toFixed(5) }}</span>
+        </div>
+        </div>
         <div v-if="drawing" class="map-notice drawing-notice" role="status">
-          <span>沿地块边缘依次点击拐点，避免边界交叉。</span>
-          <button type="button" @click="finishDrawing">完成绘制</button>
+          <span>{{ adjusting ? '拖动或添加拐点微调边界。' : '沿地块边缘依次点击拐点，避免边界交叉。' }}</span>
+          <span>{{ draftArea===null ? '待估算面积' : '预估面积 '+draftArea.toFixed(2)+' 亩' }}</span>
+          <button v-if="!adjusting" type="button" :disabled="vertexCount===0" @click="undoPoint">撤销上一点</button>
+          <button type="button" @click="finishDrawing">{{ adjusting?'完成微调':'完成绘制' }}</button>
           <button type="button" @click="cancelDrawing">取消绘制</button>
         </div>
-        <FieldDetail @copilot="diagnoseSelected" :field="selected" :events="events" :total="eventTotal" :page="eventPage"
+        <FieldDetail @copilot="emit('copilot',$event)" :field="selected" :events="events" :total="eventTotal" :page="eventPage"
           :loading="eventsLoading" :error="eventLoadError" @close="closeDetails" @edit="editField"
           @add-event="openEventForm()" @edit-event="openEventForm" @delete-event="removeEvent" @delete="removeField"
           :can-write="canWrite" :can-delete="canDelete" @change-page="loadEventPage" />
-        <div class="map-key" aria-label="地图图例">
-          <span v-for="[label,color] in themes[theme].legend" :key="label"><i :style="{background:color}"></i>{{ label }}</span>
-          <span v-if="selected"><i style="background:#ffe77d"></i>已选中</span>
-        </div>
         <Transition name="map-hover">
-          <aside v-if="hoverField" class="map-hover-card" :style="{left:hover.x+'px',top:hover.y+'px'}" role="tooltip">
+          <aside v-if="hoverField" ref="hoverCard" class="map-hover-card" :style="{left:hover.x+'px',top:hover.y+'px'}" role="tooltip">
             <strong>{{ hoverField.name }}</strong>
             <p>{{ numeric(Number(hoverField.areaMu),2) }} 亩 · {{ hoverField.variety || '品种未登记' }} · {{ displayStage(hoverField.currentGrowthStage) }}</p>
-            <p>墒情 {{ numeric(hoverMetrics?.relativeFcPct,1,'% FC') }}<span v-if="hoverMetrics?.moistureSource==='simulated'">（模拟）</span> · 地温 {{ numeric(hoverMetrics?.soilTempC,1,' °C') }}</p>
+            <p>墒情 {{ numeric(hoverMetrics?.relativeFcPct,1,'% FC') }}<span v-if="hoverMoisture"> · {{ hoverMoisture.label }}</span><span v-if="hoverMetrics?.moistureSource==='simulated'">（模拟）</span> · 地温 {{ numeric(hoverMetrics?.soilTempC,1,' °C') }}</p>
             <p>NDVI {{ numeric(hoverMetrics?.ndviStats?.mean,2) }} · 活动告警 {{ hoverMetrics?.activeAlertCount ?? '暂无' }}</p>
           </aside>
         </Transition>
     </main>
     <FieldForm :model-value="fieldForm" :field="editing" :saving="fieldSaving" :error="fieldError"
-      :preserve-values="redrawingBoundary" @update:model-value="setFieldForm" @submit="saveField" @redraw="redrawBoundary" />
-    <FarmEventForm v-model="eventForm" :event="editingEvent" :saving="eventSaving" :error="eventError" @submit="saveEvent" />
+      :preserve-values="redrawingBoundary" @update:model-value="setFieldForm" @submit="saveField" @redraw="redrawBoundary" @adjust="adjustBoundary" />
+    <FarmEventForm v-model="eventForm" :event="editingEvent" :area-mu="Number(selected?.areaMu)"
+      :saving="eventSaving" :error="eventError" @submit="saveEvent" />
   </div>
 </template>
 
 <style scoped>
-.map-orb-dock { position:absolute; top:18px; left:18px; z-index:7; }
+.map-orb-dock { position:absolute; top:18px; left:18px; z-index:7; display:flex; align-items:center; gap:8px; }
 .map-orb-btn {
   position:relative; width:48px; height:48px; border-radius:50%; padding:0;
   display:grid; place-items:center; cursor:pointer;
   color:#f4fcf7; background:linear-gradient(145deg, #1d7a56, #114c35);
   border:1.5px solid rgba(255, 255, 255, 0.34);
   box-shadow:0 10px 26px rgba(10, 35, 24, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-  transition:transform 170ms ease, box-shadow 170ms ease;
+  transition:transform 170ms ease, opacity 170ms ease;
 }
 .map-orb-btn svg { width:21px; height:21px; }
-.map-orb-btn:hover { transform:translateY(-1px) scale(1.06); box-shadow:0 14px 30px rgba(10, 35, 24, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.28); }
+.map-orb-btn:hover { transform:translateY(-1px) scale(1.06); }
 .map-orb-btn:active { transform:scale(0.95); }
 .map-orb-btn.is-open { box-shadow:0 0 0 4px rgba(21, 97, 68, 0.24), 0 10px 26px rgba(10, 35, 24, 0.38); }
 .map-orb-dot {
@@ -924,7 +1148,7 @@ async function saveEvent(values) {
   max-height:calc(100dvh - 175px); overflow-y:auto;
   display:grid; gap:12px; padding:14px; border-radius:18px;
   color:var(--command-ink); background:var(--command-frost); border:1px solid var(--command-line);
-  box-shadow:0 16px 40px rgba(10, 31, 22, 0.3); backdrop-filter:blur(14px);
+  box-shadow:0 16px 40px rgba(10, 31, 22, 0.3);
   transform-origin:top left;
 }
 .map-orb-panel button {
@@ -932,7 +1156,7 @@ async function saveEvent(values) {
   min-height:36px; padding:6px 10px; border-radius:10px;
   border:1px solid var(--command-line); color:var(--command-ink); background:transparent;
   font-size:13px; font-weight:600; cursor:pointer;
-  transition:transform 150ms ease, background 150ms ease, opacity 150ms ease;
+  transition:transform 150ms ease, opacity 150ms ease;
 }
 .map-orb-panel button svg { width:15px; height:15px; flex:0 0 15px; }
 .map-orb-panel button:hover:not(:disabled) { background:rgba(98, 184, 139, 0.14); }
@@ -948,7 +1172,13 @@ async function saveEvent(values) {
 .map-orb-stats { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
 .map-orb-stats .command-map-stat { padding:0; font-size:12.5px; white-space:nowrap; }
 .map-orb-stats .command-map-stat strong { font-size:15px; }
-.map-orb-draw { flex:0 0 auto; white-space:nowrap; padding:6px 12px; }
+.map-orb-draw { flex:0 0 auto; white-space:nowrap; padding:6px 12px; min-height:44px;
+  display:inline-flex; align-items:center; gap:5px; border:1px solid #c7e6d1; border-radius:12px;
+  background:#156144; color:#fff; cursor:pointer; transition:transform 150ms ease; }
+.map-orb-draw svg { width:16px; height:16px; }
+.map-orb-draw:active:not(:disabled) { transform:scale(.97); }
+.map-orb-draw:disabled { opacity:.55; cursor:default; }
+@media(prefers-reduced-motion:reduce) { .map-orb-draw { transition:none; } }
 .map-orb-section { display:grid; gap:7px; }
 .map-orb-label { font-size:11.5px; font-weight:700; letter-spacing:0.04em; color:var(--command-muted); }
 .map-orb-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; }
@@ -958,7 +1188,7 @@ async function saveEvent(values) {
   position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:3;
   display:grid; gap:4px; max-height:200px; overflow-y:auto; padding:6px;
   border-radius:12px; border:1px solid var(--command-line);
-  background:var(--command-frost); box-shadow:0 10px 26px rgba(12, 42, 30, 0.28); backdrop-filter:blur(12px);
+  background:var(--command-frost); box-shadow:0 10px 26px rgba(12, 42, 30, 0.28);
 }
 .map-search-results button { justify-content:flex-start; text-align:left; }
 .map-themes { display:flex; flex-wrap:wrap; gap:6px; }
@@ -977,18 +1207,17 @@ async function saveEvent(values) {
 .map-region { gap:6px; font-variant-numeric:tabular-nums; white-space:nowrap; max-width:calc(100% - 36px); }
 .map-region span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; }
 .map-region a { color:inherit; font-size:.68rem; }
-.map-position-message { position:absolute; bottom:80px; left:18px; z-index:4; margin:0; max-width:calc(100% - 36px); padding:8px 12px; border-radius:12px; background:var(--command-frost); color:var(--command-ink); }
-.command-map .map-key { inset:auto auto 48px 18px; flex-wrap:wrap; max-width:calc(100% - 36px); border-radius:14px; gap:6px 12px; }
+.map-position-message { margin:0; padding:8px 12px; border-radius:12px; background:var(--command-frost); color:var(--command-ink); }
+.command-map .map-key { flex-wrap:wrap; border-radius:14px; gap:6px 12px; }
 .command-map .map-key i { flex:none; margin-inline-end:4px; border:1px solid var(--command-line); }
-.map-hover-card { position:absolute; z-index:4; pointer-events:none; width:234px; padding:9px 11px; border:1px solid var(--command-line);
+.map-hover-card { position:absolute; z-index:4; pointer-events:none; width:234px; max-width:calc(100% - 16px);
+  max-height:calc(100% - 16px); overflow:hidden; padding:9px 11px; border:1px solid var(--command-line);
   border-radius:12px; background:var(--command-frost); color:var(--command-ink); box-shadow:0 5px 18px #182e2250; }
 .map-hover-card p { margin:3px 0 0; font-size:.78rem; }
 .map-hover-enter-active,.map-hover-leave-active { transition:opacity 140ms ease,transform 140ms ease; }
 .map-hover-enter-from,.map-hover-leave-to { opacity:0; transform:translateY(4px); }
 @media (max-width:900px) {
   .map-orb-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-  .command-map .map-key { left:9px; bottom:55px; max-width:calc(100% - 18px); }
-  .map-region { bottom:24px; }
   .map-search :deep(input) { font-size:16px; min-height:44px; }
 }
 @media (prefers-reduced-motion:reduce) {

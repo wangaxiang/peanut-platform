@@ -12,6 +12,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -26,16 +27,21 @@ public class FieldWeather {
     public record Day(LocalDate date, String condition, Double highC, Double lowC,
                Double precipitationProbabilityPct, Double precipitationMm, Double maxWindKmh) {}
     record FlightConditions(boolean available, boolean risky, List<String> reasons) {}
-    public record Forecast(List<Day> days, List<String> tips, Instant fetchedAt, boolean cached, FlightConditions flight) {}
-    private record Cache(Observation current, Double windKmh, Double rainMm, Double direction, List<Day> days, Instant fetchedAt, Instant expires) {}
-    private static final double WIND_ADVISORY_KMH = 20;
-    private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
+    public record Forecast(List<Day> days, List<String> tips, Instant fetchedAt, boolean cached,
+                           FlightConditions flight, SprayWindow spray) {}
+    record Hour(LocalDateTime time, int code, Double temp, Double probability, Double rain, Double wind) {}
+    private record Cache(Observation current, Double windKmh, Double rainMm, Double direction, List<Day> days,
+                         List<Hour> hours, Instant fetchedAt, Instant expires) {}
+    private static final double FLIGHT_WIND_KMH = 20;
+    private static final double SPRAY_WIND_KMH = 12;
+    private static final ZoneId ZONE= Agronomy.ZONE;
 
     private final AgronomyTelemetry telemetry;
     private final JdbcClient jdbc;
     private final Clock clock;
     private final RestClient meteo;
     private final ConcurrentHashMap<Coordinates,Cache> cache=new ConcurrentHashMap<>();
+    private final LookupCoalescer<Coordinates,Cache> requests=new LookupCoalescer<>();
 
     FieldWeather(AgronomyTelemetry telemetry,JdbcClient jdbc,Clock clock,
                  @Value("${weather.open-meteo-url:https://api.open-meteo.com}") String url) {
@@ -76,14 +82,16 @@ public class FieldWeather {
         Instant now=clock.instant();
         Cache remote=remote(id,now);
         LocalDate today=LocalDate.ofInstant(now,ZONE);
-        var days=remote.days().stream().filter(day -> day.date().isAfter(today)).limit(5).toList();
-        var todayForecast=remote.days().stream().filter(day -> day.date().equals(today)).findFirst().orElse(null);
-        Double stationWind=stationMetric(id,now,"wind_speed_m_s");
-        boolean fresh=remote.current()!=null && remote.current().time().isAfter(now.minusSeconds(3600));
-        Double measuredWind=stationWind!=null ? Double.valueOf(stationWind * 3.6) : null;
-        var flight=flightConditions(todayForecast, measuredWind!=null ? measuredWind : fresh ? remote.windKmh() : null,
-                fresh ? remote.rainMm() : null);
-        return new Forecast(days,tips(days,stage,relativeFcPct),remote.fetchedAt(),cached(remote,now),flight);
+        Day remaining=remainingToday(remote.hours(),LocalDateTime.ofInstant(now,ZONE));
+        var display=new ArrayList<Day>();
+        if (remaining!=null) display.add(remaining);
+        remote.days().stream().filter(day -> day.date().isAfter(today)).limit(3-display.size()).forEach(display::add);
+        var days=List.copyOf(display);
+        var todayForecast = remaining==null ? dailyToday(remote,today) : remaining;
+        var wind = currentWind(id,now,remote);
+        var rain = fresh(remote,now) ? remote.rainMm() : null;
+        return new Forecast(days,tips(days,stage,relativeFcPct),remote.fetchedAt(),cached(remote,now),
+                flightConditions(todayForecast,wind,rain),assessSpray(todayForecast,wind,rain));
     }
 
     public record SprayWindow(String status, Double windKmh, Double rainProbabilityPct, Double forecastRainMm,
@@ -92,23 +100,38 @@ public class FieldWeather {
     public SprayWindow sprayWindow(long id) {
         Instant now = clock.instant();
         Cache data = remote(id, now);
-        var today = data.days().stream().filter(day -> day.date().equals(LocalDate.ofInstant(now, ZONE)))
-                .findFirst().orElse(null);
+        var remaining=remainingToday(data.hours(),LocalDateTime.ofInstant(now,ZONE));
+        var today=remaining==null ? dailyToday(data,LocalDate.ofInstant(now,ZONE)) : remaining;
+        return assessSpray(today,currentWind(id,now,data),fresh(data,now)?data.rainMm():null);
+    }
+
+    private static Day dailyToday(Cache data,LocalDate today) {
+        return data.days().stream().filter(day -> day.date().equals(today)).findFirst().orElse(null);
+    }
+
+    private static boolean fresh(Cache data,Instant now) {
+        return data.current()!=null && data.current().time().isAfter(now.minusSeconds(3600));
+    }
+
+    private Double currentWind(long id,Instant now,Cache data) {
         Double localWind = stationMetric(id, now, "wind_speed_m_s");
-        boolean fresh = data.current() != null && data.current().time().isAfter(now.minusSeconds(3600));
-        Double wind = localWind != null ? Double.valueOf(localWind * 3.6) : fresh ? data.windKmh() : null;
+        return localWind!=null ? Double.valueOf(localWind*3.6) : fresh(data,now)?data.windKmh():null;
+    }
+
+    static SprayWindow assessSpray(Day today,Double wind,Double rain) {
         Double probability = today == null ? null : today.precipitationProbabilityPct();
         Double forecastRain = today == null ? null : today.precipitationMm();
         var reasons = new ArrayList<String>();
-        if (wind != null && wind >= 12 || today != null && today.maxWindKmh() != null && today.maxWindKmh() >= 12) {
+        Double forecastWind=today==null?null:today.maxWindKmh();
+        if (atLeast(wind,SPRAY_WIND_KMH) || atLeast(forecastWind,SPRAY_WIND_KMH)) {
             reasons.add("当前或今日预报风速达到 12 km/h，重新选择低风时段。");
         }
-        if (fresh && data.rainMm() != null && data.rainMm() > 0
+        if (rain != null && rain > 0
                 || probability != null && probability >= 50 || forecastRain != null && forecastRain >= 1) {
             reasons.add("当前有降水或今日降雨风险较高。");
         }
         if (!reasons.isEmpty()) return new SprayWindow("avoid", wind, probability, forecastRain, reasons);
-        if (wind == null || probability == null && forecastRain == null) {
+        if ((wind == null && forecastWind == null) || (rain == null && probability == null && forecastRain == null)) {
             return new SprayWindow("unknown", wind, probability, forecastRain, List.of("缺少风速或降雨预报，请复核现场条件。"));
         }
         return new SprayWindow("potential", wind, probability, forecastRain, List.of("可考虑安排作业，施药前复核现场风况和产品标签。"));
@@ -158,10 +181,15 @@ public class FieldWeather {
     }
 
     private Cache remote(long id,Instant now) {
-        var center = center(id);
-        if (cache.size()>512) cache.entrySet().removeIf(entry->entry.getValue().expires().isBefore(now));
-        return cache.compute(center,(key,previous) -> previous!=null && previous.expires().isAfter(now)
-                ? previous : forecast(key,previous,now));
+        var key = center(id);
+        return requests.load(key,() -> {
+            var previous=cache.get(key);
+            if (previous!=null && previous.expires().isAfter(now)) return previous;
+            Cache result=forecast(key,previous,now);
+            if (cache.size()>512) cache.entrySet().removeIf(entry->entry.getValue().expires().isBefore(now));
+            cache.put(key,result);
+            return result;
+        });
     }
 
     private Cache forecast(Coordinates center,Cache previous,Instant now) {
@@ -169,6 +197,7 @@ public class FieldWeather {
             var result=meteo.get().uri(builder->builder.path("/v1/forecast")
                     .queryParam("latitude",center.lat()).queryParam("longitude",center.lon())
                     .queryParam("current","temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation")
+                    .queryParam("hourly","weather_code,temperature_2m,precipitation_probability,precipitation,wind_speed_10m")
                     .queryParam("daily","weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max")
                     .queryParam("timezone",ZONE.getId()).queryParam("forecast_days",6)
                     .queryParam("wind_speed_unit","kmh").build())
@@ -183,15 +212,47 @@ public class FieldWeather {
                                         ? current.path("relative_humidity_2m").asDouble() : null) : null;
                 var days=days(result.path("daily"));
                 if (observation!=null || !days.isEmpty()) return new Cache(observation, number(current.path("wind_speed_10m")),
-                        number(current.path("precipitation")), number(current.path("wind_direction_10m")), days, now, now.plusSeconds(600));
+                        number(current.path("precipitation")), number(current.path("wind_direction_10m")), days,
+                        hours(result.path("hourly")), now, now.plusSeconds(600));
             }
         } catch (RestClientException | java.time.format.DateTimeParseException unavailable) {
             // A failed upstream request is cached briefly before retrying.
         }
         if (previous!=null && previous.fetchedAt()!=null && previous.fetchedAt().isAfter(now.minusSeconds(21600))) {
-            return new Cache(previous.current(),previous.windKmh(),previous.rainMm(),previous.direction(),previous.days(),previous.fetchedAt(),now.plusSeconds(60));
+            return new Cache(previous.current(),previous.windKmh(),previous.rainMm(),previous.direction(),
+                    previous.days(),previous.hours(),previous.fetchedAt(),now.plusSeconds(60));
         }
-        return new Cache(null,null,null,null,List.of(),null,now.plusSeconds(60));
+        return new Cache(null,null,null,null,List.of(),List.of(),null,now.plusSeconds(60));
+    }
+
+    private static List<Hour> hours(JsonNode hourly) {
+        var hours=new ArrayList<Hour>();
+        var times=hourly.path("time");
+        for(int i=0;i<times.size();i++) {
+            hours.add(new Hour(LocalDateTime.parse(times.path(i).asText()),hourly.path("weather_code").path(i).asInt(-1),
+                    number(hourly,"temperature_2m",i),number(hourly,"precipitation_probability",i),
+                    number(hourly,"precipitation",i),number(hourly,"wind_speed_10m",i)));
+        }
+        return List.copyOf(hours);
+    }
+
+    static Day remainingToday(List<Hour> hours,LocalDateTime now) {
+        var remaining=hours.stream().filter(hour -> hour.time().isAfter(now)
+                && hour.time().toLocalDate().equals(now.toLocalDate())).toList();
+        if (remaining.isEmpty()) return null;
+        var temperatures=values(remaining,Hour::temp).summaryStatistics();
+        var rain=values(remaining,Hour::rain).summaryStatistics();
+        int code=remaining.stream().mapToInt(Hour::code).max().orElse(-1);
+        return new Day(now.toLocalDate(),label(code),
+                temperatures.getCount()==0?null:temperatures.getMax(),
+                temperatures.getCount()==0?null:temperatures.getMin(),
+                values(remaining,Hour::probability).max().stream().boxed().findFirst().orElse(null),
+                rain.getCount()==0?null:rain.getSum(),
+                values(remaining,Hour::wind).max().stream().boxed().findFirst().orElse(null));
+    }
+
+    private static java.util.stream.DoubleStream values(List<Hour> hours,Function<Hour,Double> select) {
+        return hours.stream().map(select).filter(java.util.Objects::nonNull).mapToDouble(Double::doubleValue);
     }
 
     private static List<Day> days(JsonNode daily) {
@@ -220,8 +281,8 @@ public class FieldWeather {
         Double forecastWind = today == null ? null : today.maxWindKmh();
         Double probability = today == null ? null : today.precipitationProbabilityPct();
         Double forecastRain = today == null ? null : today.precipitationMm();
-        boolean windy = windKmh != null && windKmh >= WIND_ADVISORY_KMH;
-        if (windy || forecastWind != null && forecastWind >= WIND_ADVISORY_KMH) {
+        boolean windy = atLeast(windKmh,FLIGHT_WIND_KMH);
+        if (windy || atLeast(forecastWind,FLIGHT_WIND_KMH)) {
             reasons.add(windy ? "当前风速达到 20 km/h" : "今日预报最大风速达到 20 km/h");
         }
         boolean raining = rainMm != null && rainMm > 0;
@@ -245,13 +306,24 @@ public class FieldWeather {
         if (consecutiveRain) result.add("收获期".equals(stage)
                 ? "预报有连阴雨，避开雨天收获并及时摊晾，防范荚果霉变。"
                 : "预报有连续降雨，提前检查田间排水。");
-        if(days.stream().anyMatch(d->d.maxWindKmh()!=null && d.maxWindKmh()>=WIND_ADVISORY_KMH))
-            result.add("预报有大风，避免在大风时段安排飞防或喷药。");
+        if(days.stream().anyMatch(d->atLeast(d.maxWindKmh(),FLIGHT_WIND_KMH)))
+            result.add("预报风速达到 20 km/h，避开大风时段进行无人机飞防。");
+        if(days.stream().anyMatch(d->atLeast(d.maxWindKmh(),SPRAY_WIND_KMH)))
+            result.add("预报风速达到 12 km/h，施药请另选低风时段。");
+        if(days.stream().anyMatch(d->atLeast(d.precipitationMm(),50)))
+            result.add("预报单日降雨达到 50 mm，提前疏通排水沟，防范积水涝害。");
+        if (List.of("未播种","播种期","出苗期","苗期").stream().anyMatch(value->value.equals(stage))
+                && days.stream().anyMatch(d->d.lowC()!=null && d.lowC()<12))
+            result.add("预报最低气温低于 12°C，播种前复核地温，已播地块防范低温烂种和烂苗。");
         if(days.stream().anyMatch(d->d.highC()!=null && d.highC()>=35))
-            result.add(relativeFcPct!=null && relativeFcPct<60
+            result.add(relativeFcPct!=null && relativeFcPct<Agronomy.moistureRange(stage).min()
                     ? "预报高温且当前墒情偏低，优先复核墒情并评估补水。"
                     : "预报高温，巡查植株萎蔫和墒情变化。");
         return result;
+    }
+
+    private static boolean atLeast(Double value,double limit) {
+        return value!=null && value>=limit;
     }
 
     static String label(int code) {

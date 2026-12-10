@@ -10,7 +10,7 @@ import { formatTime, requestMessage } from '../api/patrol'
 import { useStompClient } from '../composables/useStompClient'
 import { watch } from 'vue'
 
-const props=defineProps({device:Object})
+const props=defineProps({device:Object,inline:Boolean})
 const emit=defineEmits(['close','changed','removed'])
 const scenes=[
   ['normal','正常波动',Odometer],['soil_dry','持续缺水',Watermelon],['high_temperature','高温热害',Sunny],
@@ -34,7 +34,7 @@ async function refresh() {
   const id=props.device?.id,current=session
   if(!id) return
   try {
-    const [preview,active]=await Promise.all([getSimulatorPreview(id),getAlerts({deviceId:id,status:'open',size:5})])
+    const [preview,active]=await Promise.all([getSimulatorPreview(id),getAlerts({deviceId:id,status:'open',size:5,source:'simulated'})])
     if(current!==session) return
     points.value=preview.points
     alerts.value=active.content
@@ -75,12 +75,17 @@ async function initialize() {
 async function run(action,scenario) {
   busy.value=true
   error.value=''
+  let changed=false
   try {
     entry.value=await controlSimulator(props.device.id,action,scenario?{scenario}:{})
+    changed=true
     if(action==='reset') entry.value=await controlSimulator(props.device.id,'start',{scenario:'normal'})
     await refresh()
   } catch(cause) { error.value=requestMessage(cause,'模拟操作失败') }
-  finally { busy.value=false }
+  finally {
+    busy.value=false
+    if(changed) emit('changed')
+  }
 }
 async function settings() {
   busy.value=true
@@ -97,7 +102,7 @@ onBeforeUnmount(stop)
 </script>
 
 <template>
-  <ElDrawer :model-value="!!device" title="模拟演示沙盒" size="min(100vw,640px)"
+  <component :is="inline?'section':ElDrawer" v-bind="inline?{}:{modelValue:!!device,title:'模拟演示沙盒',size:'min(100vw,640px)'}"
     @update:model-value="open=>{if(!open)emit('close')}">
     <section v-if="device" class="connection-guide">
       <div class="connection-hero simulator-hero"><Cloudy /><div><h2>{{ device.deviceName }}</h2><p>{{ device.deviceSn }}</p></div><SimulationBadge /></div>
@@ -131,7 +136,7 @@ onBeforeUnmount(stop)
       <section class="monitor-panel simulator-result">
         <h3>告警反馈</h3>
         <ul v-if="alerts.length" class="ops-list">
-          <li v-for="alert in alerts" :key="alert.id"><a :href="'#/patrol/analytics?view=alerts&alertId='+alert.id">{{ alert.title }}</a><span>{{ formatTime(alert.triggeredAt) }}</span></li>
+          <li v-for="alert in alerts" :key="alert.id"><a :href="'#/patrol/analytics?view=alerts&source=simulated&alertId='+alert.id">{{ alert.title }}</a><span>{{ formatTime(alert.triggeredAt) }}</span></li>
         </ul>
         <p v-else class="monitor-muted">当前暂无未处置告警。规则达到阈值和持续时间后会显示在这里。</p>
       </section>
@@ -145,5 +150,5 @@ onBeforeUnmount(stop)
         <el-button :loading="busy" @click="settings">保存高级参数</el-button>
       </details>
     </section>
-  </ElDrawer>
+  </component>
 </template>

@@ -54,13 +54,9 @@ class PatrolDeviceRepository {
                 .param("sn", sn).param("type", type).query(this::device).optional();
     }
 
-    List<PatrolDevice> sensors(Long field) {
-        var query = jdbc.sql(COLUMNS + FROM + " AND d.device_type='sensor' AND d.status<>'retired'"
-                + (field == null ? "" : " AND d.field_id=:field") + " ORDER BY d.id DESC");
-        if (field != null) {
-            query.param("field",field);
-        }
-        return query.query(this::device).list();
+    List<PatrolDevice> findAll(List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        return jdbc.sql(COLUMNS+FROM+" AND d.id IN (:ids)").param("ids",ids).query(this::device).list();
     }
 
     Page<PatrolDevice> list(String type, Long field, String status, Boolean online, String keyword,
@@ -119,8 +115,8 @@ class PatrolDeviceRepository {
         var query=jdbc.sql("""
                 SELECT device_type, count(*) AS total, count(*) FILTER (WHERE online) AS online,
                        count(*) FILTER (WHERE status='maintenance') AS maintenance
-                FROM patrol_device
-                """ + (allowedFields == null ? "" : " WHERE field_id IN (:fields)") + " GROUP BY device_type ORDER BY device_type");
+                FROM patrol_device WHERE status<>'retired'
+                """ + (allowedFields == null ? "" : " AND field_id IN (:fields)") + " GROUP BY device_type ORDER BY device_type");
         if (allowedFields != null) query.param("fields",allowedFields);
         query.query((rs, n) -> {
                     long total = rs.getLong("total"), online = rs.getLong("online");

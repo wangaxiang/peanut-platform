@@ -11,6 +11,7 @@ import PestInspector from '../components/PestInspector.vue'
 import PestModelCenter from '../components/PestModelCenter.vue'
 import PestPhoto from '../components/PestPhoto.vue'
 import { inField } from '../composables/patrolRoute'
+import { replaceHashParams } from '../composables/hashRoute'
 import {
   clearPestSamples, deletePest, expertStatuses, getPestCatalog, getPestDetail, getPestDetections,
   getPestOverview, handlingStatuses, locationSources, percent, pestError, pestMapLink, pestSources, pestTime, pestTypes,
@@ -289,14 +290,14 @@ async function loadDetail(id) {
 }
 
 function showDetails(id) {
-  const target = '#/pest?detectionId=' + id
-  if (props.route === target) loadDetail(id)
-  else window.location.hash = target
+  const params=new URLSearchParams(props.route?.split('?')[1])
+  if(params.get('detectionId')===String(id)) loadDetail(id)
+  else replaceHashParams({detectionId:id,fieldId:props.fieldId})
 }
 function closeDetail() {
   detailOpen.value = false
   detailRequest++
-  if (new URLSearchParams(props.route?.split('?')[1]).has('detectionId')) window.location.hash = '#/pest'
+  if (new URLSearchParams(props.route?.split('?')[1]).has('detectionId')) replaceHashParams({detectionId:null})
 }
 
 function ask(record) {
@@ -304,7 +305,7 @@ function ask(record) {
   const names = record.expertPestName || [...new Set(diagnoses(record).map(box => box.name))].join('、')
   const observation = record.expertStatus === 'rejected' ? '专家已判为误报'
     : !names ? 'AI 未检出目标' : (record.expertPestName ? '经专家改判为' : '检出') + names + '（' + severity[record.severity] + '）'
-  const request = names && record.expertStatus !== 'rejected' ? '防治配药方案及施药注意事项' : '复查要点与后续取样建议'
+  const request = names && record.expertStatus !== 'rejected' ? '防治建议和核对登记标签的施药注意事项' : '复查要点与后续取样建议'
   emit('copilot', { field, prompt: '当前地块' + (record.simulated ? '的演示样本' : '') + observation
     + '，结合当前生育期与近期天气，请给出' + request + '。' })
 }

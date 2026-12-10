@@ -280,6 +280,9 @@ public class PestWorkbench {
                     AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS detected_last_7_days,
                     count(*) FILTER (WHERE handling_status IN ('pending','confirmed')
                         AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS pending_count,
+                    count(*) FILTER (WHERE handling_status IN ('pending','confirmed')
+                        AND NOT is_simulated AND expert_status<>'rejected'
+                        AND (nullif(expert_pest_name,'') IS NOT NULL OR detections<>'[]'::jsonb)) AS pending_real_count,
                     count(*) FILTER (WHERE expert_status IN ('agreed','revised','rejected') AND NOT is_simulated) AS reviewed_real_count,
                     count(*) FILTER (WHERE expert_status IN ('agreed','revised','rejected')) AS reviewed_total_count,
                     count(*) FILTER (WHERE expert_status='unreviewed' AND priority_score>=60) AS unreviewed_high_priority_count,
@@ -371,16 +374,25 @@ public class PestWorkbench {
                 """).params(scope.params()).param("days", days).query().listOfRows();
     }
 
-    public List<Map<String, Object>> notifications(List<Long> fields) {
+    public record NotificationFeed(List<Map<String,Object>> items,long total,long realTotal) {}
+
+    public NotificationFeed notifications(List<Long> fields,boolean includeSimulated) {
         Scope scope = scope(fields);
-        return jdbc.sql("""
-                SELECT id,field_id,severity,is_simulated,expert_pest_name,detections->0->>'name' AS pest_name,created_at
+        var rows=jdbc.sql("""
+                SELECT id,field_id,severity,is_simulated,expert_pest_name,detections->0->>'name' AS pest_name,created_at,
+                       count(*) OVER() AS full_count, count(*) FILTER(WHERE is_simulated IS NOT TRUE) OVER() AS real_count
                 FROM pest_detection
                 """ + scope.where() + """
                 AND (severity='high' OR alert_sent IS TRUE)
                 AND handling_status IN ('pending','confirmed') AND expert_status<>'rejected'
+                AND (:includeSimulated OR is_simulated IS NOT TRUE)
                 ORDER BY (severity='high') DESC,created_at DESC NULLS LAST,id DESC LIMIT 5
-                """).params(scope.params()).query().listOfRows();
+                """).params(scope.params()).param("includeSimulated",includeSimulated).query().listOfRows();
+        if (rows.isEmpty()) return new NotificationFeed(List.of(),0,0);
+        long total=((Number)rows.getFirst().get("full_count")).longValue();
+        long real=((Number)rows.getFirst().get("real_count")).longValue();
+        rows.forEach(row->{row.remove("full_count");row.remove("real_count");});
+        return new NotificationFeed(rows,total,real);
     }
 
     @Transactional

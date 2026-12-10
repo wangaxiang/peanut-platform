@@ -90,7 +90,9 @@ class KnowledgeModelClient {
         try {
             request.exchange((sent, response) -> {
                 if (!response.getStatusCode().is2xxSuccessful()) {
-                    String detail = json.readTree(response.getBody()).path("detail").asText("无法提取资料");
+                    var type=response.getHeaders().getContentType();
+                    var body=type!=null&&type.isCompatibleWith(MediaType.APPLICATION_JSON)?json.readTree(response.getBody()):null;
+                    String detail=body==null?"无法提取资料":body.path("detail").asText("无法提取资料");
                     throw new IllegalArgumentException(detail);
                 }
                 Files.copy(response.getBody(), destination, StandardCopyOption.REPLACE_EXISTING);
@@ -103,8 +105,8 @@ class KnowledgeModelClient {
     }
 
     record BatchVectors(List<String> vectors) {}
-    record Hit(long id, String sourceTitle, String content, double score) {}
-    record SearchHits(List<Hit> hits) {}
+    record Hit(long id, String sourceTitle, String content, double score, Long documentId, boolean passedThreshold) {}
+    record SearchHits(List<Hit> hits, double threshold) {}
 
     private Map<String, Object> chunkBody(ChunkRequest chunk) {
         return Map.of("source_title", chunk.sourceTitle().strip(), "content", chunk.content().strip(),
@@ -131,10 +133,22 @@ class KnowledgeModelClient {
                     try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(response.getBody(),
                             java.nio.charset.StandardCharsets.UTF_8))) {
                         String name = "", line;
+                        var payload = new StringBuilder();
                         while (!Thread.currentThread().isInterrupted() && (line = reader.readLine()) != null) {
-                            if (line.startsWith("event: ")) name = line.substring(7);
-                            if (!line.startsWith("data: ")) continue;
-                            JsonNode data = json.readTree(line.substring(6));
+                            if (!line.isEmpty()) {
+                                if (line.startsWith("event:")) name=line.substring(6).strip();
+                                if (line.startsWith("data:")) {
+                                    if (!payload.isEmpty()) payload.append('\n');
+                                    payload.append(line.substring(line.startsWith("data: ")?6:5));
+                                }
+                                continue;
+                            }
+                            if (payload.isEmpty() || !List.of("stage","delta","done","error").contains(name)) {
+                                name="";
+                                payload.setLength(0);
+                                continue;
+                            }
+                            JsonNode data = json.readTree(payload.toString());
                             switch (name) {
                                 case "stage" -> { if (!"profile".equals(data.path("phase").asText())) events.accept(name,data); }
                                 case "delta" -> events.accept(name,data);
@@ -142,6 +156,8 @@ class KnowledgeModelClient {
                                 case "error" -> throw unavailable(data.path("message").asText("本地问答服务暂不可用"));
                                 default -> { }
                             }
+                            name="";
+                            payload.setLength(0);
                         }
                     }
                     throw unavailable("问答流提前结束");

@@ -26,7 +26,11 @@ public class AgronomyTelemetry {
     public record Reading(String metric, double value, String source, Instant time) {}
 
     public List<Reading> soil(long fieldId, Instant start, Instant end) {
-        return read(fieldId, List.of("soil_moisture_vwc_pct", "soil_temp_c"), null, start, end, "1h")
+        return soil(fieldId,start,end,"1h");
+    }
+
+    public List<Reading> soil(long fieldId, Instant start, Instant end, String interval) {
+        return read(fieldId, List.of("soil_moisture_vwc_pct", "soil_temp_c"), null, start, end, interval)
                 .stream().map(row -> new Reading(row.metric(), row.value(), row.source(), row.time())).toList();
     }
 
@@ -34,8 +38,7 @@ public class AgronomyTelemetry {
         var days = weather(fieldId, sow.atStartOfDay(zone).toInstant(), today.atStartOfDay(zone).toInstant(), "1h").stream()
                 .collect(Collectors.groupingBy(row -> row.time().atZone(zone).toLocalDate(),
                         Collectors.averagingDouble(IotInflux.Row::value)));
-        if (days.isEmpty() || days.size() != ChronoUnit.DAYS.between(sow, today)) return null;
-        return days.values().stream().mapToDouble(temperature -> Math.max(0, temperature - 12)).sum();
+        return accumulatedGdd(days,sow,today);
     }
 
     public Map<Long, Double> gddBatch(Map<Long, LocalDate> sowDates, LocalDate today, ZoneId zone) {
@@ -56,15 +59,43 @@ public class AgronomyTelemetry {
                                     Collectors.averagingDouble(IotInflux.Row::value))));
             Map<Long, Double> result = new HashMap<>();
             daily.forEach((id, days) -> {
-                if (days.size() == ChronoUnit.DAYS.between(sowDates.get(id), today)) {
-                    result.put(id, days.values().stream().mapToDouble(temp -> Math.max(0, temp - 12)).sum());
-                }
+                Double value=accumulatedGdd(days,sowDates.get(id),today);
+                if (value!=null) result.put(id,value);
             });
             return result;
         } catch (ResponseStatusException error) {
             if (error.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE) throw error;
             return Map.of();
         }
+    }
+
+    static Double accumulatedGdd(Map<LocalDate,Double> daily, LocalDate sow, LocalDate today) {
+        long expected=ChronoUnit.DAYS.between(sow,today);
+        if (expected<=0) return null;
+        var measured=new java.util.TreeMap<LocalDate,Double>();
+        daily.forEach((date,value) -> {
+            if (!date.isBefore(sow) && date.isBefore(today) && value!=null && Double.isFinite(value)) {
+                measured.put(date,value);
+            }
+        });
+        if (measured.size()*100L<expected*85L) return null;
+        double total=0;
+        for (var date=sow; date.isBefore(today); date=date.plusDays(1)) {
+            Double value=measured.get(date);
+            if (value==null) {
+                var before=measured.lowerEntry(date);
+                var after=measured.higherEntry(date);
+                if (before==null) value=after.getValue();
+                else if (after==null) value=before.getValue();
+                else {
+                    double fraction=(double)ChronoUnit.DAYS.between(before.getKey(),date)
+                            /ChronoUnit.DAYS.between(before.getKey(),after.getKey());
+                    value=before.getValue()+fraction*(after.getValue()-before.getValue());
+                }
+            }
+            total+=Math.max(0,value-12);
+        }
+        return total;
     }
 
     public Reading latestWeather(long id, Instant now) {

@@ -36,7 +36,7 @@ public final class PatrolDeviceRequests {
             @NotBlank @Size(max = 4000) String description, @Size(max = 80) String operatorName,
             Instant startedAt, Instant completedAt, Instant nextMaintenanceAt,
             @Pattern(regexp="low|normal|high|urgent") String priority,@Size(max=100) String assignedTo,
-            Instant dueAt,@Size(max=4000) String resolution) {}
+            Instant dueAt,@Size(max=4000) String resolution,boolean syncDeviceMaintenance) {}
 
     record Maintenance(long id, long deviceId, String maintenanceType, String status, String description,
             String operatorName, Instant startedAt, Instant completedAt, Instant nextMaintenanceAt, Instant createdAt,

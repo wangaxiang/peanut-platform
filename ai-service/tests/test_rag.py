@@ -46,6 +46,8 @@ class AnswerTest(TestCase):
             self.assertIn("田间手册", prompt)
             self.assertLess(prompt.index("田间手册"), prompt.index("地块观测数据"))
             self.assertEqual(response.sources, [3])
+            self.assertEqual(response.answer, "请观察近期墒情[1]。")
+            self.assertTrue(response.grounded)
 
     def test_field_context_can_answer_without_vector_matches(self):
         with patch.object(main, "retrieve", return_value=[]), patch.object(main, "ollama") as model:
@@ -133,13 +135,13 @@ class AnswerTest(TestCase):
                              ["event: stage"] * 4 + ["event: delta"] * 2 + ["event: sources", "event: done"])
             self.assertIn("命中 2 条", frames[2])
             self.assertIn("data: [7]", frames[-2])
-            self.assertIn("先复核墒情。", frames[-1])
+            self.assertIn("先复核墒情[1]。", frames[-1])
             self.assertFalse(json.loads(frames[-1].splitlines()[1][6:])["truncated"])
             self.assertTrue(model.return_value.chat.call_args.kwargs["stream"])
 
     def test_length_limit_never_returns_an_unfinished_sowing_date(self):
         cases = [
-            ("length", "播种前先看地温【资料 1】。建议在5月1", "播种前先看地温。", [1]),
+            ("length", "播种前先看地温【资料 1】。建议在5月1", "播种前先看地温[1]。", [1]),
             ("length", "建议在5月1", "本次回答未能完整生成。请缩小问题范围后再试。", []),
             ("length", "", "本次回答未能完整生成。请缩小问题范围后再试。", []),
             ("stop", "建议在5月上旬播种。", "建议在5月上旬播种。", []),
@@ -171,7 +173,7 @@ class AnswerTest(TestCase):
     def test_length_limit_keeps_english_sentence_and_its_citation(self):
         result = main.finish_answer('5. "Check the seed label."【资料 1】\n6. Review the',
                                     "length", [(3, "手册", "正文")], False)
-        self.assertEqual(result.answer, '5. "Check the seed label."')
+        self.assertEqual(result.answer, '5. "Check the seed label."[1]')
         self.assertEqual(result.sources, [3])
 
     def test_stream_done_replaces_unfinished_delta_and_reports_length(self):
@@ -184,7 +186,21 @@ class AnswerTest(TestCase):
             frames = list(main.stream_answer(main.QARequest(question="如何选择花生品种？")))
         self.assertIn("6. 品种抗逆性", frames[-3])
         self.assertEqual(json.loads(frames[-1].splitlines()[1][6:]),
-                         {"answer": "5. 核对当地试验结果。", "sources": [], "truncated": True})
+                         {"answer": "5. 核对当地试验结果。", "sources": [], "truncated": True, "grounded": False})
+
+    def test_renumbers_repeated_chunk_ids_and_drops_invalid_references(self):
+        result = main.finish_answer("先核标签【资料 3】。再核播期【资料 1】【资料 2】【资料 99】。",
+                                    "stop", [(3, "共用文档", "播期"), (7, "共用文档", "标签"), (7, "共用文档", "标签")], False)
+        self.assertEqual(result.sources, [7, 3])
+        self.assertEqual(result.answer, "先核标签[1]。再核播期[2][1]。")
+
+    def test_uses_variety_and_stage_for_initial_retrieval(self):
+        request = main.QARequest(question="如何评估戊唑醇?", field_id=7,
+            field_context={"品种":{"值":"花育25号"},"生育期":{"值":"花针期"}})
+        with patch.object(main, "retrieve", return_value=[]) as retrieve:
+            main.passages_for(request)
+            retrieve.assert_called_once_with(request.question,"花育25号","花针期")
+        self.assertIn("戊唑醇", main.keywords_for(request.question,"花育25号"))
 
     def test_continuation_retrieves_original_topic_and_keeps_latest_answer_tail(self):
         topic = "如何选择适宜的花生品种？"
@@ -225,6 +241,12 @@ class PgvectorTest(TestCase):
                 self.assertEqual(edited.status_code, 200)
                 self.assertNotIn(first["chunk_id"], [row[0] for row in main.retrieve("花针期")])
                 self.assertIn(first["chunk_id"], [row[0] for row in main.retrieve("成熟期")])
+                result = client.post("/retrieve", json={"question": "花针期"}).json()
+                self.assertEqual(result["threshold"], 0.46)
+                self.assertFalse(next(hit for hit in result["hits"] if hit["id"] == first["chunk_id"])["passedThreshold"])
+                with closing(main.database()) as connection, connection, connection.cursor() as cursor:
+                    cursor.execute("UPDATE knowledge_chunk SET enabled=false WHERE id=%s",(first["chunk_id"],))
+                self.assertNotIn(first["chunk_id"], [row[0] for row in main.retrieve("成熟期")])
                 self.assertEqual(client.put("/embed/9223372036854775807", json={"content": "成熟期管理"}).status_code, 404)
             finally:
                 with closing(main.database()) as connection, connection, connection.cursor() as cursor:

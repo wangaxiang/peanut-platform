@@ -44,7 +44,9 @@
 .device-workbench .device-stat-grid { margin:0; }
 .device-workbench .iot-registry { display:grid; gap:12px; }
 .device-workbench .iot-registry-head { padding:14px 16px 0; margin:0; flex-wrap:wrap; }
-.device-workbench .iot-registry-meta { display:flex; align-items:center; gap:14px; }
+.device-workbench .iot-registry-meta { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; min-width:0; }
+.device-workbench .iot-registry-meta .el-switch { flex:none; min-width:max-content; }
+.device-workbench .iot-registry-head .workbench-tabs { flex-wrap:wrap; }
 .device-workbench .device-action-cell { white-space:nowrap; }
 .device-workbench .device-table-actions { display:inline-flex; align-items:center; flex-wrap:nowrap; gap:10px; }
 .device-workbench .action-pill { display:inline-flex; align-items:center; padding:4px 10px; border-radius:999px; border:1px solid transparent; font:inherit; font-size:.82rem; font-weight:650; cursor:pointer; white-space:nowrap; transition:transform 130ms ease, background 130ms ease; }
@@ -96,8 +98,8 @@
 .dashboard-map-legend { display:flex; align-items:center; gap:6px; margin:6px 0; font-size:.85rem; color:#355645; }
 .dashboard-map-legend span { display:inline-block; width:10px;height:10px;border-radius:50%;background:#008353; }
 .dashboard-map-legend .sim-dot { background:#7c3aed; margin-left:8px; }
-.iot-map-marker[data-access="real"] { background:#087754; border-color:#bcead2; color:#fff; }
-.iot-map-marker[data-access="simulated"] { background:#702aca; border-color:#eedbff; color:#fff; }
+.iot-map-marker[data-access="real"]:not([data-online="false"]) { background:#087754; border-color:#bcead2; color:#fff; }
+.iot-map-marker[data-access="simulated"]:not([data-online="false"]) { background:#702aca; border-color:#eedbff; color:#fff; }
 .dashboard-workbench .ops-split { gap:16px; grid-template-columns:minmax(0,1.7fr) minmax(270px,1fr); }
 .dashboard-workbench .iot-location-canvas { min-height:430px; }
 .analytics-workbench .monitor-page { min-height:0; padding:0 0 16px; }
@@ -147,7 +149,6 @@
 .bp-grid .workbench-hero a { color:#154d36; }
 .bp-grid .knowledge-heading a { color:inherit; }
 .bp-grid a:hover { text-decoration:none; }
-:root { --el-color-primary:#156144; --el-color-primary-light-3:#4b8b72; --el-color-primary-light-5:#77aa96; --el-color-primary-light-9:#eaf5ef; --el-color-primary-dark-2:#104d36; }
 .el-button--primary { --el-button-bg-color:#156144; --el-button-border-color:#156144; }
 .device-workbench .device-stat-grid > div { border-top:1px solid #e5ece8; display:grid; grid-template-columns:38px 1fr; align-items:center; gap:2px 10px; padding:8px 12px; min-height:58px; }
 .device-stat-grid .device-stat-icon { grid-row:span 2; display:grid; place-items:center; border-radius:10px; width:36px; height:36px; background:#eaf4ee; color:#156144; }
@@ -211,8 +212,16 @@
 @media(prefers-reduced-motion:reduce) { .agronomy-experts button { transition:none; } }
 .agronomy-options .el-input-number .el-input__wrapper { padding-inline:10px; box-shadow:0 0 0 1px var(--el-border-color) inset; }
 .agronomy-options .el-input-number .el-input__inner { border:0; box-shadow:none; background:transparent; }
-.ops-metrics li { position:relative; padding-right:76px; }
-.ops-metrics li .bp-simulation, .ops-metrics li .bp-simulation-badge, .ops-metrics li .bp-badge { position:absolute; right:0; top:2px; width:max-content; max-width:fit-content; }
+.ops-metrics li .environment-metric-label { color:var(--botanical-ink); font-weight:650; }
+.ops-metrics li .bp-simulation { display:inline-flex; justify-self:start; width:fit-content; }
+.ops-metrics li > a { display:inline-flex; width:fit-content; font-size:.82rem; min-height:24px; align-items:center; }
+.knowledge-field-status { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; padding:6px 12px;
+  background:var(--botanical-card); border:1px solid var(--botanical-line); border-radius:var(--botanical-radius); }
+.ndvi-actions { margin-top:10px; }
+.ndvi-actions a,.alert-actions a { display:inline-flex; align-items:center; min-height:32px; color:var(--botanical-green); }
+@media (pointer:coarse) {
+  .ndvi-actions a,.alert-actions a,.ops-metrics li > a { min-height:44px; }
+}
 .latest-packet { list-style:none; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; padding:0; margin:0; }
 .latest-packet li { display:grid; gap:2px; border-radius:9px; background:#f1f7f3; padding:7px 9px; }
 .latest-packet li span,.latest-packet small { font-size:.8rem; color:#4e6758; }

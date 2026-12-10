@@ -92,10 +92,17 @@ class SimulatorService {
     }
 
     List<Entry> list(IotAccess.Actor actor) {
-        return jdbc.sql("SELECT device_id FROM iot_simulator_profile ORDER BY device_id DESC")
-                .query(Long.class).list().stream().map(devices::get)
-                .filter(device -> actor.fields()==null || actor.fields().contains(device.fieldId()))
-                .map(device -> entry(device,profile(device.id(),false))).toList();
+        var fields=actor.fields();
+        if (fields!=null && fields.isEmpty()) return List.of();
+        var query=jdbc.sql("SELECT s.* FROM iot_simulator_profile s JOIN patrol_device d ON d.id=s.device_id "
+                +(fields==null?"":" WHERE d.field_id IN (:fields) ")+" ORDER BY s.device_id DESC");
+        if (fields!=null) query.param("fields",fields);
+        var profiles=query.query(this::profileRow).list();
+        var registry=devices.getAll(profiles.stream().map(Profile::deviceId).toList()).stream()
+                .filter(device->"simulated".equals(device.accessMode()) && (fields==null || fields.contains(device.fieldId())))
+                .collect(java.util.stream.Collectors.toMap(PatrolDevice::id,java.util.function.Function.identity()));
+        return profiles.stream().filter(item->registry.containsKey(item.deviceId()))
+                .map(item->entry(registry.get(item.deviceId()),item)).toList();
     }
 
     List<IotCatalog.DeviceType> templates() {
@@ -292,11 +299,15 @@ class SimulatorService {
 
     Profile profile(long id,boolean lock) {
         return jdbc.sql("SELECT * FROM iot_simulator_profile WHERE device_id=:id" + (lock?" FOR UPDATE":""))
-                .param("id",id).query((rs,n) -> new Profile(id,rs.getString("scenario_code"),rs.getString("simulator_status"),
-                        rs.getInt("sample_interval_seconds"),rs.getLong("random_seed"),catalog.json(rs.getString("config")),
-                        instant(rs.getObject("last_generated_at",OffsetDateTime.class)),instant(rs.getObject("next_sample_at",OffsetDateTime.class)),
-                        rs.getObject("run_id",UUID.class),rs.getLong("sequence_no"),rs.getLong("scenario_step")))
+                .param("id",id).query(this::profileRow)
                 .optional().orElseThrow(() -> IotCatalog.bad("设备没有模拟配置"));
+    }
+
+    private Profile profileRow(java.sql.ResultSet rs,int row) throws java.sql.SQLException {
+        return new Profile(rs.getLong("device_id"),rs.getString("scenario_code"),rs.getString("simulator_status"),
+                rs.getInt("sample_interval_seconds"),rs.getLong("random_seed"),catalog.json(rs.getString("config")),
+                instant(rs.getObject("last_generated_at",OffsetDateTime.class)),instant(rs.getObject("next_sample_at",OffsetDateTime.class)),
+                rs.getObject("run_id",UUID.class),rs.getLong("sequence_no"),rs.getLong("scenario_step"));
     }
 
     @Scheduled(fixedDelayString="${iot.simulator-tick-ms:1000}")
@@ -371,8 +382,9 @@ class SimulatorService {
     }
 
     static double baseline(String code,JsonNode tuning,Double capacity) {
+        if (tuning.path("baseline").isNumber()) return tuning.get("baseline").doubleValue();
         if ("soil_moisture_vwc_pct".equals(code) && capacity!=null) return Math.round(capacity*7.2)/10.0;
-        return tuning.path("baseline").asDouble(BASELINES.getOrDefault(code,20d));
+        return BASELINES.getOrDefault(code,20d);
     }
 
     double value(IotCatalog.Metric metric,Profile p) { return value(metric,p,null); }

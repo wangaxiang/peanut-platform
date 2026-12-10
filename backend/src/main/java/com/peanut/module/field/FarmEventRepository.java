@@ -8,4 +8,6 @@ public interface FarmEventRepository extends JpaRepository<FarmEvent, Long> {
     java.util.Optional<FarmEvent> findByFieldIdAndId(long fieldId, long id);
 
     Page<FarmEvent> findByFieldId(long fieldId, Pageable pageable);
+
+    java.util.Optional<FarmEvent> findFirstByFieldIdAndEventTypeOrderByEventDateDescIdDesc(long fieldId, FarmEventType type);
 }

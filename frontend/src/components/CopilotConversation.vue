@@ -7,7 +7,7 @@ import { stageQuestions, useKnowledgeConversation } from '../composables/useKnow
 const props = defineProps({ field: Object, route: String, draft: Object })
 const timeline = ref(null)
 const questionInput = ref(null)
-const {question,turns,pending,send,continueAnswer,stop,reset}=useKnowledgeConversation(()=>props.field?.id??null,timeline)
+const {question,turns,pending,send,continueAnswer,stop,reset,retry,keyboardSend}=useKnowledgeConversation(()=>props.field?.id??null,timeline)
 const routePrompts = {
   '#/fields': ['根据近期天气和墒情，这块田接下来应优先做什么？','如何检查当前地块播种和出苗情况？'],
   '#/patrol/overview': ['哪些实时监测指标值得优先巡查？','如何区分异常读数和真实农情变化？'],
@@ -34,12 +34,12 @@ function scrollShortcuts(event) {
   strip.scrollLeft += event.deltaY * unit
   if (strip.scrollLeft !== previous) event.preventDefault()
 }
-watch([() => props.field?.id, () => props.draft], async ([fieldId, draft], [previousFieldId, previousDraft]) => {
+watch([() => props.field?.id??null, () => props.draft], async ([fieldId, draft], [previousFieldId, previousDraft]) => {
   if (fieldId !== previousFieldId) reset()
-  if (!draft || draft === previousDraft || draft.fieldId !== fieldId) return
+  if (!draft || draft === previousDraft || (draft.fieldId??null)!==fieldId) return
   question.value = draft.text
   await nextTick()
-  if (props.draft === draft && props.field?.id === fieldId) questionInput.value?.focus()
+  if (props.draft === draft && (props.field?.id??null)===fieldId) questionInput.value?.focus()
 }, { flush: 'post' })
 </script>
 
@@ -64,9 +64,12 @@ watch([() => props.field?.id, () => props.draft], async ([fieldId, draft], [prev
           <span v-if="turn.hits!=null">命中 {{ turn.hits }} 条</span>
         </p>
         <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id"
+          :grounded="turn.grounded" :streaming="turn.pending" :field-id="field?.id" :area-mu="field?.areaMu==null?undefined:Number(field.areaMu)"
+          event-host="#copilot-drawer" :field-name="field?.name"
           :truncated="turn.truncated" :continuing-disabled="pending" @continue="continueAnswer(index)" />
         <p v-if="turn.stopped" role="status">已停止生成</p>
         <p v-if="turn.error" class="copilot-error" role="alert">{{ turn.error }}</p>
+        <el-button v-if="turn.error||turn.stopped" link type="primary" :disabled="pending" @click="retry(index)">重试</el-button>
       </div>
     </article>
   </div>
@@ -74,7 +77,8 @@ watch([() => props.field?.id, () => props.draft], async ([fieldId, draft], [prev
     <button v-for="prompt in prompts" :key="prompt" type="button" :disabled="!!pending" @click="send(prompt)">{{ prompt }}</button>
   </div>
   <form class="copilot-composer" @submit.prevent="send()">
-    <el-input ref="questionInput" v-model="question" aria-label="向农艺副驾驶提问" placeholder="输入你想了解的种植问题" maxlength="2000" />
+    <el-input ref="questionInput" v-model="question" type="textarea" :autosize="{minRows:1,maxRows:5}"
+      aria-label="向农艺副驾驶提问" placeholder="输入你想了解的种植问题" maxlength="2000" @keydown.enter="keyboardSend" />
     <el-button v-if="pending" @click="stop">停止生成</el-button>
     <button v-else class="copilot-send" type="submit" aria-label="发送提问" :disabled="!question.trim()"><Position aria-hidden="true" /></button>
   </form>

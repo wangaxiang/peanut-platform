@@ -44,9 +44,9 @@ class PestMigrationTest {
                     .containsEntry("image_url", "old-image").containsEntry("severity", "low")
                     .containsEntry("handling_status", "pending").containsEntry("is_simulated", false)
                     .containsEntry("expert_status", "unreviewed").containsEntry("location_lat", null);
-            var latest = Flyway.configure().dataSource(source).load();
-            assertThat(latest.migrate().migrationsExecuted).isEqualTo(1);
-            latest.validate();
+            var enhancements = Flyway.configure().dataSource(source).target("15").load();
+            assertThat(enhancements.migrate().migrationsExecuted).isEqualTo(1);
+            enhancements.validate();
             assertThat(jdbc.queryForList(history).subList(0, 14)).isEqualTo(after);
             assertThat(jdbc.queryForMap("""
                     SELECT image_url, env_snapshot, fusion_result, suspected_detections::text AS suspected,

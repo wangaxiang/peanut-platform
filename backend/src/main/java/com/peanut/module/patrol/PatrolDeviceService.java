@@ -71,6 +71,10 @@ public class PatrolDeviceService {
         return devices.find(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "设备不存在"));
     }
 
+    public List<PatrolDevice> getAll(List<Long> ids) {
+        return devices.findAll(ids);
+    }
+
     @Transactional
     public PatrolDevice create(DeviceInput input, String actor) {
         devices.lockRegistry();
@@ -209,7 +213,11 @@ public class PatrolDeviceService {
         devices.lockRegistry();
         var device=get(id);
         actor.checkField(device.fieldId());
+        if ("simulated".equals(device.accessMode())) actor.require(IotAccess.Role.ADMIN);
         mutable(device);
+        if (input.syncDeviceMaintenance() && !"in_progress".equals(input.status())) {
+            throw bad("仅进行中的工单可同步设备维护状态");
+        }
         var previous=order==null?null:devices.maintenanceById(order);
         if (previous!=null) {
             if(previous.deviceId()!=id) throw bad("工单与设备不匹配");
@@ -242,6 +250,9 @@ public class PatrolDeviceService {
             next=completed.plus(device.maintenanceIntervalDays(),java.time.temporal.ChronoUnit.DAYS);
         }
         var work=devices.saveMaintenance(id,order,input,start,completed,next);
+        if (input.syncDeviceMaintenance() && !"maintenance".equals(device.status())) {
+            setStatus(id,"maintenance",actor.name());
+        }
         var audit=json.createObjectNode().put("workOrderId",work.id()).put("status",work.status()).put("priority",work.priority());
         if (previous!=null) audit.put("previousStatus",previous.status());
         catalog.event(id,device.fieldId(),order==null?"maintenance_created":"maintenance_updated",
@@ -255,7 +266,7 @@ public class PatrolDeviceService {
         if ("simulated".equals(get(id).accessMode())) actor.require(IotAccess.Role.ADMIN);
         Instant now=Instant.now();
         return saveMaintenance(id,null,new MaintenanceInput("inspection","completed","例行巡检清洁",
-                actor.name(),now,now,null,"normal",null,null,"完成外观检查、清洁及连接状态复核"),actor);
+                actor.name(),now,now,null,"normal",null,null,"完成外观检查、清洁及连接状态复核",false),actor);
     }
 
     @org.springframework.scheduling.annotation.Scheduled(initialDelay=5000,fixedDelay=3600000)

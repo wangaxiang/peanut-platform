@@ -13,12 +13,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.peanut.module.patrol.PatrolDeviceService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/patrol/devices")
@@ -29,7 +31,7 @@ class DeviceOperationsController {
                  @jakarta.validation.constraints.Positive Long groupId,
                  @jakarta.validation.constraints.Size(max=20)
                  List<@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=40) String> tags,
-                 @jakarta.validation.constraints.Pattern(regexp="retire|purge_simulated") String action) {}
+                 @jakarta.validation.constraints.Pattern(regexp="enable|disable|retire|purge_simulated") String action) {}
     private final DeviceCsv csv;
     private final IotAccess access;
     private final PatrolDeviceService devices;
@@ -48,6 +50,13 @@ class DeviceOperationsController {
         this.catalog=catalog;
         this.jdbc=jdbc;
         this.json=json;
+    }
+
+    @GetMapping("/import/template")
+    ResponseEntity<String> csvTemplate(HttpServletRequest request) {
+        operator(request);
+        return ResponseEntity.ok().contentType(MediaType.valueOf("text/csv;charset=UTF-8"))
+                .header("Content-Disposition","attachment; filename=peanut-device-template.csv").body(csv.template());
     }
 
     @Transactional
@@ -120,7 +129,8 @@ class DeviceOperationsController {
 
     @Transactional
     @PostMapping("/{id}/credentials/rotate")
-    public ResponseEntity<ApiResult<Map<String,String>>> rotate(HttpServletRequest request,@PathVariable long id)
+    public ResponseEntity<ApiResult<Map<String,String>>> rotate(HttpServletRequest request,@PathVariable long id,
+            @RequestParam(defaultValue="false") boolean initialOnly)
             throws java.security.GeneralSecurityException {
         var actor=access.actor(request);
         actor.require(IotAccess.Role.ADMIN);
@@ -128,6 +138,9 @@ class DeviceOperationsController {
         actor.checkField(device.fieldId());
         if (!"real".equals(device.accessMode()) || "retired".equals(device.status())) throw IotCatalog.bad("凭证仅适用于未退役的真实设备");
         jdbc.sql("SELECT id FROM patrol_device WHERE id=:id FOR UPDATE").param("id",id).query(Long.class).single();
+        if (initialOnly && hasCredential(id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"设备已有有效凭证，请重新读取接入配置");
+        }
         byte[] password=new byte[32],salt=new byte[16];
         var secure=new SecureRandom();
         secure.nextBytes(password);
@@ -150,15 +163,15 @@ class DeviceOperationsController {
                 .body(ApiResult.ok(Map.of("deviceSn",device.deviceSn(),"secret",secret,"state","pending_broker_provisioning")));
     }
 
-    @Transactional
-    @PostMapping("/{id}/connection")
-    public ResponseEntity<ApiResult<Connection>> connection(HttpServletRequest request,@PathVariable long id)
-            throws java.security.GeneralSecurityException {
+    @GetMapping("/{id}/connection")
+    public ResponseEntity<ApiResult<Connection>> connection(HttpServletRequest request,@PathVariable long id) {
+        var actor=access.actor(request);
+        actor.require(IotAccess.Role.ADMIN);
         var device=devices.get(id);
-        if (!"active".equals(device.status()) || !"mqtt".equals(device.protocol())) {
-            throw IotCatalog.bad("请选择已启用的 MQTT 设备");
+        actor.checkField(device.fieldId());
+        if (!"real".equals(device.accessMode()) || !"active".equals(device.status()) || !"mqtt".equals(device.protocol())) {
+            throw IotCatalog.bad("请选择已启用的实机 MQTT 设备");
         }
-        var rotated=rotate(request,id).getBody().data();
         String sn=device.deviceSn();
         var metrics=new java.util.LinkedHashMap<String,Double>();
         var units=new java.util.LinkedHashMap<String,String>();
@@ -180,14 +193,19 @@ class DeviceOperationsController {
             metrics.put(metric.code(),sample);
             units.put(metric.code(),metric.canonicalUnit());
         }
-        Map<String,Object> payload=Map.of("deviceSn",sn,"credential",rotated.get("secret"),
+        Map<String,Object> payload=Map.of("deviceSn",sn,"credential","<设备密钥>",
                 "messageId",UUID.randomUUID().toString(),"metrics",metrics,"units",units);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(new Connection(
-                mqttHost.isBlank()?request.getServerName():mqttHost,mqttPort,"peanut-device-"+sn,sn,rotated.get("secret"),
+                mqttHost.isBlank()?request.getServerName():mqttHost,mqttPort,"peanut-device-"+sn,sn,hasCredential(id),
                 "iot/"+sn+"/telemetry","iot/"+sn+"/status",payload)));
     }
 
-    record Connection(String host,int port,String clientId,String username,String secret,
+    private boolean hasCredential(long id) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM iot_device_credential WHERE device_id=:id AND enabled)")
+                .param("id",id).query(Boolean.class).single();
+    }
+
+    record Connection(String host,int port,String clientId,String username,boolean hasCredential,
             String telemetryTopic,String statusTopic,Map<String,Object> example) {}
 
     private IotAccess.Actor operator(HttpServletRequest request) {

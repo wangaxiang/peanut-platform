@@ -225,7 +225,7 @@ class PestWorkbenchPostgisTest {
             long agreedId = agreed.required("id").asLong();
             http.perform(get("/api/pest/detections/{id}", agreedId).header("Authorization", admin))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.agronomicCheck.status").value("caution"))
-                    .andExpect(jsonPath("$.data.agronomicCheck.stage").value("苗期"))
+                    .andExpect(jsonPath("$.data.agronomicCheck.stage").value("出苗期"))
                     .andExpect(jsonPath("$.data.agronomicCheck.summary").value(org.hamcrest.Matchers.containsString("偏早")));
             review(agreedId, admin, "agreed", null);
 
@@ -457,7 +457,7 @@ class PestWorkbenchPostgisTest {
             assertThat(sent.size()).isEqualTo(3);
             var env = sent.required("envSnapshot");
             assertThat(env.path("capturedAt").asText()).isEqualTo(capture.toString());
-            assertThat(env.path("growthStage").asText()).isEqualTo("苗期");
+            assertThat(env.path("growthStage").asText()).isEqualTo("出苗期");
             assertThat(env.path("leafWetnessPct").asDouble()).isEqualTo(82);
             assertThat(env.path("sensorAgeMinutes").path("leafWetnessPct").asDouble())
                     .isCloseTo(5, org.assertj.core.data.Offset.offset(.02));
@@ -467,7 +467,7 @@ class PestWorkbenchPostgisTest {
             jdbc.update("UPDATE field SET sow_date=current_date-90 WHERE id=?", field);
             jdbc.update("UPDATE patrol_device SET latest_metrics='{}' WHERE id=?", device);
             http.perform(get("/api/pest/detections/" + id).header("Authorization", authorization))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.envSnapshot.growthStage").value("苗期"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.envSnapshot.growthStage").value("出苗期"))
                     .andExpect(jsonPath("$.data.envSnapshot.leafWetnessPct").value(82.0))
                     .andExpect(jsonPath("$.data.fusionResult.fusionMode").value("bayesian_prior"))
                     .andExpect(jsonPath("$.data.inferenceEngine").value("onnxruntime"))

@@ -36,8 +36,10 @@ class PatrolDeviceController {
     }
 
     @GetMapping("/api/patrol/devices/stats")
-    ApiResult<Map<String,Object>> stats(HttpServletRequest request) {
-        return ApiResult.ok(devices.stats(access.actor(request).fields()));
+    ApiResult<Map<String,Object>> stats(@RequestParam(required=false) Long fieldId, HttpServletRequest request) {
+        var actor=access.actor(request);
+        if (fieldId!=null) actor.checkField(fieldId);
+        return ApiResult.ok(devices.stats(fieldId==null?actor.fields():java.util.List.of(fieldId)));
     }
 
     @GetMapping("/api/patrol/devices/{id}")
@@ -112,13 +114,6 @@ class PatrolDeviceController {
         return ApiResult.ok(null);
     }
 
-    @PostMapping("/api/patrol/devices/batch-lifecycle")
-    ApiResult<Map<String,Integer>> batchLifecycle(@Valid @RequestBody BatchLifecycle input, HttpServletRequest request) {
-        var actor = access.actor(request);
-        actor.require(Role.ADMIN);
-        return ApiResult.ok(Map.of("updated", devices.batchLifecycle(input.deviceIds(), input.action(), actor)));
-    }
-
     @GetMapping("/api/patrol/devices/{id}/maintenance")
     ApiResult<Page<Maintenance>> maintenance(@PathVariable long id, Pageable page, HttpServletRequest request) {
         authorized(request,id,Role.VIEWER);
@@ -157,8 +152,4 @@ class PatrolDeviceController {
     }
 
     record Retirement(@Size(max=1000) String reason, boolean unbindTasks) {}
-    record BatchLifecycle(@jakarta.validation.constraints.NotEmpty @Size(max=100)
-                          java.util.List<@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive Long> deviceIds,
-                          @jakarta.validation.constraints.NotBlank
-                          @jakarta.validation.constraints.Pattern(regexp="enable|disable|retire|purge") String action) {}
 }

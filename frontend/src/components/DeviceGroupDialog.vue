@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch } from 'vue'
-import { ElMessageBox } from 'element-plus'
+import { ElCheckbox, ElCheckboxGroup, ElMessageBox } from 'element-plus'
 import { getDevices } from '../api/devices'
 import { getGroups, removeGroup, saveGroup, setGroupMembers } from '../api/iot'
 import { requestMessage } from '../api/patrol'
@@ -66,9 +66,9 @@ async function remove(){
         <label for="group-search">搜索成员设备</label>
         <div class="iot-form-row"><el-input id="group-search" v-model="keyword" @keyup.enter.prevent="search" /><el-button @click="search">搜索</el-button></div>
         <fieldset class="iot-checkboxes"><legend>已选择 {{ form.deviceIds?.length || 0 }} 台</legend>
-          <label v-for="row in options" :key="row.id">
-            <input v-model="form.deviceIds" type="checkbox" :value="row.id">{{ row.deviceName }} · {{ row.deviceSn }}
-          </label>
+          <ElCheckboxGroup v-model="form.deviceIds">
+            <ElCheckbox v-for="row in options" :key="row.id" :value="row.id">{{ row.deviceName }} · {{ row.deviceSn }}</ElCheckbox>
+          </ElCheckboxGroup>
           <small v-if="!options.length">暂无可选择设备</small>
         </fieldset>
         <p v-if="error" role="alert" class="monitor-error">{{ error }}</p>

@@ -1,7 +1,7 @@
 import maplibre from 'maplibre-gl'
 
 function coordinates(row) {
-  if (row.lng == null || row.lat == null || row.lng === '' || row.lat === '') return null
+  if (!row || row.lng == null || row.lat == null || row.lng === '' || row.lat === '') return null
   const lng = Number(row.lng), lat = Number(row.lat)
   return Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) <= 180 && Math.abs(lat) <= 90 ? [lng, lat] : null
 }
@@ -23,11 +23,12 @@ function popup(title, lines, onChange, link) {
     card.append(anchor)
   }
   const instance = new maplibre.Popup({ offset: 18, maxWidth: '216px', className: 'pest-map-popup-shell' }).setDOMContent(card)
-  instance.on('open', () => onChange(instance, true))
-  instance.on('close', () => onChange(instance, false))
+  instance.on('open', () => onChange?.(instance, true))
+  instance.on('close', () => onChange?.(instance, false))
   return instance
 }
 export function addPestStressMarkers(map, rows, onChange) {
+  if (!map || !Array.isArray(rows)) return []
   const occupied = new Map()
   return rows.flatMap(row => {
     const point = coordinates(row)
@@ -63,10 +64,11 @@ function destination([lng, lat], bearing, meters) {
   return [lng + offset / rad, end / rad]
 }
 export function addPestSpread(map, sectors, onChange) {
+  if (!map || !Array.isArray(sectors)) return () => {}
   const source = 'pest-spread', fill = source + '-fill', border = source + '-border'
   const features = sectors.flatMap((row, index) => {
     const point = coordinates(row)
-    if (!point || ![row.centerAngle, row.angle, row.radiusMeters].every(Number.isFinite)) return []
+    if (!point || ![row.centerAngle, row.angle, row.radiusMeters].every(Number.isFinite) || row.radiusMeters<=0) return []
     const arc = Array.from({ length: 17 }, (_, step) => destination(point,
       row.centerAngle + row.angle * (step / 16 - 0.5), row.radiusMeters))
     return [{ type: 'Feature', properties: { index }, geometry: { type: 'Polygon', coordinates: [[point, ...arc, point]] } }]

@@ -57,7 +57,7 @@ class PatrolService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "地块不存在");
         }
         registry.lockRegistry();
-        devices.requireDrone(input.droneDeviceId(), input.fieldId(), input.requiresDock());
+        devices.requireDrone(input.droneDeviceId(), input.fieldId(), input.requiresDock(),false);
         return task(repository.insertTask(input, cron));
     }
 
@@ -97,7 +97,7 @@ class PatrolService {
         registry.lockRegistry();
         PatrolTask task = task(id);
         if ("active".equals(status)) {
-            devices.requireDrone(task.droneDeviceId(),task.fieldId(),task.requiresDock());
+            devices.requireDrone(task.droneDeviceId(),task.fieldId(),task.requiresDock(),false);
         }
         if (!repository.updateTask(id, status)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "巡田任务不存在");

@@ -19,16 +19,16 @@ class AlertRules {
     private static final String COLUMNS="""
             SELECT id,rule_name AS name,scope_type AS scope,device_id,device_type_code AS device_type,
               rule_type AS kind,metric_code AS metric,operator AS comparison,threshold_value AS threshold,
-              recovery_value AS recovery,duration_seconds,cooldown_seconds,severity,enabled
+              recovery_value AS recovery,duration_seconds,cooldown_seconds,severity,enabled,source_scope
             FROM iot_threshold_rule
             """;
     record Input(@NotBlank @Size(max=120) String name,@NotBlank String scope,Long deviceId,String deviceType,
             @NotBlank String kind,String metric,String comparison,Double threshold,Double recovery,
             @NotNull @Min(0) @Max(604800) Integer durationSeconds,@NotNull @Min(0) @Max(604800) Integer cooldownSeconds,
-            @NotBlank String severity,boolean enabled) {}
+            @NotBlank String severity,boolean enabled,String sourceScope) {}
     record Rule(long id,String name,String scope,Long deviceId,String deviceType,String kind,String metric,
             String comparison,Double threshold,Double recovery,int durationSeconds,int cooldownSeconds,
-            String severity,boolean enabled) {}
+            String severity,boolean enabled,String sourceScope) {}
 
     private final JdbcClient jdbc;
     private final IotCatalog catalog;
@@ -54,9 +54,9 @@ class AlertRules {
 
     List<Rule> matching(PatrolDevice device) {
         return jdbc.sql(COLUMNS+"""
-                WHERE enabled AND (scope_type='global' OR (scope_type='device_type' AND device_type_code=:type)
+                WHERE enabled AND source_scope=:source AND (scope_type='global' OR (scope_type='device_type' AND device_type_code=:type)
                     OR (scope_type='device' AND device_id=:id)) ORDER BY id FOR SHARE
-                """).param("type",device.deviceType()).param("id",device.id()).query(Rule.class).list();
+                """).param("source",device.accessMode()).param("type",device.deviceType()).param("id",device.id()).query(Rule.class).list();
     }
 
     Rule get(long id) {
@@ -71,6 +71,9 @@ class AlertRules {
                 || ("device_type".equals(input.scope()))!=(input.deviceType()!=null)) throw IotCatalog.bad("请选择生效对象");
         if (input.deviceType()!=null) catalog.type(input.deviceType());
         var device=input.deviceId()==null?null:devices.get(input.deviceId());
+        String source=input.sourceScope()==null?"real":input.sourceScope();
+        if (!List.of("real","simulated").contains(source)
+                || device!=null && !source.equals(device.accessMode())) throw IotCatalog.bad("规则来源须匹配设备接入方式");
         String metric=switch(input.kind()) {
             case "low_battery" -> "battery_pct";
             case "low_signal" -> "signal_strength_pct";
@@ -98,7 +101,7 @@ class AlertRules {
                 && (!finite(input.threshold()) || input.threshold()<1 || input.threshold()>604800)) throw IotCatalog.bad("超时秒数范围为 1 至 604800");
         return new Rule(id,input.name().strip(),input.scope(),input.deviceId(),input.deviceType(),input.kind(),metric,
                 numeric?comparison:null,numeric || "data_timeout".equals(input.kind())?input.threshold():null,input.recovery(),
-                input.durationSeconds(),input.cooldownSeconds(),input.severity(),input.enabled());
+                input.durationSeconds(),input.cooldownSeconds(),input.severity(),input.enabled(),source);
     }
 
     @Transactional
@@ -107,20 +110,20 @@ class AlertRules {
         var rule=validate(input,id==null?0:id);
         var sql=id==null?"""
                 INSERT INTO iot_threshold_rule(rule_name,scope_type,device_id,device_type_code,rule_type,metric_code,
-                  operator,threshold_value,recovery_value,duration_seconds,cooldown_seconds,severity,enabled)
-                VALUES (:name,:scope,:device,:type,:kind,:metric,:comparison,:threshold,:recovery,:duration,:cooldown,:severity,:enabled)
+                  operator,threshold_value,recovery_value,duration_seconds,cooldown_seconds,severity,enabled,source_scope)
+                VALUES (:name,:scope,:device,:type,:kind,:metric,:comparison,:threshold,:recovery,:duration,:cooldown,:severity,:enabled,:source)
                 RETURNING id
                 """:"""
                 UPDATE iot_threshold_rule SET rule_name=:name,scope_type=:scope,device_id=:device,device_type_code=:type,
                   rule_type=:kind,metric_code=:metric,operator=:comparison,threshold_value=:threshold,recovery_value=:recovery,
-                  duration_seconds=:duration,cooldown_seconds=:cooldown,severity=:severity,enabled=:enabled,updated_at=now()
+                  duration_seconds=:duration,cooldown_seconds=:cooldown,severity=:severity,enabled=:enabled,source_scope=:source,updated_at=now()
                 WHERE id=:id RETURNING id
                 """;
         var statement=jdbc.sql(sql).param("name",rule.name()).param("scope",rule.scope()).param("device",rule.deviceId())
                 .param("type",rule.deviceType()).param("kind",rule.kind()).param("metric",rule.metric())
                 .param("comparison",rule.comparison()).param("threshold",rule.threshold()).param("recovery",rule.recovery())
                 .param("duration",rule.durationSeconds()).param("cooldown",rule.cooldownSeconds())
-                .param("severity",rule.severity()).param("enabled",rule.enabled());
+                .param("severity",rule.severity()).param("enabled",rule.enabled()).param("source",rule.sourceScope());
         if (id!=null) statement.param("id",id);
         long saved=statement.query(Long.class).single();
         if (id!=null) resetPending(id);
@@ -144,7 +147,7 @@ class AlertRules {
     }
 
     static boolean matches(Rule rule,PatrolDevice device) {
-        return switch(rule.scope()) {
+        return rule.sourceScope().equals(device.accessMode()) && switch(rule.scope()) {
             case "device" -> rule.deviceId()!=null && rule.deviceId()==device.id();
             case "device_type" -> device.deviceType().equals(rule.deviceType());
             default -> true;

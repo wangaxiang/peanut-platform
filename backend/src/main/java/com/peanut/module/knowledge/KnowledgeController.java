@@ -106,6 +106,21 @@ class KnowledgeController {
         return ApiResult.ok(null);
     }
 
+    record Enabled(@jakarta.validation.constraints.NotNull Boolean enabled) {}
+
+    @PutMapping("/chunks/{id}/enabled")
+    ApiResult<Void> enabled(@PathVariable long id,@Valid @RequestBody Enabled input,HttpServletRequest request) {
+        requireAdmin(request);
+        knowledge.enabled(id,input.enabled());
+        return ApiResult.ok(null);
+    }
+
+    @PostMapping("/chunks/{id}/reembed")
+    ApiResult<Chunk> reembed(@PathVariable long id,HttpServletRequest request) {
+        requireAdmin(request);
+        return ApiResult.ok(knowledge.reembed(id));
+    }
+
     void requireAdmin(HttpServletRequest request) {
         var user = AuthHttp.user(request);
         if (user != null) {
@@ -122,7 +137,7 @@ class KnowledgeController {
     ApiResult<Answer> answer(@Valid @RequestBody Question question, HttpServletRequest request) {
         var user = AuthHttp.user(request);
         if (user != null && question.fieldId() != null) user.checkField(question.fieldId());
-        return ApiResult.ok(knowledge.answer(question));
+        return ApiResult.ok(knowledge.answer(question,user==null?null:user.id()));
     }
 
     @PostMapping(path="/qa/stream", produces=MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -134,7 +149,7 @@ class KnowledgeController {
         var task = new FutureTask<Void>(() -> {
             try {
                 send(emitter,"stage",Map.of("phase","profile","message","正在读取地块实时画像"));
-                var answer = knowledge.stream(question,(event,data) -> {
+                var answer = knowledge.stream(question,user==null?null:user.id(),(event,data) -> {
                     if (!live.get()) throw new java.util.concurrent.CancellationException();
                     send(emitter,event,data);
                 });
@@ -199,18 +214,18 @@ class KnowledgeController {
     @DeleteMapping("/qa/history/{id}")
     ApiResult<Void> deleteHistory(@PathVariable long id,HttpServletRequest request) {
         var user = AuthHttp.user(request);
-        if (user != null && "VIEWER".equals(user.role()))
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"当前账户不能删除问答历史");
-        knowledge.deleteHistory(id,AuthHttp.fields(request));
+        knowledge.deleteHistory(id,AuthHttp.fields(request),user==null?null:user.id());
         return ApiResult.ok(null);
     }
 
     @GetMapping("/qa/history")
     ApiResult<Page<Answer>> history(@RequestParam(required = false) Long fieldId,
-            @RequestParam(defaultValue = "") String keyword, Pageable page, HttpServletRequest request) {
+            @RequestParam(defaultValue = "") String keyword, @RequestParam(required=false) java.util.UUID sessionId,
+            @RequestParam(defaultValue="false") boolean grouped,@RequestParam(defaultValue="false") boolean unlinked,
+            Pageable page, HttpServletRequest request) {
         var user = AuthHttp.user(request);
-        if (user != null && user.scoped() && fieldId == null) return ApiResult.ok(Page.empty(page));
         if (user != null && fieldId != null) user.checkField(fieldId);
-        return ApiResult.ok(knowledge.history(fieldId, keyword, page));
+        return ApiResult.ok(knowledge.history(fieldId,keyword,page,user==null?null:user.id(),
+                AuthHttp.fields(request),sessionId,grouped,unlinked));
     }
 }

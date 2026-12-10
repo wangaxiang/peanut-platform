@@ -74,6 +74,79 @@ class KnowledgePostgisTest {
     private GrowthReportService reportService;
     @MockBean
     private KnowledgeModelClient model;
+    @Autowired
+    private FieldQuestionContext fieldContext;
+
+    @Test
+    void attributesLatestSoilRecordAndFiltersRejectedPestFindings() {
+        long field=addField(LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(40));
+        jdbc.update("""
+                INSERT INTO patrol_device(device_type,device_sn,device_name,field_id,latest_metrics)
+                VALUES ('soil_multi_sensor',?,'QA 墒情站',?,
+                  jsonb_build_object('soil_temp_c',jsonb_build_object('value',22.7,'quality','good',
+                    'timestamp',(now()-interval '30 hours')::text)))
+                ""","qa-"+java.util.UUID.randomUUID(),field);
+        jdbc.update("""
+                INSERT INTO pest_detection(field_id,source,image_url,detections,expert_status,expert_pest_name)
+                VALUES (?,'manual_upload','qa-confirmed','[{"name":"模型病名"}]','revised','专家病名'),
+                       (?,'manual_upload','qa-rejected','[{"name":"误报病名"}]','rejected',null)
+                """,field,field);
+        var result=json.valueToTree(fieldContext.load(field));
+        var soil=result.path("近7天土壤温度").get(0);
+        assertThat(soil.path("最新读数").asDouble()).isEqualTo(22.7);
+        assertThat(soil.path("时间").asText()).isNotEqualTo("暂无");
+        assertThat(soil.path("近24小时").asText()).isEqualTo("暂无");
+        assertThat(result.path("近期病虫害检出").toString()).contains("专家病名","revised")
+                .doesNotContain("误报病名","模型病名");
+    }
+
+    @Test
+    void groupsUnlinkedTurnsAndKeepsThemPrivateToTheirOwner() throws Exception {
+        String attribute=com.peanut.module.auth.AuthHttp.class.getName()+".user";
+        var owner=sessionUser();
+        var other=sessionUser();
+        var sessionId=java.util.UUID.randomUUID();
+        when(model.answer(any(),any())).thenReturn(new KnowledgeModels.ModelAnswer("先复核地块。",List.of(),false,false));
+        long id=0;
+        for(String question:List.of("先查播期","继续查品种")) {
+            var response=http.perform(post("/api/knowledge/qa").requestAttr(attribute,owner)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.createObjectNode().put("question",question).put("sessionId",sessionId.toString()).toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.sessionId").value(sessionId.toString())).andReturn();
+            id=json.readTree(response.getResponse().getContentAsString()).path("data").path("id").asLong();
+        }
+        http.perform(get("/api/knowledge/qa/history").param("grouped","true").param("unlinked","true").requestAttr(attribute,owner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1));
+        http.perform(get("/api/knowledge/qa/history").param("sessionId",sessionId.toString()).requestAttr(attribute,owner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(2));
+        http.perform(get("/api/knowledge/qa/history").param("sessionId",sessionId.toString()).requestAttr(attribute,other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+        http.perform(delete("/api/knowledge/qa/history/{id}",id).requestAttr(attribute,other)).andExpect(status().isNotFound());
+        http.perform(delete("/api/knowledge/qa/history/{id}",id).requestAttr(attribute,owner)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM qa_log WHERE session_id=?",Long.class,sessionId)).isZero();
+    }
+
+    @Test
+    void togglesDocumentsAndChunksAndRemovesOrphanedDocument() throws Exception {
+        long doc=jdbc.queryForObject("INSERT INTO knowledge_document(title,format) VALUES ('启停测试','manual') RETURNING id",Long.class);
+        long chunk=jdbc.queryForObject("INSERT INTO knowledge_chunk(document_id,source_title,content) VALUES (?,'启停测试','保留原文') RETURNING id",Long.class,doc);
+        http.perform(put("/api/knowledge/documents/{id}/enabled",doc).header(ADMIN,TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}")).andExpect(status().isOk());
+        http.perform(put("/api/knowledge/chunks/{id}/enabled",chunk).header(ADMIN,TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}")).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT enabled FROM knowledge_document WHERE id=?",Boolean.class,doc)).isFalse();
+        http.perform(get("/api/knowledge/citations/{id}",chunk)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.enabled").value(false)).andExpect(jsonPath("$.data.content").value("保留原文"));
+        http.perform(delete("/api/knowledge/chunks/{id}",chunk).header(ADMIN,TOKEN)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM knowledge_document WHERE id=?",Long.class,doc)).isZero();
+    }
+
+    private com.peanut.module.auth.AuthService.User sessionUser() {
+        String name="qa-"+java.util.UUID.randomUUID();
+        long id=jdbc.queryForObject("INSERT INTO sys_user(username,password_hash,role,field_ids) VALUES (?,?,'VIEWER',ARRAY[1]::bigint[]) RETURNING id",
+                Long.class,name,"unused");
+        return new com.peanut.module.auth.AuthService.User(id,name,"VIEWER",List.of(1L));
+    }
 
     @Test
     void recordsQuestionAndResolvesTitlesForTheSelectedField() throws Exception {

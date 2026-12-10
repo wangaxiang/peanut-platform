@@ -201,7 +201,7 @@ class AlertController {
         if (status && "open".equals(filter.status())) sql.append(" AND a.status IN ('active','acknowledged')");
         else if (status) condition(sql,params,"status","=",filter.status());
         condition(sql,params,"severity","=",filter.severity());
-        condition(sql,params,"source","=",filter.source());
+        condition(sql,params,"source","=",IotAccess.monitoringSource(filter.source()));
         condition(sql,params,"alert_type","=",filter.kind());
         if(filter.deviceType()!=null) {
             sql.append(" AND EXISTS(SELECT 1 FROM patrol_device d WHERE d.id=a.device_id AND d.device_type=:type)");

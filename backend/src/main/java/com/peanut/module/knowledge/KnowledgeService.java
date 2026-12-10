@@ -68,6 +68,17 @@ class KnowledgeService {
         if (!records.delete(id)) throw chunkNotFound();
     }
 
+    void enabled(long id,boolean enabled) {
+        if(!records.enabled(id,enabled)) throw chunkNotFound();
+    }
+
+    Chunk reembed(long id) {
+        var chunk=citation(id);
+        String vector=model.vectors(List.of(chunk.content())).getFirst();
+        if(!records.setVector(chunk,vector)) throw new ResponseStatusException(HttpStatus.CONFLICT,"片段已更新，请刷新后重试");
+        return citation(id);
+    }
+
     static ResponseStatusException chunkNotFound() {
         return new ResponseStatusException(HttpStatus.NOT_FOUND, "知识片段不存在");
     }
@@ -130,16 +141,16 @@ class KnowledgeService {
         return new ImportResult(ids.size(), failures.size(), ids, failures);
     }
 
-    Answer answer(Question request) {
+    Answer answer(Question request, Long userId) {
         var question = normalized(request);
-        return save(question,model.answer(question, profile(question)));
+        return save(question,model.answer(question, profile(question)),userId);
     }
 
-    Answer stream(Question request, java.util.function.BiConsumer<String,JsonNode> events) {
+    Answer stream(Question request, Long userId, java.util.function.BiConsumer<String,JsonNode> events) {
         var question = normalized(request);
         var reply = model.stream(question,profile(question),events);
         if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-        return save(question,reply);
+        return save(question,reply,userId);
     }
 
     private Map<String,Object> profile(Question question) {
@@ -150,18 +161,16 @@ class KnowledgeService {
         if (request.fieldId() != null && !records.fieldExists(request.fieldId())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "所选地块不存在");
         }
-        return new Question(request.question().strip(), request.fieldId(), request.history());
+        return new Question(request.question().strip(), request.fieldId(), request.history(),request.sessionId());
     }
 
-    private Answer save(Question question, ModelAnswer reply) {
+    private Answer save(Question question, ModelAnswer reply, Long userId) {
         Set<Long> distinctIds = new java.util.LinkedHashSet<>(reply.sources());
-        Map<Long, String> titles = records.titles(distinctIds);
-        List<Long> sources = distinctIds.stream().filter(titles::containsKey).toList();
-        return records.saveAnswer(question, reply.answer(), sources).withSources(titles, reply.truncated());
+        return records.saveAnswer(question,reply,List.copyOf(distinctIds),userId).withSources(records.titles(distinctIds));
     }
 
-    void deleteHistory(long id, List<Long> fields) {
-        if (!records.deleteHistory(id, fields)) {
+    void deleteHistory(long id, List<Long> fields, Long userId) {
+        if (!records.deleteHistory(id, fields,userId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"问答记录不存在或不在当前地块范围内");
         }
     }
@@ -170,19 +179,16 @@ class KnowledgeService {
         return records.chunks(newest(page),"","","","",id);
     }
 
-    Page<Answer> history(Long fieldId, Pageable page) {
-        return history(fieldId, "", page);
-    }
-
-    Page<Answer> history(Long fieldId, String keyword, Pageable page) {
+    Page<Answer> history(Long fieldId, String keyword, Pageable page, Long userId, List<Long> fields,
+                         java.util.UUID session, boolean grouped, boolean unlinked) {
         if (fieldId != null && fieldId <= 0) {
             throw badRequest("地块编号必须为正数");
         }
-        Page<LoggedAnswer> result = records.history(fieldId, keyword, newest(page));
+        Page<LoggedAnswer> result = records.history(fieldId,keyword,newest(page),userId,fields,session,grouped,unlinked);
         Set<Long> ids = new HashSet<>();
         result.forEach(entry -> ids.addAll(entry.sourceIds()));
-        Map<Long, String> titles = records.titles(ids);
-        return result.map(entry -> entry.withSources(titles, false));
+        Map<Long, Source> titles = records.titles(ids);
+        return result.map(entry -> entry.withSources(titles));
     }
 
     private List<NumberedChunk> readCsv(InputStream input, int limit, String documentTitle, String sourceFile) {

@@ -1,21 +1,29 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
-import { ElCheckbox, ElIcon, ElMessageBox, ElRadioButton, ElRadioGroup, ElTag } from 'element-plus'
+import { computed, reactive, ref, watch } from 'vue'
+import { ElCheckbox, ElIcon, ElMessage, ElMessageBox, ElRadioButton, ElRadioGroup, ElTag } from 'element-plus'
 import { DataAnalysis, Document, Picture, Search, Tickets, UploadFilled } from '@element-plus/icons-vue'
 import KnowledgeImportDrawer from '../components/KnowledgeImportDrawer.vue'
 import KnowledgeRetrieveDrawer from '../components/KnowledgeRetrieveDrawer.vue'
-import { deleteChunk, deleteDocument, deleteDocuments, getCitedDocument, getChunks, getDocumentChunks, getDocuments, insertChunk, renameDocument, updateChunk } from '../api/knowledge'
+import { deleteChunk, deleteDocument, deleteDocuments, getCitation, getCitedDocument, getChunks, getDocumentChunks,
+  getDocuments, insertChunk, reembedChunk, renameDocument, setChunkEnabled, setDocumentEnabled, updateChunk } from '../api/knowledge'
 
 const chunks = ref([])
 const total = ref(0)
 const page = ref(0)
 const loading = ref(false)
-const linkedId = Number(new URLSearchParams(location.hash.split('?')[1]).get('documentId'))
-const readOnly = Number.isSafeInteger(linkedId)&&linkedId>0
-const view = ref(readOnly?'chunks':'documents')
+const props = defineProps({ route: String })
+const linkedId = computed(() => {
+  const id = Number(new URLSearchParams(props.route?.split('?')[1]).get('documentId'))
+  return Number.isSafeInteger(id)&&id>0 ? id : null
+})
+const readOnly = computed(() => linkedId.value !== null)
+const view = ref('documents')
 const categories=['栽培技术','水肥管理','病虫害防治','气象防灾','品种特性']
 const stages=['苗期','花针期','结荚期','饱果期','收获期']
-const formats={pdf:'PDF',csv:'CSV',docx:'DOCX',manual:'手动录入'}
+const formats=Object.fromEntries([
+  ...'pdf docx doc txt md rtf xlsx xls csv json jsonl pptx html htm jpg jpeg png webp zip'.split(' ').map(value=>[value,value.toUpperCase()]),
+  ['manual','手动录入'],['url','网页'],['legacy','历史资料'],
+])
 const documentFilters=reactive({keyword:'',category:'',format:''})
 const checked=ref([])
 const documents = ref([])
@@ -30,7 +38,8 @@ const error = ref('')
 const adminToken = ref('')
 const needsKey = ref(false)
 const formError = ref('')
-const notice = ref('')
+const changing=ref(false)
+function notice(message) { ElMessage({message,type:'success',showClose:true,duration:4000}) }
 const form = reactive({ sourceTitle: '', content: '', category: '', variety: '', growthStage: '' })
 const filters = reactive({ keyword: '', category: '', variety: '', growthStage: '' })
 const metadataKeys = ['category', 'variety', 'growthStage']
@@ -38,16 +47,28 @@ const editing = ref(null)
 const deleting = ref(false)
 let loadRequest = 0
 
-onMounted(() => load(0))
+watch(linkedId, () => {
+  view.value = readOnly.value?'chunks':'documents'
+  selectedDocument.value = null
+  chunks.value = []
+  total.value = 0
+  error.value = ''
+  needsKey.value = false
+  checked.value = []
+  editor.value = false
+  importOpen.value = false
+  searchOpen.value = false
+  load(0)
+}, { immediate: true })
 
 async function load(value) {
   const request = ++loadRequest
   loading.value = true
   try {
-    const result = readOnly ? await getCitedDocument(linkedId,value) : view.value === 'documents'
+    const result = readOnly.value ? await getCitedDocument(linkedId.value,value) : view.value === 'documents'
       ? await getDocuments(value, adminToken.value, documentFilters)
       : selectedDocument.value
-        ? await getDocumentChunks(selectedDocument.value.id, value, adminToken.value)
+        ? await getDocumentChunks(selectedDocument.value.id, value,adminToken.value,filters)
         : await getChunks(value, adminToken.value, filters)
     if (request === loadRequest) {
       needsKey.value = false
@@ -94,8 +115,8 @@ async function save() {
     else await insertChunk(payload, adminToken.value)
     editor.value = false
     error.value = ''
-    notice.value = chunk ? '知识片段已更新' : '知识片段已录入'
-    await load(0)
+    notice(chunk ? '知识片段已更新' : '知识片段已录入')
+    await load(page.value)
   } catch (failure) {
     formError.value = failure.response?.data?.msg || '知识片段保存失败。'
   } finally {
@@ -112,7 +133,7 @@ async function remove(chunk) {
   try {
     if (!confirmed) return
     await deleteChunk(chunk.id, adminToken.value)
-    notice.value = '知识片段已删除'
+    notice('知识片段已删除')
     await load(chunks.value.length === 1 && page.value > 0 ? page.value - 1 : page.value)
   } catch (failure) {
     error.value = failure.response?.data?.msg || '无法删除知识片段。'
@@ -129,12 +150,47 @@ function changeView(next) {
   load(0)
 }
 
-function inspect(doc) {
+function inspect(doc,keepFilters=true) {
+  if(!keepFilters) Object.assign(filters,{keyword:'',category:'',variety:'',growthStage:''})
+  else if(view.value==='documents') {
+    filters.keyword=documentFilters.keyword
+    filters.category=documentFilters.category
+  }
   view.value = 'chunks'
   selectedDocument.value = doc
   chunks.value = []
   total.value = 0
   load(0)
+}
+
+async function editHit(hit) {
+  searchOpen.value=false
+  if(hit.documentId) {
+    inspect({id:hit.documentId,title:hit.sourceTitle},false)
+    return
+  }
+  try { showEditor(await getCitation(hit.id)) }
+  catch(failure) { error.value=failure.response?.data?.msg||'无法读取知识片段' }
+}
+async function setEnabled(row,document) {
+  if(changing.value) return
+  changing.value=true
+  try {
+    const update=document?setDocumentEnabled:setChunkEnabled
+    await update(row.id,!row.enabled,adminToken.value)
+    row.enabled=!row.enabled
+    notice(row.enabled?'已启用':'已停用')
+  } catch(failure) { error.value=failure.response?.data?.msg||'更新启用状态失败' }
+  finally { changing.value=false }
+}
+async function embedAgain(chunk) {
+  if(changing.value) return
+  changing.value=true
+  try {
+    await reembedChunk(chunk.id,adminToken.value)
+    notice('已重新向量化')
+  } catch(failure) { error.value=failure.response?.data?.msg||'重新向量化失败' }
+  finally { changing.value=false }
 }
 
 async function rename(doc) {
@@ -145,7 +201,7 @@ async function rename(doc) {
   if (!response) return
   try {
     await renameDocument(doc.id, response.value.trim(), adminToken.value)
-    notice.value = '文档标题已更新'
+    notice('文档标题已更新')
     await load(page.value)
   } catch (failure) {
     error.value = failure.response?.data?.msg || '无法重命名文档。'
@@ -159,7 +215,7 @@ async function removeWhole(doc) {
   if (!confirmed) return
   try {
     await deleteDocument(doc.id, adminToken.value)
-    notice.value = '文档及其切片已删除'
+    notice('文档及其切片已删除')
     await load(documents.value.length === 1 && page.value > 0 ? page.value - 1 : page.value)
   } catch (failure) {
     error.value = failure.response?.data?.msg || '无法删除文档。'
@@ -179,7 +235,7 @@ async function removeBatch() {
     }).then(()=>true,()=>false)
     if(!confirmed) return
     const count=await deleteDocuments(ids,adminToken.value)
-    notice.value=`已删除 ${count} 篇文档及其切片`
+    notice(`已删除 ${count} 篇文档及其切片`)
     await load(documents.value.length===ids.length&&page.value>0?page.value-1:page.value)
   } catch(errorResponse) {
     error.value=errorResponse.response?.data?.msg??'批量删除失败'
@@ -189,7 +245,7 @@ async function removeBatch() {
 }
 
 function imported({ written, skipped }) {
-  notice.value = `已写入 ${written} 个切片 · 跳过 ${skipped} 个重复切片`
+  notice(`已写入 ${written} 个切片 · 跳过 ${skipped} 个重复切片`)
   changeView('documents')
 }
 </script>
@@ -210,7 +266,6 @@ function imported({ written, skipped }) {
       <input id="knowledge-admin-key" v-model="adminToken" type="password" autocomplete="off" required>
       <button type="submit" class="knowledge-secondary">解锁知识库</button>
     </form>
-    <p v-if="notice" class="knowledge-success" role="status">{{ notice }}</p>
     <p v-if="error" class="knowledge-error" role="alert">{{ error }}</p>
     <div class="studio-toolbar" v-if="!needsKey && !readOnly">
       <el-radio-group :model-value="view" @change="changeView" aria-label="知识库管理视图">
@@ -219,7 +274,7 @@ function imported({ written, skipped }) {
       </el-radio-group>
       <el-button v-if="view === 'chunks'" :icon="Document" @click="showEditor()">录入知识片段</el-button>
       <form v-else class="document-search" @submit.prevent="load(0)">
-        <el-input v-model="documentFilters.keyword" clearable aria-label="文档标题" placeholder="搜索文档标题" />
+        <el-input v-model="documentFilters.keyword" clearable aria-label="文档标题" placeholder="搜索文档标题" @change="load(0)" />
         <el-select v-model="documentFilters.category" aria-label="主分类" placeholder="全部分类" clearable @change="load(0)">
           <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
         </el-select>
@@ -233,13 +288,13 @@ function imported({ written, skipped }) {
       <el-button text @click="changeView('documents')">返回文档列表</el-button>
       <strong>{{ selectedDocument.title }}</strong>
     </div>
-    <form v-if="!needsKey && !readOnly && view === 'chunks' && !selectedDocument" class="chunk-filters" @submit.prevent="load(0)">
-      <el-input v-model="filters.keyword" clearable aria-label="关键词" placeholder="标题或正文" />
-      <el-select v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类">
+    <form v-if="!needsKey && !readOnly && view === 'chunks'" class="chunk-filters" @submit.prevent="load(0)">
+      <el-input v-model="filters.keyword" clearable aria-label="关键词" placeholder="标题或正文" @change="load(0)" />
+      <el-select v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类" @change="load(0)">
         <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
       </el-select>
-      <el-input v-model="filters.variety" clearable aria-label="品种筛选" placeholder="品种" />
-      <el-select v-model="filters.growthStage" clearable aria-label="生育期筛选" placeholder="生育期">
+      <el-input v-model="filters.variety" clearable aria-label="品种筛选" placeholder="品种" @change="load(0)" />
+      <el-select v-model="filters.growthStage" clearable aria-label="生育期筛选" placeholder="生育期" @change="load(0)">
         <el-option v-for="value in stages" :key="value" :label="value" :value="value" />
       </el-select>
       <el-button native-type="submit" type="primary" :loading="loading">搜索</el-button>
@@ -256,7 +311,10 @@ function imported({ written, skipped }) {
             <col class="document-date-col" />
             <col class="document-actions-col" />
           </colgroup>
-          <thead><tr><th>选择</th><th>文档标题</th><th>切片数</th><th>主要标签</th><th>导入时间</th><th>操作</th></tr></thead>
+          <thead><tr><th><ElCheckbox aria-label="全选当前页" :disabled="deleting||!documents.length"
+            :model-value="documents.length>0&&checked.length===documents.length"
+            :indeterminate="checked.length>0&&checked.length<documents.length"
+            @change="checked=$event?documents.map(doc=>doc.id):[]" /></th><th>文档标题</th><th>切片数</th><th>主要标签</th><th>导入时间</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-if="!documents.length"><td colspan="6"><div class="workbench-empty">
               <Document aria-hidden="true" /><strong>{{ loading ? '正在加载文档…' : '暂无符合条件的文档' }}</strong>
@@ -268,6 +326,7 @@ function imported({ written, skipped }) {
               <td><div class="document-identity">
                 <span class="document-icon"><el-icon><component :is="formatIcons[doc.format] || Document" /></el-icon></span>
                 <span><strong>{{ doc.title }}</strong><small>{{ { legacy: '历史资料', manual: '手动录入', url: '网页' }[doc.format] || doc.format.toUpperCase() }}</small></span>
+                <ElTag v-if="!doc.enabled" type="info">已停用</ElTag>
               </div></td>
               <td>{{ doc.chunkCount }}</td>
               <td><div class="document-tags">
@@ -279,25 +338,26 @@ function imported({ written, skipped }) {
               <td class="document-actions">
                 <el-button link type="primary" @click="inspect(doc)">查看切片</el-button>
                 <el-button link type="primary" @click="rename(doc)">重命名</el-button>
+                <el-button link :disabled="changing" @click="setEnabled(doc,true)">{{ doc.enabled?'停用':'启用' }}</el-button>
                 <el-button link type="danger" @click="removeWhole(doc)">删除文档</el-button>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <Transition name="workbench">
+        <aside v-if="checked.length" class="kb-batch-bar" aria-label="文档批量操作">
+          <strong>已选 {{ checked.length }} 篇文档</strong>
+          <el-button type="danger" plain :loading="deleting" @click="removeBatch">批量删除所选</el-button>
+          <el-button link :disabled="deleting" @click="checked=[]">清除选择</el-button>
+        </aside>
+      </Transition>
       <el-pagination v-if="total > 20" size="small" layout="prev, pager, next" :page-size="20"
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
-    <Transition name="workbench">
-      <aside v-if="view === 'documents' && checked.length" class="device-batch-bar" aria-label="文档批量操作">
-        <strong>已选 {{ checked.length }} 篇文档</strong>
-        <el-button type="danger" plain :loading="deleting" @click="removeBatch">批量删除所选</el-button>
-        <el-button link :disabled="deleting" @click="checked = []">清除选择</el-button>
-      </aside>
-    </Transition>
     <section v-if="!needsKey && view === 'chunks'" class="chunk-panel" aria-label="知识片段列表">
       <div class="chunk-table-wrap workbench-scroll">
-        <table class="chunk-table">
+        <table class="chunk-table" :class="{ 'cited-chunks':readOnly }">
           <caption>知识片段 <span>{{ total }} 条</span></caption>
           <thead><tr><th>来源标题</th><th>分类</th><th>品种</th><th>生育期</th><th v-if="!readOnly">操作</th></tr></thead>
           <tbody>
@@ -306,12 +366,14 @@ function imported({ written, skipped }) {
               <p v-if="!loading&&!selectedDocument&&!readOnly">可清除部分筛选条件，扩大查询范围。</p>
             </div></td></tr>
             <tr v-for="chunk in chunks" :key="chunk.id">
-              <td><strong>{{ chunk.sourceTitle || '未命名资料' }}</strong><p>{{ chunk.content }}</p></td>
+              <td><strong>{{ chunk.sourceTitle || '未命名资料' }}</strong><ElTag v-if="!readOnly&&!chunk.enabled" type="info">已停用</ElTag><p>{{ chunk.content }}</p></td>
               <td>{{ chunk.metadata?.category || '—' }}</td>
               <td>{{ chunk.metadata?.variety || '—' }}</td>
               <td>{{ chunk.metadata?.growthStage || '—' }}</td>
               <td v-if="!readOnly">
                 <el-button link type="primary" @click="showEditor(chunk)">编辑</el-button>
+                <el-button link :disabled="changing" @click="setEnabled(chunk,false)">{{ chunk.enabled?'停用':'启用' }}</el-button>
+                <el-button link :disabled="changing" @click="embedAgain(chunk)">重新向量化</el-button>
                 <el-button link type="danger" :disabled="deleting" @click="remove(chunk)">删除</el-button>
               </td>
             </tr>
@@ -322,7 +384,7 @@ function imported({ written, skipped }) {
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
     <KnowledgeImportDrawer v-model="importOpen" :token="adminToken" @complete="imported" />
-    <KnowledgeRetrieveDrawer v-model="searchOpen" :token="adminToken" />
+    <KnowledgeRetrieveDrawer v-model="searchOpen" :token="adminToken" @edit="editHit" />
     <el-dialog v-model="editor" :title="editing ? '编辑知识片段' : '录入知识'" width="min(560px, calc(100vw - 32px))"
       append-to-body :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
       <form class="dialog-form" @submit.prevent="save">
@@ -366,9 +428,15 @@ function imported({ written, skipped }) {
 .document-identity small { display: block; margin-top: 2px; color: #586b64; }
 .document-icon { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border-radius: 10px; background: #eaf4ee; color: #156144; }
 .document-date, .document-actions { white-space: nowrap; }
-.knowledge-admin .chunk-panel { padding: 0; border-radius: 16px; border: 1px solid #e5ece8; background: #fff; overflow: hidden; }
+.knowledge-admin .chunk-panel { padding:0; border-radius:var(--botanical-radius); border:1px solid var(--botanical-line); background:var(--botanical-card); overflow:hidden; }
 .knowledge-admin .chunk-panel .workbench-scroll { border: 0; border-radius: 0; }
+.knowledge-admin .chunk-panel .chunk-table { box-shadow:none; }
+.kb-batch-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px;
+  border-top:1px solid var(--botanical-line); padding:8px 14px; }
+.kb-batch-bar strong { margin-right:auto; }
+.kb-batch-bar .el-button { margin:0; }
 .knowledge-admin .chunk-table caption { padding: 14px 18px 10px; }
+.cited-chunks td p { display:block; overflow:visible; white-space:pre-wrap; }
 .knowledge-admin .chunk-panel .el-pagination { padding: 10px 18px 14px; }
 .knowledge-admin .document-table { table-layout: fixed; min-inline-size: 900px; }
 .document-selection-col { width: 58px; }

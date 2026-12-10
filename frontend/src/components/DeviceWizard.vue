@@ -7,7 +7,7 @@ import { createDevice, getDevices, updateDevice } from '../api/devices'
 import { getDeviceTypes, getMetricDefinitions, isIotAdmin } from '../api/iot'
 import { requestMessage } from '../api/patrol'
 
-const props=defineProps({ modelValue:Boolean, device:Object, initialMode:String })
+const props=defineProps({ modelValue:Boolean, device:Object, initialMode:String, initialFieldId:Number })
 const emit=defineEmits(['update:modelValue','saved'])
 const steps=['设备类型','基本资料','接入与归属','指标与采样','确认登记']
 const protocols={ mqtt:'MQTT',http:'HTTP',lorawan_gateway:'LoRaWAN 网关',vendor_adapter:'厂商适配器',other:'其他' }
@@ -32,7 +32,7 @@ watch(() => props.modelValue, async value => {
     deviceName:device?.deviceName || '',deviceSn:device?.deviceSn || '',brand:device?.brand || '',
     model:device?.model || '',firmwareVersion:device?.firmwareVersion || '',remark:device?.remark || '',
     accessMode:device?.accessMode || props.initialMode || 'real',protocol:device?.protocol || 'mqtt',
-    fieldId:device?.fieldId ?? undefined,parentDeviceId:device?.parentDeviceId ?? undefined,
+    fieldId:device ? device.fieldId : props.initialFieldId,parentDeviceId:device?.parentDeviceId ?? undefined,
     installLocation:device?.installLocation || '',longitude:device?.longitude ?? undefined,latitude:device?.latitude ?? undefined,
     sampleIntervalSeconds:device?.sampleIntervalSeconds ?? undefined,tagsText:(device?.tags || []).join('，'),
     metricCodes:[...(device?.metricCodes || [])],capabilities:device?.capabilities || {},

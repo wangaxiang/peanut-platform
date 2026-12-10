@@ -1,39 +1,51 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Bell, Box, CircleCheck, CircleClose, Connection, MagicStick, Tools } from '@element-plus/icons-vue'
-import { ElDrawer, ElEmpty, ElSkeleton } from 'element-plus'
+import { ElCheckbox, ElDrawer, ElEmpty, ElSkeleton } from 'element-plus'
 import StatCard from '../components/common/StatCard.vue'
 import DeviceHealthTag from '../components/common/DeviceHealthTag.vue'
 import DeviceStatusTag from '../components/common/DeviceStatusTag.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
-import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, getMetricDefinitions, iotRole, iotSession, isIotAdmin } from '../api/iot'
+import FieldMapLink from '../components/FieldMapLink.vue'
+import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, getMetricDefinitions, iotFields, iotRole, iotSession, isIotAdmin } from '../api/iot'
 import { soilMoistureStatus } from '../api/agronomy'
 import { deviceStatuses } from '../api/devices'
 import { formatTime, requestMessage } from '../api/patrol'
 
 import { useStompClient } from '../composables/useStompClient'
-const props=defineProps({fieldId:Number})
+import { formatMetricValue } from '../composables/telemetryDisplay'
+const props=defineProps({fieldId:Number,fieldChoices:Array})
+const emit=defineEmits(['copilot'])
 const readings=ref(null), definitions=ref([]), readingError=ref(''), readingLoading=ref(false)
 let readingRequest=0
 const qualities={good:'正常',suspect:'可疑',bad:'异常'}
 const metricNames=computed(()=>new Map(definitions.value.map(metric=>[metric.code,metric])))
 function displayValue(value, code) {
-  return Number.isFinite(value) ? new Intl.NumberFormat('zh-CN',{
-    maximumFractionDigits:metricNames.value.get(code)?.precisionDigits ?? 3,
-  }).format(value) : '—'
+  return formatMetricValue(value,metricNames.value.get(code)?.precisionDigits)
 }
-let socket, noticeTimer
-const filters=reactive({fieldId:props.fieldId,deviceType:'',source:'',hours:24})
+let socket, statusSubscription, noticeTimer
+const filters=reactive({fieldId:props.fieldId,deviceType:'',hours:24})
+const includeSimulated=ref(false)
 const summary=ref(null), spatial=ref(null), types=ref([])
+const plainMetrics={soil_moisture_vwc_pct:'土壤墒情',soil_temp_c:'地温',air_temp_c:'空气温度',air_humidity_pct:'空气湿度'}
+function analyzeOverview() {
+  const metrics=summary.value?.metrics??[]
+  const detail=metrics.slice(0,5).map(metric=>[plainMetrics[metric.code]??metric.label,
+    displayValue(metric.reading.value,metric.code),metric.reading.unit,metric.reading.source==='simulated'?'模拟':'实测',
+    freshness[metric.freshness]].join(' ')).join('；')
+  const alerts=summary.value?.alerts.slice(0,3).map(row=>row.title+(row.source==='simulated'?'（模拟）':'')).join('；')
+  emit('copilot',{fieldId:filters.fieldId,prompt:'请分析当前监测驾驶舱，指出需要现场核实的指标与告警，区分真实与模拟来源。\n'
+    +'环境指标：'+(detail||'暂无')+'。\n最近告警：'+(alerts||'暂无')+'。'})
+}
 const summaryError=ref(''), mapError=ref(''), typeError=ref('')
 const loading=ref(true), selected=ref(null), drawer=ref(false), mapPage=ref(1)
 const freshness={fresh:'数据新鲜',stale:'数据已过期',never:'从未上报'}
 const severity={info:'提示',warning:'警告',critical:'严重'}
 let request=0,timer
-const positions=computed(()=>spatial.value?.devices.slice((mapPage.value-1)*8,mapPage.value*8)??[])
-const selectedRow=computed(()=>spatial.value?.devices.find(row=>row.id===selected.value))
+const positions=computed(()=>spatial.value?.devices?.slice((mapPage.value-1)*8,mapPage.value*8)??[])
+const selectedRow=computed(()=>spatial.value?.devices?.find(row=>row.id===selected.value))
 const cards=computed(()=>summary.value?[
   {title:'设备总数',icon:Box,tone:'blue',value:summary.value.total,url:link('devices')},
   {title:'在线设备',icon:CircleCheck,tone:'green',value:summary.value.online,url:link('devices',{online:true})},
@@ -42,13 +54,17 @@ const cards=computed(()=>summary.value?[
   {title:'维护中',icon:Tools,tone:'violet',value:summary.value.maintenance,url:link('devices',{status:'maintenance'})},
 ]:[])
 function moisture(metric) {
-  return metric.code === 'soil_moisture_vwc_pct' && soilMoistureStatus(metric.reading.value, metric.fieldCapacityVwc)
+  const field=props.fieldChoices?.find(item=>item.id===metric.fieldId)
+  return metric.code === 'soil_moisture_vwc_pct' && field
+    && soilMoistureStatus(metric.reading.value,metric.fieldCapacityVwc,field.currentGrowthStage)
 }
 function parameters() {
-  return Object.fromEntries(Object.entries(filters).filter(([,value])=>value!=null && value!==''))
+  return {...Object.fromEntries(Object.entries(filters).filter(([,value])=>value!=null && value!=='')),
+    source:includeSimulated.value?'all':'real'}
 }
 function link(path,params={}) {
   const {hours,...selection}=parameters()
+  if(path==='devices'&&selection.source==='all') delete selection.source
   const query=new URLSearchParams({...selection,...params})
   return '#/patrol/'+path+(query.size?'?'+query:'')
 }
@@ -84,7 +100,7 @@ async function choose(id) {
   readings.value=null
   readingError.value=''
   readingLoading.value=true
-  const index=spatial.value.devices.findIndex(row=>row.id===id)
+  const index=spatial.value?.devices?.findIndex(row=>row.id===id)??-1
   if(index>=0) mapPage.value=1+Math.floor(index/8)
   try {
     const result=await getDeviceDetail(id)
@@ -95,26 +111,55 @@ async function choose(id) {
     if(current===readingRequest) readingLoading.value=false
   }
 }
-function connect() {
-  socket?.deactivate()
+const topicKey=computed(()=>{
+  if(!iotRole.value) return ''
   const id=filters.fieldId
-  const topics=id?['/topic/iot/field/'+id+'/telemetry','/topic/iot/field/'+id+'/alerts']:['/topic/iot/alerts']
-  if(!id&&selected.value) topics.push('/topic/iot/device/'+selected.value+'/status')
-  socket=useStompClient(topics,frame=>{
-    const notice=JSON.parse(frame.body)
-    if(notice.deviceId===selected.value&&notice.metrics) {
-      readings.value=notice.metrics
-      readingError.value=''
-    }
-    if(!noticeTimer) noticeTimer=setTimeout(()=>{noticeTimer=undefined;refresh()},1100)
+  const fields=iotFields.value
+  if(id && (fields===null || fields.includes(id))) return ['/topic/iot/field/'+id+'/telemetry','/topic/iot/field/'+id+'/alerts'].join(',')
+  return fields===null?'/topic/iot/alerts':fields.map(field=>'/topic/iot/field/'+field+'/alerts').join(',')
+})
+function receive(frame) {
+  const notice=JSON.parse(frame.body)
+  if(notice.deviceId===selected.value&&notice.metrics) {
+    readings.value=notice.metrics
+    readingError.value=''
+  }
+  if(!noticeTimer) noticeTimer=setTimeout(()=>{noticeTimer=undefined;refresh()},1100)
+}
+function subscribeSelected() {
+  if (!socket?.connected) return
+  statusSubscription?.unsubscribe()
+  statusSubscription=undefined
+  const row=selectedRow.value
+  if(!filters.fieldId && row && (iotFields.value===null || iotFields.value.includes(row.fieldId))) {
+    statusSubscription=socket.subscribe('/topic/iot/device/'+selected.value+'/status',receive)
+  }
+}
+function connect(key) {
+  const previous=socket
+  socket=undefined
+  statusSubscription=undefined
+  previous?.deactivate()
+  if(!key) return
+  const client=useStompClient(key.split(','),receive,state=>{
+    if(client!==socket) return
+    if(state==='live') subscribeSelected()
+    else statusSubscription=undefined
   })
+  socket=client
   socket.activate()
 }
 watch(()=>props.fieldId,id=>{filters.fieldId=id})
-watch([()=>filters.fieldId,selected],connect)
+watch(topicKey,connect)
+watch(selected,subscribeSelected)
 watch(filters,()=>{mapPage.value=1;refresh()})
+watch(includeSimulated,()=>{
+  closeBubble()
+  summary.value=null;spatial.value=null;mapPage.value=1
+  refresh()
+})
 watch(iotRole,()=>{loadTypes();loadMetrics();refresh()})
-onMounted(()=>{iotSession().catch(()=>{});loadTypes();loadMetrics();refresh();connect();timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
+onMounted(()=>{iotSession().catch(()=>{});loadTypes();loadMetrics();refresh();connect(topicKey.value);timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
 onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeout(noticeTimer);socket?.deactivate()})
 </script>
 
@@ -130,9 +175,11 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
     <section class="monitor-panel ops-filters" aria-label="总览筛选">
       <label>地块<PatrolFieldSelect v-model="filters.fieldId" label="总览地块" popper-class="ops-options" /></label>
       <label>设备类型<el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="总览设备类型" placeholder="全部类型"><el-option value="" label="全部类型" /><el-option v-for="item in types" :key="item.code" :value="item.code" :label="item.name" /></el-select></label>
-      <label>来源<el-select class="botanical-select" :persistent="false" v-model="filters.source" aria-label="总览数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select></label>
+      <ElCheckbox v-model="includeSimulated">包含模拟演示数据</ElCheckbox>
       <label>动态范围<el-select class="botanical-select" :persistent="false" v-model="filters.hours" aria-label="动态时间范围"><el-option :value="6" label="6 小时" /><el-option :value="24" label="24 小时" /><el-option :value="168" label="7 天" /><el-option :value="720" label="30 天" /></el-select></label>
+      <div class="iot-actions"><FieldMapLink :field-id="filters.fieldId" /><el-button :icon="MagicStick" :disabled="!summary" @click="analyzeOverview">Copilot 分析总览</el-button></div>
     </section>
+    <p v-if="includeSimulated" class="iot-sim-badge" role="status">当前总览包含模拟演示数据</p>
     <p v-if="typeError" class="monitor-error" role="alert">{{ typeError }} <el-button @click="loadTypes">重试</el-button></p>
     <p v-if="summaryError" class="monitor-error" role="alert">{{ summaryError }} <el-button @click="refresh">重试</el-button></p>
     <ElSkeleton v-if="loading&&!summary" :rows="4" />
@@ -156,10 +203,10 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
         <h2>地块设备分布</h2>
         <div v-if="mapError" class="monitor-error" role="alert">{{ mapError }} <el-button @click="refresh">重试</el-button></div>
         <ElSkeleton v-else-if="loading&&!spatial" :rows="5" />
-        <ElEmpty v-else-if="spatial&&!spatial.devices.length&&!spatial.fields.length" description="暂无匹配的设备和地块" />
+        <ElEmpty v-else-if="spatial&&!spatial.devices?.length&&!spatial.fields.length" description="暂无匹配的设备和地块" />
         <template v-else-if="spatial">
           <div class="dashboard-map">
-            <DeviceLocationMap :fields="spatial.fields" :devices="spatial.devices" :selected-id="selected" @select="choose" />
+            <DeviceLocationMap :fields="spatial.fields" :devices="spatial.devices??[]" :selected-id="selected" @select="choose" />
             <div v-if="selectedRow" class="device-map-bubble" aria-live="polite">
               <div class="workbench-section-head"><strong>{{ selectedRow.name }}</strong><el-button link @click="closeBubble">关闭</el-button></div>
               <SimulationBadge v-if="selectedRow.source==='simulated'" />
@@ -190,7 +237,7 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
               </button>
             </li>
           </ul>
-          <el-pagination v-if="spatial.devices.length>8" v-model:current-page="mapPage" :page-size="8" :pager-count="5" :total="spatial.devices.length" layout="prev,pager,next" />
+          <el-pagination v-if="spatial.devices?.length>8" v-model:current-page="mapPage" :page-size="8" :pager-count="5" :total="spatial.devices.length" layout="prev,pager,next" />
         </template>
       </section>
       <section class="monitor-panel ops-section">
@@ -198,11 +245,12 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
         <p v-if="summary&&!summary.metrics.length" class="ops-muted">当前筛选范围暂无环境指标上报。</p>
         <ul v-if="summary" class="ops-list ops-metrics">
           <li v-for="metric in summary.metrics" :key="metric.code">
-            <a :href="'#/patrol/devices/'+metric.deviceId+'?tab=live'">{{ metric.label }}</a>
-            <strong>{{ metric.reading.value }} {{ metric.reading.unit }}</strong>
+            <span class="environment-metric-label">{{ plainMetrics[metric.code]??metric.label }}</span>
+            <strong>{{ displayValue(metric.reading.value,metric.code) }} {{ metric.reading.unit }}</strong>
             <span>{{ metric.deviceName }} · {{ freshness[metric.freshness] }}</span>
             <span v-if="moisture(metric)" class="soil-status" :data-tone="moisture(metric).tone">约 {{ moisture(metric).percent }}% FC · {{ moisture(metric).label }}</span>
             <SimulationBadge v-if="metric.reading.source==='simulated'" />
+            <a :href="'#/patrol/devices/'+metric.deviceId+'?tab=live'">查看设备指标</a>
           </li>
         </ul>
       </section>

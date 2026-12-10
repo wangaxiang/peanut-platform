@@ -1,14 +1,22 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Bell, TrendCharts } from '@element-plus/icons-vue'
 import SensorMonitoring from './SensorMonitoring.vue'
 import AlertCenter from './AlertCenter.vue'
+import FieldMapLink from '../components/FieldMapLink.vue'
 import { iotSession } from '../api/iot'
+import { replaceHashParams } from '../composables/hashRoute'
 
-defineProps({ fieldId:Number, fieldChoices:Array })
+const props=defineProps({ fieldId:Number, fieldChoices:Array, route:String })
+const emit=defineEmits(['copilot'])
 onMounted(() => iotSession().catch(() => {}))
 const alerts=ref(null)
-const view=ref(new URLSearchParams(location.hash.split('?')[1]).get('view')==='alerts'?'alerts':'curves')
+const params=computed(()=>new URLSearchParams(props.route?.split('?')[1]))
+const view=computed(()=>params.value.get('view')==='alerts'||params.value.has('alertId')?'alerts':'curves')
+function switchView(next) {
+  if(next===view.value) return
+  replaceHashParams({view:next==='alerts'?'alerts':null,alertId:null,deviceId:null,tab:null,ndvi:null})
+}
 </script>
 
 <template>
@@ -17,16 +25,18 @@ const view=ref(new URLSearchParams(location.hash.split('?')[1]).get('view')==='a
       <div><h1>{{ view==='alerts'?'阈值告警中心':'曲线与告警' }}</h1>
         <p>{{ view==='alerts'?'查看设备异常、处置记录与告警规则。':'观察环境变化，查看告警触发前后的读数。' }}</p></div>
       <div class="iot-actions">
+      <FieldMapLink :field-id="fieldId" />
       <nav class="workbench-tabs" aria-label="分析视图">
-        <button type="button" :aria-pressed="view==='curves'" @click="view='curves'"><TrendCharts />环境监测曲线</button>
-        <button type="button" :aria-pressed="view==='alerts'" @click="view='alerts'"><Bell />阈值告警中心</button>
+        <button type="button" :aria-pressed="view==='curves'" @click="switchView('curves')"><TrendCharts />环境监测曲线</button>
+        <button type="button" :aria-pressed="view==='alerts'" @click="switchView('alerts')"><Bell />阈值告警中心</button>
       </nav>
       <el-button v-if="view==='alerts'" @click="alerts?.openRules()">规则管理</el-button>
       </div>
     </header>
     <Transition name="workbench" mode="out-in">
-      <SensorMonitoring v-if="view==='curves'" :field-id="fieldId" :field-choices="fieldChoices" embedded />
-      <AlertCenter v-else ref="alerts" :field-id="fieldId" embedded />
+      <SensorMonitoring v-if="view==='curves'" :key="params.get('serial')" :field-id="fieldId" :field-choices="fieldChoices"
+        :route="route" embedded @copilot="emit('copilot',$event)" />
+      <AlertCenter v-else ref="alerts" :field-id="fieldId" embedded @copilot="emit('copilot',$event)" />
     </Transition>
   </section>
 </template>

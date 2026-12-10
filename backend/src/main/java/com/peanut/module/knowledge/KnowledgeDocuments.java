@@ -48,8 +48,9 @@ class KnowledgeDocuments {
     }
 
     record Document(long id, String title, String format, long chunkCount, String category, String growthStage,
-                    OffsetDateTime createdAt) {}
+                    OffsetDateTime createdAt,boolean enabled) {}
     record WriteResult(int imported, int skipped) {}
+    private record VectorBlock(Block block,String vector) {}
 
     Page<Document> list(Pageable page, String keyword) {
         return list(page,keyword,"","");
@@ -60,7 +61,7 @@ class KnowledgeDocuments {
                 "category",category,"format",format);
         String filtered = """
                 WITH grouped AS (
-                SELECT d.id, d.title, d.format, d.created_at, count(c.id) AS chunks,
+                SELECT d.id, d.title, d.format, d.created_at,d.enabled, count(c.id) AS chunks,
                        mode() WITHIN GROUP(ORDER BY nullif(c.metadata->>'category', '')) AS category,
                        mode() WITHIN GROUP(ORDER BY nullif(c.metadata->>'growthStage', '')) AS stage
                 FROM knowledge_document d JOIN knowledge_chunk c ON c.document_id=d.id
@@ -74,14 +75,19 @@ class KnowledgeDocuments {
                 ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset
                 """, params, (row, index) -> new Document(row.getLong("id"), row.getString("title"), row.getString("format"),
                 row.getLong("chunks"), row.getString("category"), row.getString("stage"),
-                row.getObject("created_at", OffsetDateTime.class)));
+                row.getObject("created_at", OffsetDateTime.class),row.getBoolean("enabled")));
         long count = jdbc.queryForObject(filtered+
                 "SELECT count(*) FROM grouped WHERE (:category='' OR category=:category)",params,Long.class);
         return new PageImpl<>(result, page, count);
     }
 
-    Page<KnowledgeModels.Chunk> chunks(long id, Pageable page) {
-        return chunks.chunks(page, "", "", "", "", id);
+    Page<KnowledgeModels.Chunk> chunks(long id, Pageable page,String keyword,String category,String variety,String stage) {
+        return chunks.chunks(page,keyword,category,variety,stage,id);
+    }
+
+    void enabled(long id,boolean enabled) {
+        if(jdbc.update("UPDATE knowledge_document SET enabled=:enabled WHERE id=:id",Map.of("id",id,"enabled",enabled))==0)
+            throw missing();
     }
 
     void rename(long id, String title) {
@@ -125,6 +131,55 @@ class KnowledgeDocuments {
 
     WriteResult store(Path plan, String fileName, String format, Parsed parsed, boolean overwrite,
                       IntConsumer progress) {
+        try {
+            Path prepared=Files.createTempFile(plan.getParent(),"vectors-",".jsonl");
+            try {
+                int duplicates=prepareVectors(plan,prepared,overwrite,progress);
+                return write(prepared,fileName,format,parsed,overwrite,duplicates);
+            } finally {
+                Files.deleteIfExists(prepared);
+            }
+        } catch(IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+
+    private int prepareVectors(Path plan,Path prepared,boolean overwrite,IntConsumer progress) throws IOException {
+        int processed=0,skipped=0;
+        var seen=new HashSet<String>();
+        try(var input=Files.newBufferedReader(plan);var output=Files.newBufferedWriter(prepared)) {
+            while(true) {
+                var batch=new ArrayList<Block>(BATCH);
+                for(String line;batch.size()<BATCH&&(line=input.readLine())!=null;) batch.add(json.readValue(line,Block.class));
+                if(batch.isEmpty()) break;
+                int size=batch.size();
+                if(!overwrite) {
+                    seen.addAll(existingHashes(batch.stream().map(Block::body).toList()));
+                    batch.removeIf(block->!seen.add(hash(block.body())));
+                }
+                if(!batch.isEmpty()) {
+                    var vectors=model.vectors(batch.stream().map(Block::body).toList());
+                    for(int index=0;index<batch.size();index++) {
+                        output.write(json.writeValueAsString(new VectorBlock(batch.get(index),vectors.get(index))));
+                        output.newLine();
+                    }
+                }
+                skipped+=size-batch.size();
+                processed+=size;
+                progress.accept(processed);
+            }
+        }
+        return skipped;
+    }
+
+    private List<String> existingHashes(List<String> texts) {
+        return jdbc.queryForList("""
+                SELECT encode(content_hash,'hex') FROM knowledge_chunk
+                WHERE content_hash IN (SELECT decode(h,'hex') FROM unnest(ARRAY[:hashes]) h)
+                """,Map.of("hashes",texts.stream().map(KnowledgeDocuments::hash).distinct().toList()),String.class);
+    }
+
+    private WriteResult write(Path plan,String fileName,String format,Parsed parsed,boolean overwrite,int duplicates) {
         return transaction.execute(status -> {
             lock();
             String title = parsed.title();
@@ -138,23 +193,19 @@ class KnowledgeDocuments {
             }
 
             int written = 0;
-            int skipped = 0;
+            int skipped = duplicates;
             var present = new HashSet<String>();
             try (var input = Files.newBufferedReader(plan)) {
                 while (true) {
-                    var batch = new ArrayList<Block>(BATCH);
+                    var batch = new ArrayList<VectorBlock>(BATCH);
                     for (String line; batch.size() < BATCH && (line = input.readLine()) != null;) {
-                        batch.add(json.readValue(line, Block.class));
+                        batch.add(json.readValue(line, VectorBlock.class));
                     }
                     if (batch.isEmpty()) break;
                     int size = batch.size();
                     if (!overwrite) {
-                        List<String> hashes = batch.stream().map(block -> hash(block.body())).distinct().toList();
-                        present.addAll(jdbc.queryForList("""
-                                SELECT encode(content_hash, 'hex') FROM knowledge_chunk
-                                WHERE content_hash IN (SELECT decode(h,'hex') FROM unnest(ARRAY[:hashes]) h)
-                                """, Map.of("hashes", hashes), String.class));
-                        batch.removeIf(block -> !present.add(hash(block.body())));
+                        present.addAll(existingHashes(batch.stream().map(row->row.block().body()).toList()));
+                        batch.removeIf(row -> !present.add(hash(row.block().body())));
                     }
                     skipped += size - batch.size();
                     if (!batch.isEmpty()) {
@@ -167,7 +218,6 @@ class KnowledgeDocuments {
                         writeBatch(id, title, fileName, format, parsed.tags(), batch);
                         written += batch.size();
                     }
-                    progress.accept(written + skipped);
                 }
             } catch (IOException error) {
                 throw new UncheckedIOException(error);
@@ -176,11 +226,11 @@ class KnowledgeDocuments {
         });
     }
 
-    private void writeBatch(long id, String title, String file, String format, Tags tags, List<Block> batch) {
-        var vectors = model.vectors(batch.stream().map(Block::body).toList());
+    private void writeBatch(long id, String title, String file, String format, Tags tags, List<VectorBlock> batch) {
         var params = new MapSqlParameterSource[batch.size()];
         for (int index = 0; index < batch.size(); index++) {
-            var block = batch.get(index);
+            var row = batch.get(index);
+            var block = row.block();
             var metadata = json.createObjectNode().put("documentTitle", title).put("sourceFile", file)
                     .put("format", format).put("section", block.section());
             int archiveSeparator = file.indexOf(" / ");
@@ -193,7 +243,7 @@ class KnowledgeDocuments {
             String header = "【资料：" + title.replace('】', '〕') + "｜章节：" + block.section().replace('】', '〕') + "】\n";
             params[index] = new MapSqlParameterSource("id", id).addValue("title", title)
                     .addValue("content", header + block.body()).addValue("metadata", metadata.toString())
-                    .addValue("vector", vectors.get(index));
+                    .addValue("vector", row.vector());
         }
         jdbc.batchUpdate("""
                 INSERT INTO knowledge_chunk(document_id, source_title, content, metadata, embedding)

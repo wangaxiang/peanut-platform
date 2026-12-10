@@ -22,6 +22,7 @@ export function addPestMarkers(map, rows, onPopupChange) {
     popup.on('open', () => {
       onPopupChange(popup, true)
       button.setAttribute('aria-expanded', 'true')
+      const fieldId=row.field_id??row.fieldId
       render(h('article', { class: 'pest-map-popup' }, [
         h(PestPhoto, { path: row.image_url, alt: row.pest_name + '缩略图' }),
         h('strong', row.pest_name),
@@ -31,7 +32,7 @@ export function addPestMarkers(map, rows, onPopupChange) {
         ]),
         h('span', '置信度 ' + percent(row.confidence)),
         h('small', pestTime(row.created_at)),
-        h('a', { href: '#/pest?detectionId=' + row.id }, '查看诊断详情 →'),
+        h('a', { href: '#/pest?detectionId=' + row.id+(fieldId?'&fieldId='+fieldId:'') }, '查看诊断详情 →'),
       ]), host)
     })
     popup.on('close', () => {

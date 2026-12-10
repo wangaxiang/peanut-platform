@@ -40,7 +40,7 @@ class IotDashboardController {
     record Filter(Long fieldId,String deviceType,String source,Integer hours) {}
     private record Scope(String where,Map<String,Object> params,List<Long> fields) {}
     record Count(String type,String name,long total,long online,long maintenance,long fresh,long stale,long never) {}
-    record Metric(String code,String label,String deviceName,long deviceId,String freshness,JsonNode reading,BigDecimal fieldCapacityVwc) {}
+    record Metric(String code,String label,String deviceName,long deviceId,String freshness,JsonNode reading,BigDecimal fieldCapacityVwc,Long fieldId) {}
     record Event(long id,Long deviceId,Long fieldId,String kind,String title,String actor,Instant time) {}
     record Alert(long id,long deviceId,Long fieldId,String title,String severity,String source,Instant time) {}
     record Summary(long total,long online,long offline,long maintenance,long activeAlerts,Double onlineRate,long todayPoints,
@@ -49,8 +49,10 @@ class IotDashboardController {
     record Position(long id,String name,String serial,String type,String typeName,Long fieldId,String fieldName,
                     Double longitude,Double latitude,String locationSource,String status,boolean online,
                     String source,String freshness,Instant lastSeenAt,Instant nextMaintenanceAt,int maintenanceIntervalDays) {}
-    record MaintenanceDue(long id,String name,Instant dueAt) {}
-    record Notifications(List<Alert> alerts,List<MaintenanceDue> maintenance,List<Map<String,Object>> pestAlerts) {}
+    record MaintenanceDue(long id,String name,Instant dueAt,String source) {}
+    record Notifications(List<Alert> alerts,List<MaintenanceDue> maintenance,List<Map<String,Object>> pestAlerts,
+                         long alertTotal,long maintenanceTotal,long realAlertTotal,long realMaintenanceTotal) {}
+    record NotificationTotals(long total,long real) {}
     record MapData(List<FieldShape> fields,List<Position> devices,boolean truncated) {}
 
     IotDashboardController(JdbcClient jdbc,IotAccess access,IotCatalog catalog,IotInflux influx,PestWorkbench pests) {
@@ -63,7 +65,8 @@ class IotDashboardController {
 
     @GetMapping("/overview")
     ApiResult<Summary> overview(HttpServletRequest request,@ModelAttribute Filter filter) {
-        var scope=scope(access.actor(request),filter);
+        var source=IotAccess.monitoringSource(filter.source());
+        var scope=scope(access.actor(request),new Filter(filter.fieldId(),filter.deviceType(),source,filter.hours()));
         var rows=jdbc.sql("""
                 SELECT d.device_type,t.name,count(*) AS total,count(*) FILTER(WHERE d.online) AS online,
                     count(*) FILTER(WHERE d.status='maintenance') AS maintenance,
@@ -75,6 +78,7 @@ class IotDashboardController {
                         rs.getLong("online"),rs.getLong("maintenance"),rs.getLong("fresh"),rs.getLong("stale"),rs.getLong("never"))).list();
         long total=rows.stream().mapToLong(Count::total).sum(), online=rows.stream().mapToLong(Count::online).sum();
         var alertFilter=activity(scope,"a");
+        if (source!=null) alertFilter=new Scope(alertFilter.where()+" AND a.source=:source ",alertFilter.params(),alertFilter.fields());
         var eventFilter=activity(scope,"e");
         var active=jdbc.sql("SELECT count(*) FROM iot_alert a JOIN patrol_device d ON d.id=a.device_id "+alertFilter.where()
                 +" AND a.status IN ('active','acknowledged')").params(alertFilter.params()).query(Long.class).single();
@@ -92,50 +96,64 @@ class IotDashboardController {
                 +eventFilter.where()+" AND e.created_at>=:since ORDER BY e.created_at DESC,e.id DESC LIMIT 8")
                 .params(eventFilter.params()).param("since",since).query(IotDashboardController::event).list();
         var metrics=jdbc.sql("""
-                SELECT * FROM (SELECT DISTINCT ON (m.code) m.code,m.display_name,m.display_order,d.device_name,d.id,kv.value,f.field_capacity_vwc,
+                SELECT * FROM (SELECT DISTINCT ON (m.code) m.code,m.display_name,m.display_order,d.device_name,d.id,d.field_id,kv.value,f.field_capacity_vwc,
                 """+FRESHNESS.replace("d.last_telemetry_at","(kv.value->>'timestamp')::timestamptz")
                 +" AS freshness "+DEVICES+"""
                  CROSS JOIN LATERAL jsonb_each(d.latest_metrics) AS kv(key,value)
                  JOIN iot_metric_definition m ON m.code=kv.key AND m.enabled AND m.category IN ('soil','weather','leaf')
                 """+scope.where()+"""
                   AND EXISTS (SELECT 1 FROM iot_device_metric_capability c WHERE c.device_id=d.id AND c.metric_code=m.code AND c.enabled)
-                ORDER BY m.code,(kv.value->>'timestamp')::timestamptz DESC,d.id) recent ORDER BY display_order LIMIT 10
+                ORDER BY m.code,(d.access_mode='real') DESC,(kv.value->>'timestamp')::timestamptz DESC NULLS LAST,d.id DESC)
+                recent ORDER BY display_order LIMIT 10
                 """).params(scope.params()).query((rs,n)->new Metric(rs.getString("code"),rs.getString("display_name"),
-                        rs.getString("device_name"),rs.getLong("id"),rs.getString("freshness"),catalog.json(rs.getString("value")),rs.getBigDecimal("field_capacity_vwc"))).list();
+                        rs.getString("device_name"),rs.getLong("id"),rs.getString("freshness"),catalog.json(rs.getString("value")),
+                        rs.getBigDecimal("field_capacity_vwc"),rs.getObject("field_id",Long.class))).list();
         long count=influx.pointCount(LocalDate.now(BEIJING).atStartOfDay(BEIJING).toInstant(),
-                filter.deviceType(),filter.source(),scope.fields());
+                filter.deviceType(),source,scope.fields());
         return ApiResult.ok(new Summary(total,online,total-online,rows.stream().mapToLong(Count::maintenance).sum(),active,
                 total==0?null:(online*100d)/total,count,rows.stream().mapToLong(Count::fresh).sum(),
                 rows.stream().mapToLong(Count::stale).sum(),rows.stream().mapToLong(Count::never).sum(),rows,metrics,alerts,events));
     }
 
     @GetMapping("/notifications")
-    ApiResult<Notifications> notifications(HttpServletRequest request,@RequestParam(required=false) Long fieldId) {
-        var scope=scope(access.actor(request),new Filter(fieldId,null,null,null));
+    ApiResult<Notifications> notifications(HttpServletRequest request,@RequestParam(required=false) Long fieldId,
+            @RequestParam(defaultValue="false") boolean includeSimulated) {
+        var source=includeSimulated?null:"real";
+        var scope=scope(access.actor(request),new Filter(fieldId,null,source,null));
         var alertScope=activity(scope,"a");
+        var alertFrom=" FROM iot_alert a JOIN patrol_device d ON d.id=a.device_id "+alertScope.where()
+                +" AND a.status IN ('active','acknowledged') "+(includeSimulated?"":" AND a.source='real' ");
+        var maintenanceFrom=scope.where()+"""
+                AND d.status IN ('active','maintenance') AND d.maintenance_interval_days>0
+                AND d.next_maintenance_at <= now()+interval '7 days'
+                """;
         var alerts=jdbc.sql("""
                 SELECT a.id,a.device_id,a.field_id,a.title,a.severity,a.source,a.last_triggered_at
-                FROM iot_alert a JOIN patrol_device d ON d.id=a.device_id
-                """+alertScope.where()+"""
-                AND a.status IN ('active','acknowledged')
+                """+alertFrom+"""
                 ORDER BY a.last_triggered_at DESC,a.id DESC LIMIT 5
                 """).params(alertScope.params()).query((rs,n)->new Alert(rs.getLong("id"),rs.getLong("device_id"),
                         rs.getObject("field_id",Long.class),rs.getString("title"),rs.getString("severity"),
                         rs.getString("source"),AlertEngine.instant(rs,"last_triggered_at"))).list();
         var maintenance=jdbc.sql("""
-                SELECT d.id,d.device_name,d.next_maintenance_at FROM patrol_device d
-                """+scope.where()+"""
-                AND d.status='active' AND d.maintenance_interval_days>0
-                AND d.next_maintenance_at <= now()+interval '7 days'
+                SELECT d.id,d.device_name,d.next_maintenance_at,d.access_mode FROM patrol_device d
+                """+maintenanceFrom+"""
                 ORDER BY d.next_maintenance_at,d.id LIMIT 5
                 """).params(scope.params()).query((rs,n)->new MaintenanceDue(rs.getLong("id"),
-                        rs.getString("device_name"),AlertEngine.instant(rs,"next_maintenance_at"))).list();
-        return ApiResult.ok(new Notifications(alerts,maintenance,pests.notifications(scope.fields())));
+                        rs.getString("device_name"),AlertEngine.instant(rs,"next_maintenance_at"),rs.getString("access_mode"))).list();
+        var alertTotal=jdbc.sql("SELECT count(*) AS total,count(*) FILTER(WHERE a.source='real') AS real "+alertFrom)
+                .params(alertScope.params()).query(NotificationTotals.class).single();
+        var maintenanceTotal=jdbc.sql("SELECT count(*) AS total,count(*) FILTER(WHERE d.access_mode='real') AS real FROM patrol_device d "
+                +maintenanceFrom).params(scope.params()).query(NotificationTotals.class).single();
+        var pest=pests.notifications(scope.fields(),includeSimulated);
+        return ApiResult.ok(new Notifications(alerts,maintenance,pest.items(),
+                alertTotal.total()+pest.total(),maintenanceTotal.total(),
+                alertTotal.real()+pest.realTotal(),maintenanceTotal.real()));
     }
 
     @GetMapping("/devices/map")
     ApiResult<MapData> map(HttpServletRequest request,@ModelAttribute Filter filter) {
-        var scope=scope(access.actor(request),filter);
+        var scope=scope(access.actor(request),new Filter(filter.fieldId(),filter.deviceType(),
+                "all".equals(filter.source())?null:filter.source(),filter.hours()));
         var positions=jdbc.sql("""
                 SELECT d.id,d.device_sn,d.device_name,d.device_type,t.name AS type_name,d.field_id,f.name AS field_name,
                     d.status,d.online,d.access_mode,d.last_seen_at,d.next_maintenance_at,d.maintenance_interval_days,

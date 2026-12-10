@@ -52,6 +52,7 @@ export const previewDevicesCsv = file => {
   return client.post('/patrol/devices/import/preview', form).then(data)
 }
 export const executeDevicesCsv = jobId => client.post('/patrol/devices/import/execute', { jobId }, { timeout: 60000 }).then(data)
+export const deviceCsvTemplate = () => client.get('/patrol/devices/import/template',{responseType:'blob'}).then(response=>response.data)
 export const exportDevicesCsv = params => client.get('/patrol/devices/export', { params, responseType: 'blob' })
 export const getSimulators = () => client.get('/iot/simulator/devices').then(data)
 export const createSimulator = body => client.post('/iot/simulator/devices', body).then(data)
@@ -90,7 +91,8 @@ export const getDeviceDetail = id => client.get('/iot/devices/'+id+'/detail').th
 export const getDeviceRaw = (id,page) => client.get('/iot/devices/'+id+'/telemetry/raw',{params:{page}}).then(data)
 export const getDeviceEvents = (id,page) => client.get('/iot/devices/'+id+'/events',{params:{page}}).then(data)
 export const applyDeviceBatch = body => client.post('/patrol/devices/batch',body).then(data)
-export const rotateDeviceCredential = id => client.post('/patrol/devices/'+id+'/credentials/rotate').then(data)
+export const rotateDeviceCredential = (id, initialOnly = false) =>
+  client.post('/patrol/devices/'+id+'/credentials/rotate', null, { params: { initialOnly } }).then(data)
 
 export function resetIotSession() {
   sessionVersion++
@@ -101,4 +103,4 @@ export function resetIotSession() {
 }
 export const clearSimulatorKit = fieldId => client.delete('/iot/simulator/kits/' + fieldId).then(data)
 export const deploySimulatorKit = fieldId => client.post('/iot/simulator/kits/' + fieldId).then(data)
-export const getDeviceConnection = id => client.post('/patrol/devices/' + id + '/connection').then(data)
+export const getDeviceConnection = id => client.get('/patrol/devices/' + id + '/connection').then(data)

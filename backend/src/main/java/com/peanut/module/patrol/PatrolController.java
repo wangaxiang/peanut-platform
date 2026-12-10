@@ -5,7 +5,6 @@ import java.time.Duration;
 import java.util.Map;
 
 import com.peanut.common.ApiResult;
-import com.peanut.module.auth.AuthHttp;
 import com.peanut.module.iot.IotAccess;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -38,14 +37,15 @@ class PatrolController {
 
     @PostMapping("/tasks")
     ApiResult<PatrolTask> create(@Valid @RequestBody PatrolService.CreateTask input,HttpServletRequest request) {
-        AuthHttp.requireField(request,input.fieldId(),true);
+        checkField(request,input.fieldId(),true);
         return ApiResult.ok(patrol.create(input));
     }
 
     @GetMapping("/tasks")
     ApiResult<Page<PatrolTask>> tasks(@RequestParam(required = false) Long fieldId, Pageable page,HttpServletRequest request) {
-        if (fieldId!=null) AuthHttp.requireField(request,fieldId,false);
-        return ApiResult.ok(repository.tasks(fieldId,AuthHttp.fields(request),page));
+        var actor=access.actor(request);
+        if (fieldId!=null) actor.checkField(fieldId);
+        return ApiResult.ok(repository.tasks(fieldId,actor.fields(),page));
     }
 
     @PutMapping("/tasks/{id}")
@@ -62,15 +62,17 @@ class PatrolController {
 
     @PutMapping("/tasks/{id}/status")
     ApiResult<PatrolTask> status(@PathVariable long id, @RequestBody @Valid TaskStatus input,HttpServletRequest request) {
-        AuthHttp.requireField(request,patrol.task(id).fieldId(),true);
+        checkField(request,patrol.task(id).fieldId(),true);
         return ApiResult.ok(patrol.setStatus(id, input.status()));
     }
 
     @GetMapping("/tasks/legacy-bindings")
     ApiResult<Page<PatrolRepository.LegacyBinding>> legacyBindings(
             @RequestParam(required = false) Long fieldId, Pageable page, HttpServletRequest request) {
-        access.actor(request).require(IotAccess.Role.ADMIN);
-        return ApiResult.ok(repository.legacyBindings(fieldId, page));
+        var actor=access.actor(request);
+        actor.require(IotAccess.Role.ADMIN);
+        if (fieldId!=null) actor.checkField(fieldId);
+        return ApiResult.ok(repository.legacyBindings(fieldId,actor.fields(),page));
     }
 
     @PutMapping("/tasks/{id}/drone")
@@ -78,20 +80,22 @@ class PatrolController {
             HttpServletRequest request) {
         var actor = access.actor(request);
         actor.require(IotAccess.Role.ADMIN);
+        actor.checkField(patrol.task(id).fieldId());
         return ApiResult.ok(patrol.mapLegacyTask(id, input.droneDeviceId(), actor.name()));
     }
 
     @PostMapping("/tasks/{id}/flights")
     ApiResult<PatrolFlight> newFlight(@PathVariable long id,HttpServletRequest request) {
-        AuthHttp.requireField(request,patrol.task(id).fieldId(),true);
+        checkField(request,patrol.task(id).fieldId(),true);
         return ApiResult.ok(patrol.newFlight(id));
     }
 
     @GetMapping("/flights")
     ApiResult<Page<PatrolFlight>> flights(@RequestParam(required = false) Long fieldId,
             @RequestParam(defaultValue = "false") boolean ndviOnly, Pageable page,HttpServletRequest request) {
-        if (fieldId!=null) AuthHttp.requireField(request,fieldId,false);
-        return ApiResult.ok(repository.flights(fieldId,ndviOnly,AuthHttp.fields(request),page));
+        var actor=access.actor(request);
+        if (fieldId!=null) actor.checkField(fieldId);
+        return ApiResult.ok(repository.flights(fieldId,ndviOnly,actor.fields(),page));
     }
 
     @GetMapping("/flights/{id}")
@@ -126,8 +130,14 @@ class PatrolController {
 
     private PatrolFlight requireFlight(HttpServletRequest request,long id,boolean write) {
         var flight=patrol.flight(id);
-        AuthHttp.requireField(request,flight.fieldId(),write);
+        checkField(request,flight.fieldId(),write);
         return flight;
+    }
+
+    private void checkField(HttpServletRequest request,long fieldId,boolean write) {
+        var actor=access.actor(request);
+        if (write) actor.require(IotAccess.Role.OPERATOR);
+        actor.checkField(fieldId);
     }
 
     record TaskStatus(@NotBlank @Pattern(regexp = "active|paused") String status) {}

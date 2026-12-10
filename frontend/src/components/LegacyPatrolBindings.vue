@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { getDevices } from '../api/devices'
 import { getLegacyBindings, mapLegacyTask, requestMessage } from '../api/patrol'
 
-const props = defineProps({ fieldId: Number })
+const props = defineProps({ fieldId: Number, open: Boolean })
 const emit = defineEmits(['close', 'mapped'])
 const page = ref(1)
 const result = ref(null)
@@ -77,8 +77,9 @@ watch(page, load, { immediate: true })
 </script>
 
 <template>
-  <el-dialog :model-value="true" title="核对历史巡田任务" width="min(800px, 94vw)"
-    class="ops-drawer" :before-close="() => { if (!saving) emit('close') }">
+  <el-dialog :model-value="open" title="核对历史巡田任务" width="min(800px, 94vw)"
+    class="ops-drawer" :before-close="done => { if (!saving) done() }"
+    @update:model-value="open => { if (!open) emit('close') }">
     <p class="ops-muted">对照设备台账和原始巡田记录，确认实际执行任务的无人机。</p>
     <p v-if="listError" role="alert" class="monitor-error">
       {{ listError }} <el-button @click="load">重试</el-button>

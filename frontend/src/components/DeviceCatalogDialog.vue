@@ -1,5 +1,6 @@
 <script setup>
 import { ref, reactive, watch } from 'vue'
+import { ElCheckbox } from 'element-plus'
 import { getDeviceTypes, getMetricDefinitions, saveDeviceType, saveMetricDefinition } from '../api/iot'
 import { requestMessage } from '../api/patrol'
 
@@ -73,11 +74,11 @@ async function save() {
         <template v-if="tab==='type'">
           <label>默认采样间隔（秒）</label><el-input-number v-model="form.defaultSampleIntervalSeconds" :min="5" :max="86400" />
           <label>默认离线阈值（秒）</label><el-input-number v-model="form.defaultOfflineTimeoutSeconds" :min="1" :max="604800" />
-          <label><input v-model="form.fieldRequired" type="checkbox">须绑定地块</label>
+          <ElCheckbox v-model="form.fieldRequired">须绑定地块</ElCheckbox>
           <label for="catalog-metrics">建议指标</label>
-          <select id="catalog-metrics" v-model="form.codes" multiple size="5">
-            <option v-for="metric in metrics.filter(row=>row.enabled)" :key="metric.code" :value="metric.code">{{ metric.displayName }}</option>
-          </select>
+          <el-select id="catalog-metrics" v-model="form.codes" multiple filterable>
+            <el-option v-for="metric in metrics.filter(row=>row.enabled)" :key="metric.code" :value="metric.code" :label="metric.displayName" />
+          </el-select>
         </template>
         <template v-else>
           <label for="catalog-unit">统一单位</label><el-input id="catalog-unit" v-model="form.canonicalUnit" />
@@ -89,7 +90,7 @@ async function save() {
           </div>
         </template>
         <label for="catalog-description">说明</label><el-input id="catalog-description" v-model="form.description" type="textarea" :rows="2" />
-        <label><input v-model="form.enabled" type="checkbox">启用</label>
+        <ElCheckbox v-model="form.enabled">启用</ElCheckbox>
         <p v-if="error" role="alert" class="monitor-error">{{ error }}</p>
         <el-button native-type="submit" type="primary" :loading="saving">保存目录</el-button>
       </form>

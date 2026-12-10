@@ -69,10 +69,10 @@ const reading=(value,unit,digits=0)=>Number.isFinite(value)?value.toFixed(digits
 
 <template>
   <div ref="container" class="weather-host" @pointerenter="hover" @pointerleave="leave">
-    <button ref="trigger" type="button" class="bp-weather bp-control" aria-controls="weather-card" :aria-expanded="open" @click="toggle">
+    <button ref="trigger" type="button" class="bp-weather bp-control" aria-label="地块天气" aria-controls="weather-card" :aria-expanded="open" @click="toggle">
       <PartlyCloudy aria-hidden="true" />
-      {{ weather ? reading(weather.value,' °C',1)+' · '+weather.condition : '地块天气' }}
-      <ArrowDown aria-hidden="true" />
+      <span class="weather-trigger-text">{{ weather ? reading(weather.value,' °C',1)+' · '+weather.condition : '地块天气' }}</span>
+      <ArrowDown class="weather-trigger-arrow" aria-hidden="true" />
     </button>
     <Transition name="weather-pop">
       <section v-if="open" id="weather-card" class="weather-card" aria-label="地块农事气象">
@@ -116,13 +116,14 @@ const reading=(value,unit,digits=0)=>Number.isFinite(value)?value.toFixed(digits
 .weather-card header,.weather-current { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
 .weather-card header span,.weather-meta,.weather-days small { color:var(--botanical-muted); font-size:.76rem; }
 .weather-current { justify-content:flex-start; margin:12px 0 0; }
-.weather-current > div,.weather-days li { background:#f1f6f2; border-radius:9px; padding:6px 9px; flex:1; }
+.weather-current > div,.weather-days li { background:var(--capsule-card,#f1f6f2); border-radius:9px; padding:6px 9px; flex:1; }
 .weather-current dt { font-size:.76rem; } .weather-current dd { margin:2px 0 0; font-weight:700; }
 .weather-card h3 { margin:12px 0 6px; font-size:.88rem; }
 .weather-card p { margin:6px 0 0; }
 .weather-days { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); list-style:none; padding:0; gap:4px; margin:0; }
 .weather-days li { display:grid; gap:2px; min-width:0; }
-.weather-tips { margin:8px 0 0; padding:7px 7px 7px 22px; background:#fbf3df; color:#654b1f; border-radius:9px; }
+.weather-tips { margin:8px 0 0; padding:7px 7px 7px 22px; background:var(--capsule-risk,#fbf3df); color:var(--capsule-alert,#654b1f); border-radius:9px; }
+@media (max-width:760px) { .weather-trigger-text,.weather-trigger-arrow { display:none; } }
 .weather-pop-enter-active,.weather-pop-leave-active { transition:opacity 140ms ease,transform 140ms ease; }
 .weather-pop-enter-from,.weather-pop-leave-to { opacity:0; transform:translateY(-4px); }
 @media (max-width:760px) { .weather-host { position:static; } .weather-card { right:10px; } }

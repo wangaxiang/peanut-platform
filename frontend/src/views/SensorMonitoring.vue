@@ -9,9 +9,11 @@ import { compareTelemetry, exportTelemetry, getMetricDefinitions, iotRole, lates
   telemetryTable } from '../api/iot'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import TelemetryChart from '../components/TelemetryChart.vue'
+import { formatMetricValue, telemetryGap } from '../composables/telemetryDisplay'
 
-const props=defineProps({fieldId:Number, fieldChoices:Array, embedded:Boolean})
-const droughtLine=ref(false), showRelativeFc=ref(false)
+const props=defineProps({fieldId:Number, fieldChoices:Array, embedded:Boolean, route:String})
+const emit=defineEmits(['copilot'])
+const droughtLine=ref(true), showRelativeFc=ref(true)
 const moistureCode='soil_moisture_vwc_pct', soilTemperatureCode='soil_temp_c'
 let serial=new URLSearchParams(location.hash.split('?')[1]).get('serial')
 const ranges=[['1h','1 小时',1,'1m'],['6h','6 小时',6,'5m'],['24h','24 小时',24,'15m'],
@@ -44,6 +46,22 @@ const availableMetrics=computed(()=>{
 const selectedCount=computed(()=>mode.value==='device'?selections.value.length:fields.value.length)
 const ready=computed(()=>selectedCount.value>0&&metricCodes.value.length>0)
 const groupLabel=row=>mode.value==='field'?fieldNames.value[row.fieldId]:selectionNames.value[row.deviceId]
+const linkedPreset=computed(()=>new URLSearchParams(props.route?.split('?')[1]).get('preset'))
+const linkedMetric=computed(()=>new URLSearchParams(props.route?.split('?')[1]).get('metric'))
+watch(linkedPreset,value=>{if(ranges.some(item=>item[0]===value)) preset.value=value},{immediate:true})
+watch([availableMetrics,linkedMetric],([metrics,code])=>{
+  if(code&&metrics.some(metric=>metric.code===code)) metricCodes.value=[code]
+})
+function analyzeCurves() {
+  const names=metricCodes.value.map(code=>byCode.value[code]?.displayName).filter(Boolean)
+  const active=mode.value==='field'?fields.value[0]?.id:field.value??devices.value.find(row=>row.id===selections.value[0])?.fieldId
+  const period=ranges.find(item=>item[0]===preset.value)?.[1]??'自定义时段'
+  const context=samples.value.slice(-6).map(row=>[
+    formatTime.format(new Date(row.time)),byCode.value[row.metric]?.displayName??row.metric,
+    formatted(row.value,row.metric),nameSource(row.source),
+  ].join(' ')).join('；')
+  emit('copilot',{fieldId:active,prompt:'请分析'+period+'内的'+(names.join('、')||'环境指标')+'，区分实测与演示，给出复核建议。\n'+context})
+}
 
 function queryRange() {
   if (preset.value==='custom') {
@@ -137,7 +155,6 @@ async function addField(id) {
     const item=await getField(id)
     if(fields.value.length<5&&!fields.value.some(row=>row.id===id)) fields.value=[...fields.value,item]
   } catch(error) { ElMessage.error(requestMessage(error,'无法读取地块')) }
-  finally { if(mode.value==='field') field.value=undefined }
 }
 function selectField(id) {
   if (mode.value==='field') addField(id)
@@ -187,14 +204,11 @@ const charts=computed(()=>{
     const plotKey=agronomic ? [row.metric,row.fieldId,unit].join('|') : unit
     const key=[group,row.deviceId,row.fieldId,row.metric,row.source].join('|')
     if(!series.has(key)) {
-      const thresholds=moisture
-        ? (droughtLine.value&&hasFieldCapacity(capacity) ? [{name:'农艺缺水参考 · 60% FC',value:relative?60:capacity*0.6,agronomy:true}] : [])
-        : [['参考下限',metric.recommendedMin],['参考上限',metric.recommendedMax]]
-          .filter(([,value])=>Number.isFinite(value)).map(([limit,value])=>({name:metric.displayName+limit,value}))
+      const band=agronomic&&profile ? agronomyBand(profile.currentGrowthStage,relative?'relative_fc_pct':row.metric,capacity) : null
+      const thresholds=moisture&&droughtLine.value&&band ? [{name:'当前生育期缺水参考',value:band.min,agronomy:true}] : []
       const item={label:group+' · '+name+' · '+nameSource(row.source),simulated:row.source==='simulated',data:[],thresholds}
       series.set(key,item)
       if(!plots.has(plotKey)) {
-        const band=agronomic&&profile ? agronomyBand(profile.currentGrowthStage,relative?'relative_fc_pct':row.metric,capacity) : null
         const title=agronomic ? [profile?.name,name].filter(Boolean).join(' · ') : undefined
         const hint=moisture&&showRelativeFc.value&&!relative ? '田间持水量暂无，继续显示 %VWC' : undefined
         plots.set(plotKey,{key:plotKey,unit,title,band,hint,series:[]})
@@ -203,15 +217,19 @@ const charts=computed(()=>{
     }
     const points=series.get(key).data
     const x=Date.parse(row.time), previous=points.at(-1)
-    if(previous && x-previous.x>range.value.step) points.push({x:previous.x+range.value.step,y:null})
+    const device=latest.value[row.deviceId]
+    if(previous && x-previous.x>telemetryGap(range.value.step,device?.sampleIntervalSeconds)) {
+      points.push({x:previous.x+range.value.step,y:null})
+    }
     points.push({x,y:relative&&Number.isFinite(row.value)?row.value*100/capacity:row.value})
   }
   return [...plots.values()]
 })
 
 function moistureReading(item) {
-  const capacity=fieldProfiles.value.get(item.device?.fieldId)?.fieldCapacityVwc
-  return item.code==='soil_moisture_vwc_pct' && soilMoistureStatus(item.reading?.value,capacity)
+  const field=fieldProfiles.value.get(item.device?.fieldId)
+  return item.code==='soil_moisture_vwc_pct'
+    && soilMoistureStatus(item.reading?.value,field?.fieldCapacityVwc,field?.currentGrowthStage)
 }
 const cards=computed(()=>mode.value==='device'?selections.value.flatMap(id=>metricCodes.value.map(code=>{
   const device=latest.value[id]
@@ -228,7 +246,7 @@ function fresh(device,reading) {
   return '在线'
 }
 function formatted(value,code) {
-  return new Intl.NumberFormat('zh-CN',{maximumFractionDigits:byCode.value[code].precisionDigits}).format(value)
+  return formatMetricValue(value,byCode.value[code]?.precisionDigits)
 }
 async function download() {
   try {
@@ -241,10 +259,17 @@ async function download() {
   } catch(error) { ElMessage.error(requestMessage(error,'导出失败')) }
 }
 watch(()=>props.fieldId,id=>{
+  field.value=id
   if(mode.value==='field') { addField(id); return }
-  field.value=id;selections.value=[];metricCodes.value=[];initialized.value=false
+  selections.value=[];metricCodes.value=[];initialized.value=false
 })
 watch(mode,value=>{ if(value==='field') addField(field.value) })
+watch([linkedMetric,()=>props.fieldId],([metric,id])=>{
+  if(metric!==moistureCode||!id) return
+  field.value=id
+  if(mode.value==='field') addField(id)
+  else mode.value='field'
+},{immediate:true})
 watch([mode,field,source,iotRole],()=>loadDirectory())
 watch(availableMetrics,metrics=>{
   metricCodes.value=metricCodes.value.filter(code=>metrics.some(metric=>metric.code===code))
@@ -285,7 +310,7 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
     <section class="monitor-panel telemetry-filters" aria-label="监测筛选">
       <label>对比方式<el-select class="botanical-select" :persistent="false" v-model="mode" aria-label="对比方式"><el-option value="device" label="按设备" /><el-option value="field" label="按地块" /></el-select></label>
       <label>{{ mode==='device'?'地块筛选':'添加对比地块' }}
-        <PatrolFieldSelect :model-value="field" :label="mode==='device'?'全部地块':'添加对比地块'"
+        <PatrolFieldSelect :model-value="mode==='device'?field:undefined" :label="mode==='device'?'全部地块':'添加对比地块'"
           popper-class="telemetry-options" @update:model-value="selectField" />
       </label>
       <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select></label>
@@ -310,6 +335,7 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
         <button v-for="[key,label] in ranges" :key="key" type="button" :aria-pressed="preset===key" @click="preset=key">{{ label }}</button>
         <button type="button" :aria-pressed="preset==='custom'" @click="preset='custom'">自定义</button>
       </div>
+      <el-button :disabled="!ready" @click="analyzeCurves">用 Copilot 分析曲线</el-button>
       <template v-if="preset==='custom'">
         <label>开始时间<el-date-picker v-model="customStart" type="datetime" value-format="YYYY-MM-DDTHH:mm" aria-label="开始时间（北京时间）" /></label>
         <label>结束时间<el-date-picker v-model="customEnd" type="datetime" value-format="YYYY-MM-DDTHH:mm" aria-label="结束时间（北京时间）" /></label>
@@ -349,7 +375,7 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
         <h2>历史遥测</h2>
         <div class="telemetry-chart-actions">
           <ElCheckbox v-if="metricCodes.includes(moistureCode)&&view==='chart'" v-model="showRelativeFc">换算 %FC</ElCheckbox>
-          <ElCheckbox v-if="metricCodes.includes(moistureCode)" v-model="droughtLine">60% FC 参考线</ElCheckbox>
+          <ElCheckbox v-if="metricCodes.includes(moistureCode)" v-model="droughtLine">当前生育期缺水参考线</ElCheckbox>
           <div class="telemetry-view-options" role="group" aria-label="数据呈现方式">
             <button type="button" :aria-pressed="view==='chart'" @click="view='chart'">曲线</button>
             <button type="button" :aria-pressed="view==='table'" @click="view='table'">数据表</button>

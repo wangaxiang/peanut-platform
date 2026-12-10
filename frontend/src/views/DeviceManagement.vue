@@ -2,8 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElCheckbox, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElMessageBox, ElSwitch } from 'element-plus'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
+import FieldMapLink from '../components/FieldMapLink.vue'
+import { useAuthStore } from '../stores/auth'
 import { ArrowDown, Box, CircleCheck, CircleClose, Connection, MagicStick, Tools } from '@element-plus/icons-vue'
-import DeviceConnectForm from '../components/DeviceConnectForm.vue'
 import DeviceConnectionDrawer from '../components/DeviceConnectionDrawer.vue'
 import SimulatorDrawer from '../components/SimulatorDrawer.vue'
 import PatrolDeviceDetail from './PatrolDeviceDetail.vue'
@@ -13,13 +14,15 @@ import DeviceWizard from '../components/DeviceWizard.vue'
 import DeviceGroupDialog from '../components/DeviceGroupDialog.vue'
 import DeviceCsvDialog from '../components/DeviceCsvDialog.vue'
 import DeviceCatalogDialog from '../components/DeviceCatalogDialog.vue'
-import { batchDeviceLifecycle, deviceStatuses, getDevices, getDeviceStats } from '../api/devices'
+import { deviceStatuses, getDevices, getDeviceStats } from '../api/devices'
 import { applyDeviceBatch, canEditIot, clearSimulatorKit, deploySimulatorKit, exportDevicesCsv, getDeviceTypes, getGroups, iotRole, iotSession, isIotAdmin } from '../api/iot'
 import { formatTime, requestMessage } from '../api/patrol'
+import { replaceHashParams } from '../composables/hashRoute'
 
-const props=defineProps({fieldId:Number})
+const props=defineProps({fieldId:Number,route:String})
+const auth=useAuthStore()
 const emit=defineEmits(['request-iot-access'])
-const realForm=ref(false), guide=ref(null), simulator=ref(null), detail=ref(null)
+const guide=ref(null), simulator=ref(null), detail=ref(null)
 const kitOpen=ref(false), kitField=ref(), kitError=ref(''), batchOpen=ref(false)
 const modes=[['','在用设备'],['real','实机接入'],['simulated','模拟演示'],['retired','已退役归档']]
 const archived=ref(false), hideRetired=ref(true), clearingKit=ref(false)
@@ -30,7 +33,6 @@ function selectMode(value) {
   filters.source=archived.value?'':value
   filters.status=archived.value?'retired':hideRetired.value?'in_use':''
 }
-let openedFromRoute=false
 const filters=reactive({ keyword:'',deviceType:'',fieldId:props.fieldId,online:'',status:'in_use',source:'',groupId:undefined,sort:'createdAt,desc' })
 const devices=ref([])
 const types=ref([])
@@ -46,6 +48,9 @@ const groupOpen=ref(false)
 const csvOpen=ref(false)
 const catalogOpen=ref(false)
 const chosen=ref([])
+const selectableIds=computed(()=>devices.value.filter(permitted).map(row=>row.id))
+const selectedOnPage=computed(()=>selectableIds.value.filter(id=>chosen.value.includes(id)).length)
+const allPageSelected=computed(()=>selectedOnPage.value>0&&selectedOnPage.value===selectableIds.value.length)
 const groupTarget=ref()
 const batchTags=ref('')
 const busy=ref(false)
@@ -58,7 +63,7 @@ async function refresh() {
   const current=++request
   loading.value=true
   try {
-    const [list,totals]=await Promise.all([getDevices({...parameters(),page:page.value-1,size:20}),getDeviceStats()])
+    const [list,totals]=await Promise.all([getDevices({...parameters(),page:page.value-1,size:20}),getDeviceStats({fieldId:filters.fieldId})])
     if(current!==request) return
     devices.value=list.content
     count.value=list.totalElements
@@ -73,6 +78,9 @@ async function options() {
 }
 function open(row=null){ edit.value=row;wizard.value=true }
 function permitted(row){ return canEditIot.value&&(row.accessMode!=='simulated'||isIotAdmin.value) }
+function selectPage(checked) {
+  chosen.value=checked?[...selectableIds.value]:[]
+}
 const batchActions={enable:'批量启用',disable:'批量停用',retire:'批量退役',purge_simulated:'批量删除模拟设备'}
 watch(hideRetired, () => { if (!archived.value) filters.status=hideRetired.value?'in_use':'' })
 async function lifecycleBatch(action) {
@@ -85,18 +93,16 @@ async function lifecycleBatch(action) {
   }
   busy.value=true
   try {
-    const result=['retire','purge_simulated'].includes(action)
-      ? {updated:await applyDeviceBatch({deviceIds:ids,action})}
-      : await batchDeviceLifecycle(ids,action)
+    const updated=await applyDeviceBatch({deviceIds:ids,action})
     chosen.value=[]
     await refresh()
-    ElMessage.success('已处理 '+result.updated+' 台设备')
+    ElMessage.success('已处理 '+updated+' 台设备')
   } catch(error) { ElMessage.error(requestMessage(error,'批量操作失败')) }
   finally { busy.value=false }
 }
 function removed(id) {
   chosen.value=chosen.value.filter(selection=>selection!==id)
-  if (detail.value===id) detail.value=null
+  if (detail.value===id) closeDevice()
   if (devices.value.length===1&&page.value>1) page.value--
   else refresh()
 }
@@ -112,6 +118,7 @@ async function exportCsv() {
   finally{busy.value=false}
 }
 async function batch(group) {
+  if(busy.value||!chosen.value.length) return
   const options=group?{groupId:groupTarget.value}:{tags:batchTags.value.split(',').map(tag=>tag.trim()).filter(Boolean)}
   if(!group) {
     try { await ElMessageBox.confirm('这将替换所选设备的现有标签','批量更新标签',{type:'warning'}) }
@@ -130,10 +137,13 @@ watch(filters,()=>{
 })
 watch(page,()=>{chosen.value=[];refresh()})
 function openDevice(row) { detail.value=row.id }
+function closeDevice() {
+  detail.value=null
+  replaceHashParams({deviceId:null,tab:null})
+}
 function registerDone(row) {
   refresh()
-  if(isIotAdmin.value) guide.value=row
-  else ElMessage.success('设备已登记，可由管理员生成接入配置')
+  if(!edit.value&&isIotAdmin.value&&row.accessMode==='real'&&row.protocol==='mqtt'&&row.status==='active') guide.value=row
 }
 function openKit(clear=false) {
   clearingKit.value=clear===true
@@ -173,27 +183,39 @@ function manage(key) {
   if(key==='groups') groupOpen.value=true
   if(key==='import') csvOpen.value=true
   if(key==='export') exportCsv()
-  if(key==='batch') batchOpen.value=true
+  if(key==='batch'&&chosen.value.length) batchOpen.value=true
 }
 watch(()=>props.fieldId,id=>{filters.fieldId=id})
-function initialize() {
-  if(!location.hash.startsWith('#/patrol/devices?') || openedFromRoute) return
-  const params=new URLSearchParams(location.hash.split('?')[1])
+const routeParams=computed(()=>new URLSearchParams(props.route?.split('?')[1]))
+const detailTab=computed(()=>routeParams.value.get('tab'))
+const linkedDevice=computed(()=>{
+  const id=routeParams.value.get('deviceId')
+  return /^\d{1,15}$/.test(id)?Number(id):null
+})
+watch(linkedDevice,(id,previous)=>{
+  if(id || detail.value===previous) detail.value=id
+},{immediate:true})
+const listQuery=computed(()=>{
+  const params=routeParams.value
+  return JSON.stringify(['deviceType','source','keyword','status','online'].map(key=>params.get(key)))
+})
+watch(listQuery,()=>{
+  const params=routeParams.value
   for(const key of ['deviceType','source','keyword']) filters[key]=params.get(key)??''
   filters.status=params.get('status')||'in_use'
   archived.value=filters.status==='retired'
-  if(/^\d{1,15}$/.test(params.get('fieldId'))) filters.fieldId=Number(params.get('fieldId'))
-  const on=params.get('online')
-  if(on==='true'||on==='false') filters.online=on==='true'
+  const online=params.get('online')
+  filters.online=online==='true'||online==='false'?online==='true':''
   advanced.value=!!((filters.status!=='in_use'&&!archived.value)||filters.source||filters.online!=='')
-  if(params.get('add')==='1'&&canEditIot.value) realForm.value=true
-  if(params.get('kit')==='1'&&isIotAdmin.value) openKit()
-  if(/^\d+$/.test(params.get('deviceId'))) detail.value=Number(params.get('deviceId'))
-  if(iotRole.value) openedFromRoute=true
-}
-watch(iotRole,()=>{initialize();options();refresh()})
+},{immediate:true})
+watch([iotRole,()=>routeParams.value.get('add'),()=>routeParams.value.get('kit')],([role,add,kit])=>{
+  if(!role) return
+  if(add==='1'&&canEditIot.value) open()
+  if(kit==='1'&&isIotAdmin.value) openKit()
+},{immediate:true})
+watch(iotRole,()=>{options();refresh()})
 onMounted(()=>{
-  iotSession().catch(()=>{});initialize();options();refresh()
+  iotSession().catch(()=>{});options();refresh()
   timer=setInterval(()=>{if(!document.hidden&&!loading.value&&!wizard.value) refresh()},10000)
 })
 onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
@@ -204,9 +226,15 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
     <header class="workbench-hero">
       <div><h1>设备接入与模拟</h1><p>统一管理实机连接、田间设备与模拟演示。</p></div>
       <div class="iot-actions">
-        <el-button v-if="canEditIot" type="primary" :icon="Connection" @click="realForm=true">接入真实设备</el-button>
-        <el-button v-if="isIotAdmin" class="kit-button" :icon="MagicStick" @click="openKit">一键部署模拟套件</el-button>
-        <el-button v-if="isIotAdmin" plain type="danger" @click="openKit(true)">一键清理模拟套件</el-button>
+        <FieldMapLink :field-id="filters.fieldId" />
+        <el-button v-if="canEditIot" type="primary" :icon="Connection" @click="open()">接入真实设备</el-button>
+        <ElDropdown v-if="isIotAdmin" trigger="click" @command="action=>openKit(action==='clear')">
+          <el-button :icon="MagicStick">演示沙盒</el-button>
+          <template #dropdown><ElDropdownMenu>
+            <ElDropdownItem command="deploy">一键部署模拟套件</ElDropdownItem>
+            <ElDropdownItem command="clear" divided>一键清理模拟套件</ElDropdownItem>
+          </ElDropdownMenu></template>
+        </ElDropdown>
         <ElDropdown v-if="canEditIot" trigger="click" @command="manage">
           <el-button :icon="ArrowDown">更多管理</el-button>
           <template #dropdown><ElDropdownMenu>
@@ -214,12 +242,12 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
             <ElDropdownItem v-if="isIotAdmin" command="groups">分组管理</ElDropdownItem>
             <ElDropdownItem command="import">CSV 导入</ElDropdownItem>
             <ElDropdownItem command="export">导出 CSV</ElDropdownItem>
-            <ElDropdownItem command="batch">批量标签与分组</ElDropdownItem>
+            <ElDropdownItem command="batch" :disabled="!chosen.length">批量标签与分组</ElDropdownItem>
           </ElDropdownMenu></template>
         </ElDropdown>
       </div>
     </header>
-    <p v-if="iotRole==='VIEWER'" class="device-readonly" role="status">你当前可以查看设备，编辑和退役需要管理权限。<el-button link type="primary" @click="emit('request-iot-access')">切换权限</el-button></p>
+    <p v-if="iotRole==='VIEWER'" class="device-readonly" role="status">你当前可以查看设备，编辑和退役需要管理权限。<el-button v-if="!auth.enabled" link type="primary" @click="emit('request-iot-access')">切换权限</el-button></p>
     <dl class="device-stat-grid">
       <div v-for="(label,key) in { total:'设备总数',online:'在线',offline:'离线',maintenance:'维护中' }" :key="key" class="monitor-panel">
         <span class="device-stat-icon" :data-metric="key"><component :is="{total:Box,online:CircleCheck,offline:CircleClose,maintenance:Tools}[key]" /></span>
@@ -276,7 +304,8 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
       </div>
       <div v-if="devices.length" class="monitor-table-wrap workbench-scroll" :aria-busy="loading">
         <table class="monitor-table iot-table">
-          <thead><tr><th v-if="canEditIot">选择</th><th>设备</th><th>类型与来源</th><th>地块／安装点</th>
+          <thead><tr><th v-if="canEditIot"><ElCheckbox aria-label="全选当前页" :model-value="allPageSelected"
+            :indeterminate="selectedOnPage>0&&!allPageSelected" :disabled="busy||!selectableIds.length" @change="selectPage" /></th><th>设备</th><th>类型与来源</th><th>地块／安装点</th>
             <th>连接状态</th><th>电量／信号</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="row in devices" :key="row.id" :class="{'device-retired-row':row.status==='retired'}">
@@ -296,7 +325,7 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
                 <div class="device-table-actions">
                   <button v-if="isIotAdmin&&row.status==='active'&&row.accessMode==='simulated'" type="button" class="action-pill is-sim" @click="simulator=row">模拟沙盒</button>
                   <button v-else-if="isIotAdmin&&row.status==='active'&&row.protocol==='mqtt'" type="button" class="action-pill is-real" @click="guide=row">接入配置</button>
-                  <DeviceLifecycleActions :device="row" compact @edit="open(row)" @changed="refresh" @removed="removed(row.id)" />
+                  <DeviceLifecycleActions :device="row" compact menu-edit @edit="open(row)" @changed="refresh" @removed="removed(row.id)" />
                 </div>
               </td>
             </tr>
@@ -325,14 +354,13 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
         <el-button type="primary" native-type="submit" :loading="busy" :disabled="!kitField">{{ clearingKit?'清理模拟设备':'部署并启动' }}</el-button>
       </form>
     </el-dialog>
-    <DeviceConnectForm v-model="realForm" :field-id="filters.fieldId" @saved="registerDone" />
     <DeviceConnectionDrawer :device="guide" @close="guide=null" />
     <SimulatorDrawer :device="simulator" @close="simulator=null" @changed="refresh" @removed="refresh" />
     <ElDrawer :model-value="!!detail" title="设备详情" size="min(100vw,960px)"
-      @update:model-value="open=>{if(!open)detail=null}">
-      <PatrolDeviceDetail v-if="detail" :device-id="String(detail)" :key="detail" @changed="refresh" @removed="removed(detail)" />
+      @update:model-value="open=>{if(!open)closeDevice()}">
+      <PatrolDeviceDetail v-if="detail" :device-id="String(detail)" :key="detail+':'+detailTab" @changed="refresh" @removed="removed(detail)" />
     </ElDrawer>
-    <DeviceWizard v-model="wizard" :device="edit" @saved="refresh" />
+    <DeviceWizard v-model="wizard" :device="edit" initial-mode="real" :initial-field-id="filters.fieldId" @saved="registerDone" />
     <DeviceGroupDialog v-model="groupOpen" @saved="options();refresh()" />
     <DeviceCsvDialog v-model="csvOpen" @saved="refresh" />
     <DeviceCatalogDialog v-model="catalogOpen" @saved="options();refresh()" />

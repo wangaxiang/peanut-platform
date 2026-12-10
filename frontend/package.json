@@ -16,6 +16,7 @@
     "echarts": "^6.1.0",
     "element-plus": "^2.11.0",
     "maplibre-gl": "^4.7.1",
+    "markdown-it": "15.0.3",
     "pinia": "2.1.7",
     "qrcode-generator": "2.0.4",
     "vue": "~3.4.38",

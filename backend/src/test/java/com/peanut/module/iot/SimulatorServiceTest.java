@@ -27,10 +27,15 @@ class SimulatorServiceTest {
 
     @Test
     void calibratedMoistureUsesSeventyTwoPercentOfHoldingCapacity() {
-        var tuning=json.createObjectNode().put("baseline",37);
+        var tuning=json.createObjectNode();
         assertEquals(17.3, SimulatorService.baseline("soil_moisture_vwc_pct",tuning,24.0));
         assertEquals(21.6, SimulatorService.baseline("soil_moisture_vwc_pct",tuning,30.0));
-        assertEquals(37.0, SimulatorService.baseline("soil_moisture_vwc_pct",tuning,null));
+    }
+
+    @Test
+    void customBaselineWinsEvenWithCalibratedHoldingCapacity() {
+        var tuning=json.createObjectNode().put("baseline",37);
+        assertEquals(37.0, SimulatorService.baseline("soil_moisture_vwc_pct",tuning,30.0));
     }
 
     private SimulatorService.Profile profile(String scenario, long step, double noise) {

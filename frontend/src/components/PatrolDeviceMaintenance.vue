@@ -1,9 +1,10 @@
 <script setup>
 import { reactive, ref, watch } from 'vue'
-import { createMaintenance, getMaintenance, updateMaintenance } from '../api/devices'
+import { ElCheckbox, ElMessage, ElMessageBox } from 'element-plus'
+import { changeDeviceStatus, createMaintenance, getMaintenance, updateMaintenance } from '../api/devices'
 import { formatTime, requestMessage } from '../api/patrol'
 
-const props = defineProps({ deviceId: { type: Number, required: true }, readonly: Boolean })
+const props = defineProps({ deviceId: { type: Number, required: true }, deviceStatus: String, readonly: Boolean })
 const emit = defineEmits(['saved'])
 const types = { inspection: '巡检', repair: '维修', firmware: '固件更新', battery: '电池维护', calibration: '校准', other: '其他' }
 const statuses = { planned: '计划中', in_progress: '进行中', completed: '已完成', cancelled: '已取消' }
@@ -40,7 +41,7 @@ function start(record=null) {
     assignedTo:record?.assignedTo ?? '',resolution:record?.resolution ?? '',
     startedAt:record?.startedAt?new Date(record.startedAt):null,completedAt:null,
     nextMaintenanceAt:record?.nextMaintenanceAt?new Date(record.nextMaintenanceAt):null,
-    dueAt:record?.dueAt?new Date(record.dueAt):null })
+    dueAt:record?.dueAt?new Date(record.dueAt):null,syncDeviceMaintenance:false })
   formError.value = ''
   open.value = true
 }
@@ -52,10 +53,12 @@ async function save() {
   }
   saving.value = true
   formError.value = ''
+  const offerRestore=form.status==='completed'&&props.deviceStatus==='maintenance'
   try {
     const payload={ ...form, startedAt: form.startedAt?.toISOString() ?? null,
       completedAt: form.status === 'completed' ? form.completedAt?.toISOString() ?? null : null,
-      dueAt:form.dueAt?.toISOString()??null,nextMaintenanceAt: form.nextMaintenanceAt?.toISOString() ?? null }
+      dueAt:form.dueAt?.toISOString()??null,nextMaintenanceAt: form.nextMaintenanceAt?.toISOString() ?? null,
+      syncDeviceMaintenance:form.status==='in_progress'&&form.syncDeviceMaintenance }
     if(editing.value) await updateMaintenance(editing.value.id,payload)
     else await createMaintenance(props.deviceId,payload)
     open.value = false
@@ -64,8 +67,16 @@ async function save() {
     emit('saved')
   } catch (cause) {
     formError.value = requestMessage(cause, '保存维护记录失败')
+    return
   } finally {
     saving.value = false
+  }
+  if(offerRestore&&await ElMessageBox.confirm('维护工单已完成，设备当前处于维护中。','恢复设备启用',
+    {confirmButtonText:'恢复启用',cancelButtonText:'保持维护',type:'info'}).then(()=>true,()=>false)) {
+    try {
+      await changeDeviceStatus(props.deviceId,'active')
+      emit('saved')
+    } catch(cause) { ElMessage.error(requestMessage(cause,'恢复设备启用失败')) }
   }
 }
 
@@ -115,6 +126,7 @@ watch(page, refresh, { immediate: true })
           <div><label for="maint-next">下次维护</label><el-date-picker id="maint-next" v-model="form.nextMaintenanceAt" type="datetime" placeholder="可选" /></div>
           <div><label for="maint-operator">操作人</label><el-input id="maint-operator" v-model="form.operatorName" maxlength="80" /></div>
         </div>
+        <ElCheckbox v-if="form.status==='in_progress'&&deviceStatus!=='maintenance'" v-model="form.syncDeviceMaintenance">同步将设备置为维护中</ElCheckbox>
         <label for="maint-description">维护内容</label>
         <el-input id="maint-description" v-model="form.description" type="textarea" :rows="4" maxlength="4000" />
         <template v-if="editing||form.status==='completed'">

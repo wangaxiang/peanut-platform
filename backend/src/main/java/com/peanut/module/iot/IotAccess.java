@@ -14,6 +14,13 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Component
 public class IotAccess {
+    static String monitoringSource(String source) {
+        if (source==null || source.isBlank()) return "real";
+        if ("all".equals(source)) return null;
+        if (List.of("real","simulated").contains(source)) return source;
+        throw IotCatalog.bad("数据来源无效");
+    }
+
     public enum Role { VIEWER, OPERATOR, ADMIN }
 
     public record Actor(String name, Role role, List<Long> fields) {

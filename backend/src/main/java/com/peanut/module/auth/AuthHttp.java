@@ -52,7 +52,7 @@ public class AuthHttp implements WebMvcConfigurer {
                 if (!auth.enabled()) return true;
                 var user = auth.bearer(request.getHeader("Authorization"));
                 String uri = request.getRequestURI().substring(request.getContextPath().length());
-                if (user == null && uri.matches("/api/knowledge/chunks(?:/[0-9]+|/import(?:/file)?)?")
+                if (user == null && uri.matches("/api/knowledge/(?:chunks(?:/[0-9]+(?:/(?:enabled|reembed))?|/import(?:/file)?)?|documents(?:/[0-9]+(?:/(?:chunks|enabled))?|/batch-delete)?|imports(?:/[0-9a-fA-F-]{36}(?:/confirm)?)?|retrieve)")
                         && matchesKnowledgeToken(knowledgeToken, request.getHeader("X-Knowledge-Admin-Token"))) return true;
                 if (user == null) throw AuthService.unauthorized();
                 request.setAttribute(USER, user);
@@ -62,12 +62,13 @@ public class AuthHttp implements WebMvcConfigurer {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无效的资源路径");
                 }
                 if (path.startsWith("/api/pest/")
-                        || path.startsWith("/api/iot/") && !path.matches("/api/iot/sensors(?:/.*)?")
+                        || path.startsWith("/api/iot/")
                         || path.matches("/api/patrol/(?:devices|device-types|device-groups|maintenance)(?:/.*)?")
                         || path.matches("/api/patrol/(?:tasks|flights)(?:/[0-9]+(?:/(?:status|flights|trigger|image|ndvi/.*))?)?")
                         || path.matches("/api/knowledge/qa(?:/stream|/history(?:/[0-9]+)?)?")
                         || ("GET".equals(request.getMethod()) && path.matches("/api/knowledge/citations/(?:documents/)?[0-9]+"))) return true;
-                if (path.matches("/api/reports/growth/[0-9]{1,18}(?:/pdf)?") && "GET".equals(request.getMethod())) {
+                if (path.matches("/api/reports/growth/[0-9]{1,18}(?:/pdf)?") && "GET".equals(request.getMethod())
+                        || path.matches("/api/reports/growth/[0-9]{1,18}") && "POST".equals(request.getMethod()) && "OPERATOR".equals(user.role())) {
                     user.checkField(Long.parseLong(path.split("/")[4]));
                     return true;
                 }

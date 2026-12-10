@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue'
-import { ArrowDown, Search } from '@element-plus/icons-vue'
+import { ArrowDown, Plus, Search } from '@element-plus/icons-vue'
+import { ElCheckbox } from 'element-plus'
 defineProps({
   metrics: Map,
   fields: { type: Array, required: true },
@@ -9,10 +10,15 @@ defineProps({
   total: Number,
   page: Number,
   keyword: String,
+  stage: String,
+  alertsOnly: Boolean,
+  canDraw: Boolean,
+  hasFields: Boolean,
 })
-defineEmits(['update:keyword', 'update:page', 'select'])
+defineEmits(['update:keyword', 'update:page', 'update:stage', 'update:alertsOnly', 'select', 'draw'])
 const collapsed = ref(false)
-const stages = { 苗期: 'seedling', 花针期: 'flowering', 结荚期: 'pod', 饱果期: 'mature', 收获期: 'harvest', 待播种: 'pending', 未播种: 'pending' }
+const stages = { 未播种:'pending', 播种期:'pending', 出苗期:'seedling', 苗期:'seedling',
+  花针期:'flowering', 结荚期:'pod', 饱果期:'mature', 收获期:'harvest', '已收获/休耕':'pending' }
 const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
 </script>
 
@@ -33,12 +39,21 @@ const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDig
     <template v-if="!collapsed">
       <el-input :model-value="keyword" :prefix-icon="Search" clearable
         placeholder="搜索地块或品种" aria-label="搜索地块或品种" @update:model-value="$emit('update:keyword', $event)" />
+      <div class="field-list-filters">
+        <el-select :model-value="stage" aria-label="筛选生育期" @update:model-value="$emit('update:stage', $event)">
+          <el-option label="全部生育期" value="" />
+          <el-option v-for="(_,name) in stages" :key="name" :label="name" :value="name" />
+        </el-select>
+        <el-checkbox :model-value="alertsOnly" @update:model-value="$emit('update:alertsOnly', $event)">仅看告警</el-checkbox>
+      </div>
       <div class="field-rows" :aria-busy="loading">
         <p v-if="loading && !fields.length" class="list-message" role="status">正在加载地块…</p>
         <div v-else-if="!fields.length" class="list-empty">
           <span class="empty-symbol" aria-hidden="true">▱</span>
-          <strong>{{ keyword ? '未找到匹配的地块' : '暂无地块' }}</strong>
-          <p v-if="!keyword">在地图上绘制你的第一块农田。</p>
+          <strong>{{ keyword || stage || alertsOnly ? '未找到匹配的地块' : '暂无地块' }}</strong>
+          <el-button v-if="!hasFields && !keyword && !stage && !alertsOnly && canDraw" type="primary" :icon="Plus" @click="$emit('draw')">
+            绘制第一块农田
+          </el-button>
         </div>
         <button v-for="field in fields" :key="field.id" type="button" class="field-row"
           :class="{ active: field.id === selectedId }" :aria-pressed="field.id === selectedId"
@@ -49,7 +64,10 @@ const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDig
           </span>
           <i v-if="metrics?.get(field.id)?.activeAlertCount" class="plot-alert-dot" role="img"
             :aria-label="`${metrics.get(field.id).activeAlertCount} 条活动告警`" :title="`${metrics.get(field.id).activeAlertCount} 条活动告警`" />
-          <span class="stage-tag" :class="stages[field.currentGrowthStage]">{{ field.daysAfterSow < 0 ? '计划播种 · 距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage==='未播种'?'待播种':field.currentGrowthStage }}</span>
+          <span class="stage-tag" :class="stages[field.currentGrowthStage]"
+            :title="field.daysAfterSow < 0 ? '计划播种，距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage">
+            {{ field.daysAfterSow < 0 ? '距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage==='未播种'?'待播种':field.currentGrowthStage }}
+          </span>
         </button>
       </div>
       <el-pagination v-if="total > 20" small layout="prev, pager, next" :total="total" :page-size="20"
@@ -60,6 +78,9 @@ const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDig
 
 <style scoped>
 .sidebar-head-right { display:flex; align-items:center; gap:6px; }
+.field-list-filters { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+.field-list-filters .el-select { flex:1; min-width:115px; }
+.list-empty .el-button { min-height:44px; }
 .sidebar-collapse-btn {
   width:28px; height:28px; padding:0; display:grid; place-items:center;
   border:1px solid var(--command-line, #dce6dc); border-radius:8px;

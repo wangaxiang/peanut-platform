@@ -1,32 +1,6 @@
-:root {
-  --botanical-green: #156144;
-  --botanical-hover: #1d7a56;
-  --botanical-amber: #d97706;
-  --botanical-canvas: #f4f7f5;
-  --botanical-card: #fff;
-  --botanical-line: #e5ece8;
-  --botanical-purple: #7c3aed;
-  --botanical-ink: #17332a;
-  --botanical-muted: #52655d;
-  --botanical-radius: 16px;
-  --el-color-primary: #156144;
-  --el-color-primary-light-3: #4b8b72;
-  --el-color-primary-light-5: #77aa96;
-  --el-color-primary-light-7: #add0c2;
-  --el-color-primary-light-8: #d1e5dc;
-  --el-color-primary-light-9: #eaf5ef;
-  --el-color-primary-dark-2: #104d36;
-  --el-border-color: #d8e4dd;
-  --el-border-radius-base: 8px;
-  font-variant-numeric: tabular-nums;
-}
 body { background: var(--botanical-canvas); }
 .bp-shell { min-height: 100vh; display: grid; grid-template-columns: 232px minmax(0, 1fr); color: var(--botanical-ink); background: var(--botanical-canvas); }
 .bp-shell.compact { grid-template-columns: 76px minmax(0, 1fr); }
-.bp-sidebar.module-tabs { display: flex; flex-direction: column; align-items: stretch; justify-content: start; gap: 6px; height: auto; overflow: visible; padding: 22px 12px; border: 0; border-right: 1px solid var(--botanical-line); background: #fff; }
-.bp-sidebar .bp-brand { font-size: 16px; font-weight: 800; margin: 0 0 20px; padding: 0 8px; }
-.bp-sidebar.module-tabs a { display: flex; align-items: center; gap: 11px; color: var(--botanical-muted); flex: 0 0 auto; height: auto; min-height: 44px; padding: 9px 12px; border: 0; border-radius: 8px; text-decoration: none; font-weight: 650; }
-.bp-sidebar.module-tabs a[aria-current=page] { color: var(--botanical-green); background: #e8f4ed; }
 .bp-sidebar svg, .bp-control svg, .login-form svg, .bp-map-mode svg { flex: 0 0 18px; width: 18px; height: 18px; }
 .bp-sidebar .bp-brand svg { width: 30px; height: 30px; color: var(--botanical-green); }
 .bp-shell.compact .bp-sidebar .bp-nav-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
@@ -46,24 +20,6 @@ body { background: var(--botanical-canvas); }
 .bp-grid .monitor-panel, .bp-grid .stat-card { border: 1px solid var(--botanical-line); border-radius: var(--botanical-radius); background: #fff; }
 .bp-grid .patrol-tabs { flex-wrap: wrap; }
 .bp-grid .iot-shell, .bp-grid .iot-content { min-width: 0; }
-.bp-map-mode { position: absolute; z-index: 21; right: 12px; top: 12px; }
-.bp-map-wrap { position: relative; min-width: 0; overflow: hidden; border-radius: var(--botanical-radius); border: 1px solid var(--botanical-line); }
-.bp-map-wrap .app-shell { height: calc(100dvh - 92px); }
-.bp-map-wrap .topbar { background: #fff; color: var(--botanical-ink); box-shadow: none; border-bottom: 1px solid var(--botanical-line); }
-.bp-map-wrap .overview span, .bp-map-wrap .overview small, .bp-map-wrap .brand > div > span { color: var(--botanical-muted); }
-.bp-map-wrap .draw-button { background: var(--botanical-green); color: #fff; min-height: 44px; }
-.bp-map-wrap .draw-button:hover:not(:disabled) { background: var(--botanical-hover); }
-.bp-map-wrap .draw-button:active { transform: scale(.97); }
-.bp-map-wrap .draw-button { transition: transform 150ms ease, opacity 150ms ease; }
-.bp-map-wrap.is-dark .brand > div > span { color: #c5ded1; }
-.bp-map-wrap.is-dark .app-shell { background: #0b1410; }
-.bp-map-wrap.is-dark .topbar, .bp-map-wrap.is-dark .map-caption, .bp-map-wrap.is-dark .map-key,
-.bp-map-wrap.is-dark .map-notice, .bp-map-wrap.is-dark .bp-map-mode {
-  background: rgba(17, 32, 25, .95); color: #f0faf3; border-color: #426252;
-}
-.bp-map-wrap.is-dark .overview span, .bp-map-wrap.is-dark .overview strong,
-.bp-map-wrap.is-dark .overview small, .bp-map-wrap.is-dark .brand h1 { color: #f0faf3; }
-.bp-map-wrap .topbar { padding-right: 165px; }
 .bp-drawer { width: min(390px, 100vw); max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto; border: 0; border-left: 1px solid var(--botanical-line); background: #fff; color: var(--botanical-ink); padding: 24px; border-radius: 16px 0 0 16px; }
 .bp-drawer[open] { animation: bp-slide 220ms ease both; }
 .bp-drawer[open].leaving { animation: bp-slide-out 160ms ease both; }
@@ -75,7 +31,8 @@ body { background: var(--botanical-canvas); }
 .bp-grid .ops-card .bp-stat-card { border: 0; padding: 0; background: transparent; }
 .agronomy-options summary { cursor: pointer; }
 .agronomy-options .dialog-form { margin-top: 10px; }
-.agronomy-options input, .agronomy-options select { min-height: 44px; font-size: 16px; padding: 5px 8px; border: 1px solid var(--botanical-line); border-radius: 8px; }
+.agronomy-options :is(.el-input__wrapper,.el-select__wrapper) { min-height:44px; }
+.agronomy-options :is(.el-input__inner,.el-select__input) { font-size:16px; }
 .bp-stat-card span { display: block; color: var(--botanical-muted); font-size: .85rem; }
 .bp-stat-card strong { color: var(--botanical-ink); font-size: 1.22rem; }
 .bp-status-tag, .bp-simulation { display: inline-flex; gap: 4px; align-items: center; padding: 3px 8px; border-radius: 8px; font-size: .84rem; }
@@ -104,17 +61,12 @@ body { background: var(--botanical-canvas); }
 }
 @media (max-width: 760px) {
   .bp-shell, .bp-shell.compact { display: flex; flex-direction: column; }
-  .bp-sidebar.module-tabs { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px; margin: 0; }
-  .bp-sidebar .bp-brand { margin: 0; padding: 6px; }
-  .bp-sidebar.module-tabs a, .bp-sidebar .bp-brand { min-width: 44px; justify-content: center; }
   .bp-shell.compact .bp-sidebar a { display: none; }
   .bp-top { padding: 8px; }
   .bp-control, .bp-controls select, .bp-map-mode { min-height: 44px; }
   .bp-field-chooser .el-select__wrapper { min-height: 44px; }
   .bp-field-chooser input, .bp-grid input, .bp-grid textarea, .bp-grid select { font-size: 16px; }
   .bp-grid { margin: 0 5px 8px; }
-  .bp-map-wrap .topbar { padding-right: 12px; }
-  .bp-map-wrap .app-shell { height: calc(100dvh - 206px); }
   .bp-map-mode { position: relative; top: auto; right: auto; margin: 0 0 6px; }
   .login-page { grid-template-columns: minmax(0, 440px); }
   .login-brand, .login-form { min-height: 0; }

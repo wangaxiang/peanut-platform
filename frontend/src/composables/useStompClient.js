@@ -10,13 +10,21 @@ export function useStompClient(topics, onMessage, onState = () => {}) {
     heartbeatIncoming: 0,
     heartbeatOutgoing: 0,
     beforeConnect: () => {
-      const sent = auth.accessToken
-      const expiry = sent ? JSON.parse(atob(sent.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp : null
+      let expiry
+      try {
+        const payload = auth.accessToken.split('.')[1]
+        if (payload) {
+          const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
+          expiry = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))).exp
+        }
+      } catch {
+        expiry = undefined
+      }
       const headers = () => {
         client.connectHeaders = telemetryHeaders()
         onState('connecting')
       }
-      return expiry !== null && expiry * 1000 <= Date.now() + 5000 ? auth.refresh().then(headers).catch(() => {
+      return Number.isFinite(expiry) && expiry * 1000 <= Date.now() + 5000 ? auth.refresh().then(headers).catch(() => {
         headers()
         onState('fallback')
       }) : headers()

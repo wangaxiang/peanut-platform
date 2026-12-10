@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch } from 'vue'
-import { previewDevicesCsv, executeDevicesCsv } from '../api/iot'
+import { deviceCsvTemplate, previewDevicesCsv, executeDevicesCsv } from '../api/iot'
 import { requestMessage } from '../api/patrol'
 const props=defineProps({ modelValue:Boolean })
 const emit=defineEmits(['update:modelValue','saved'])
@@ -8,6 +8,17 @@ const file=ref(null)
 const job=ref(null)
 const error=ref('')
 const busy=ref(false)
+async function downloadTemplate() {
+  try {
+    const data=await deviceCsvTemplate()
+    const url=URL.createObjectURL(data)
+    const link=document.createElement('a')
+    link.href=url
+    link.download='patrol-devices-template.csv'
+    link.click()
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  } catch(cause) { error.value=requestMessage(cause,'下载 CSV 模板失败') }
+}
 watch(()=>props.modelValue,open=>{if(open){file.value=null;job.value=null;error.value=''}})
 async function action(){
   busy.value=true
@@ -26,6 +37,7 @@ async function action(){
     <form class="dialog-form" @submit.prevent="action">
       <p>选择 UTF-8 CSV，先预览校验结果，再确认写入。</p>
       <small>必填列为 deviceType、deviceSn、deviceName。绑定地块用 fieldId，指标编号用 | 分隔。</small>
+      <el-button @click="downloadTemplate">下载 UTF-8 标准模板</el-button>
       <label for="iot-csv">CSV 文件</label>
       <input id="iot-csv" type="file" accept=".csv,text/csv" @change="file=$event.target.files[0]; job=null; error=''" />
       <template v-if="job">

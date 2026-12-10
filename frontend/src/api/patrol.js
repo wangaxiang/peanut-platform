@@ -17,9 +17,6 @@ export const uploadFlightImage = (id, file) => {
   form.append('file', file)
   return client.post(`/patrol/flights/${id}/image`, form, { timeout: 60000 }).then(data)
 }
-export const getSensors = fieldId => client.get('/iot/sensors', { params: { fieldId } }).then(data)
-export const getSensorHistory = (sn, params) =>
-  client.get(`/iot/sensors/${encodeURIComponent(sn)}/history`, { params }).then(data)
 
 export const requestMessage = (error, fallback) => error.response?.data?.msg || fallback
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })

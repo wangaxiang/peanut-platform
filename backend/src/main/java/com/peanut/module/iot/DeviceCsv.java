@@ -40,6 +40,10 @@ class DeviceCsv {
     record Issue(long row,String message) {}
     record Job(UUID jobId,JsonNode rows,JsonNode errors,Integer importedCount) {}
 
+    String template() {
+        return "\uFEFF"+String.join(",",INPUT_HEADERS)+"\r\n";
+    }
+
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final Validator validator;

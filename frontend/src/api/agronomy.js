@@ -1,33 +1,72 @@
-// Platform reference bands for monitoring, expressed in %FC and °C respectively.
-const stageBands = {
-  苗期: { moisture: [40, 60], temperature: [20, 28], note: '足墒时避免频繁灌水' },
-  花针期: { moisture: [60, 75], temperature: [23, 30], note: '低于 50% FC 时关注果针下扎和结实' },
-  结荚期: { moisture: [60, 75], temperature: [25, 32], note: '低于 50% FC 时关注结实和荚果膨大' },
-  饱果期: { moisture: [50, 60], temperature: [23, 30], note: '注意排涝，避免根荚长时间过湿' },
-  收获期: { moisture: [45, 60], temperature: [18, 28], note: '结合荚果成熟度和田间可作业性安排收获' },
+import { shallowRef } from 'vue'
+import { client, data } from './client'
+
+export const agronomyReferences = shallowRef(null)
+let loading
+export function loadAgronomyReferences() {
+  if (agronomyReferences.value) return Promise.resolve(agronomyReferences.value)
+  if (!loading) {
+    loading = client.get('/fields/agronomy').then(data).then(value => {
+      agronomyReferences.value = value
+      return value
+    }).finally(() => { loading = undefined })
+  }
+  return loading
 }
-export const hasFieldCapacity = capacity => Number.isFinite(capacity) && capacity > 0
+
+const stageBands = {
+  苗期: [20, 28], 花针期: [23, 30], 结荚期: [25, 32], 饱果期: [23, 30], 收获期: [18, 28],
+}
+export const hasFieldCapacity = capacity => Number.isFinite(capacity) && capacity >= 10 && capacity <= 60
+const moistureRange = stage => {
+  const bands = agronomyReferences.value?.moisture
+  return bands?.[stage] ?? bands?.default
+}
 export function agronomyBand(stage, metric, capacity) {
-  const reference = stageBands[stage]
-  if (!reference) return null
   if (metric === 'soil_temp_c') {
-    const [min, max] = reference.temperature
+    if (!stageBands[stage]) return null
+    const [min, max] = stageBands[stage]
     return { min, max, text: `当前${stage} · 地温参考 ${min}–${max} °C` }
   }
-  const [min, max] = reference.moisture
+  const range = moistureRange(stage)
+  if (!range) return null
+  const { min, max } = range
   const scale = metric === 'relative_fc_pct' ? 1 : hasFieldCapacity(capacity) ? capacity / 100 : null
   return scale === null ? null : {
     min: min * scale, max: max * scale,
-    text: `当前${stage} · 墒情参考 ${min}–${max}% FC。${reference.note}`,
+    text: `按当前生育期评估 · 墒情适宜 ${min}–${max}% FC`,
   }
 }
 
-export function soilMoistureStatus(value, capacity) {
-  if (!Number.isFinite(value) || !hasFieldCapacity(capacity)) return null
-  const relative = value / capacity * 100
+export function moistureStatusFromFc(relative, growthStage) {
+  const range = moistureRange(growthStage)
+  if (!Number.isFinite(relative) || !range) return null
+  const { min, max } = range
   return {
     percent: Math.round(relative),
-    label: relative < 60 ? '偏旱' : relative > 90 ? '偏湿' : '墒情适宜',
-    tone: relative < 60 ? 'dry' : relative > 90 ? 'wet' : 'normal',
+    label: relative < min ? '偏旱' : relative > max ? '偏湿' : '墒情适宜',
+    tone: relative < min ? 'dry' : relative > max ? 'wet' : 'normal',
+    min, max,
   }
+}
+
+export function soilMoistureStatus(value, capacity, growthStage) {
+  if (!Number.isFinite(value) || value < 0 || value > 100 || !hasFieldCapacity(capacity)) return null
+  return moistureStatusFromFc(value / capacity * 100,growthStage)
+}
+
+const shanghai = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'})
+export const shanghaiDate = () => shanghai.format(new Date())
+export const isStaleSample = (time, now=Date.now()) => {
+  const sampledAt=Date.parse(time)
+  return !Number.isFinite(sampledAt) || now-sampledAt>86400000
+}
+export function sampleAge(time,now=Date.now()) {
+  const sampledAt=Date.parse(time)
+  if (!Number.isFinite(sampledAt)) return '采样时间未知'
+  const minutes=Math.max(0,Math.floor((now-sampledAt)/60000))
+  if (minutes===0) return '刚刚'
+  if (minutes<60) return `${minutes} 分钟前`
+  if (minutes<1440) return `${Math.floor(minutes/60)} 小时前`
+  return `${Math.floor(minutes/1440)} 天前`
 }

@@ -2,11 +2,13 @@
 import { iotSession } from '../api/iot'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Aim, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
-import { ElMessageBox, ElSwitch, ElTag, ElTooltip } from 'element-plus'
+import { ElMessageBox, ElSwitch, ElTag, ElTimePicker, ElTooltip } from 'element-plus'
 import PatrolMissionMap from '../components/PatrolMissionMap.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import LegacyPatrolBindings from '../components/LegacyPatrolBindings.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
+import FieldMapLink from '../components/FieldMapLink.vue'
+import QuickFarmEvent from '../components/QuickFarmEvent.vue'
 import { getDevices } from '../api/devices'
 import { getField, getFieldSummary } from '../api/fields'
 import { pestError, scanPestFlight } from '../api/pest'
@@ -15,8 +17,11 @@ import { canEditIot, isIotAdmin } from '../api/iot'
 import { createTask, deleteTask, formatTime, getFlight, getFlights, getTasks, newFlight, requestMessage,
   setTaskStatus, triggerFlight, updateTask, uploadFlightImage } from '../api/patrol'
 import { coverageRoute, insideSegment, inField, waypointCollection } from '../composables/patrolRoute'
+import { replaceHashParams } from '../composables/hashRoute'
 
-const props=defineProps({fieldId:Number,fieldChoices:Array})
+const props=defineProps({fieldId:Number,fieldChoices:Array,route:String})
+const emit=defineEmits(['copilot'])
+const stressEventOpen=ref(false),stressEventDefaults=ref(null)
 const auth=useAuthStore()
 const scanId=ref(null)
 const scanError=ref('')
@@ -37,15 +42,44 @@ async function scanFlight(flight) {
     scanError.value=pestError(failure,'巡田病虫害扫描失败')
   } finally { scanId.value=null }
 }
-const params=new URLSearchParams(location.hash.split('?')[1])
-const view=ref(params.get('view')==='flights'?'flights':'tasks')
+const params=computed(()=>new URLSearchParams(props.route?.split('?')[1]))
+const view=computed({
+  get:()=>params.value.get('view')==='flights'?'flights':'tasks',
+  set:value=>{
+    if(value!==view.value) replaceHashParams({view:value==='flights'?'flights':null,flightId:null,ndvi:null})
+  },
+})
+const ndviOnly=computed({
+  get:()=>params.value.get('ndvi')==='1',
+  set:value=>replaceHashParams({ndvi:value?'1':null}),
+})
 const filter=ref(props.fieldId), draft=ref(false), editingPoints=ref(false), reviewing=ref(false)
 const field=ref(null), chosenTask=ref(null), chosenFlight=ref(null), ndvi=ref(false), editingId=ref(null)
 const comparison=ref([])
 const points=ref([]), tasks=ref([]), flights=ref([]), drones=ref([])
 const busy=ref(false), error=ref(''), file=ref(), page=ref(1), total=ref(0)
-const form=reactive({name:'',fieldId:undefined,droneDeviceId:undefined,scheduledAt:'',scheduleCron:'',requiresDock:false})
+const form=reactive({name:'',fieldId:undefined,droneDeviceId:undefined,scheduledAt:'',scheduleCron:'',requiresDock:false,
+  scheduleMode:'none',scheduleTime:'08:00',weekDay:1})
 const selectedDrone=computed(()=>drones.value.find(drone=>drone.id===form.droneDeviceId))
+const weekDays=['周日','周一','周二','周三','周四','周五','周六']
+const scheduleModes={none:'手动执行',once:'单次执行',daily:'每天',weekly:'每周',custom:'自定义 Cron'}
+const validSchedule=computed(()=>{
+  if(form.scheduleMode==='once') return Number.isFinite(Date.parse(form.scheduledAt+'+08:00'))
+  if(form.scheduleMode==='custom') return form.scheduleCron.trim().split(/\s+/).length===5
+  if(['daily','weekly'].includes(form.scheduleMode)) return /^\d{2}:\d{2}$/.test(form.scheduleTime)
+  return true
+})
+const schedulePreview=computed(()=>{
+  if(!validSchedule.value) return ''
+  switch(form.scheduleMode) {
+    case 'once': return form.scheduledAt.replace('T',' ').slice(0,16)+' 执行一次'
+    case 'daily': return '每天 '+form.scheduleTime+' 执行'
+    case 'weekly': return '每'+weekDays[form.weekDay]+' '+form.scheduleTime+' 执行'
+    case 'custom': return '按自定义 Cron 执行（分、时、日、月、周）'
+    default: return ''
+  }
+})
+const canSave=computed(()=>!!(form.name.trim()&&form.fieldId&&selectedDrone.value&&points.value.length>=2&&validSchedule.value))
 const statuses={active:'启用',paused:'暂停',pending:'待起飞',dispatching:'正在下发',flying:'飞行中',
   processing:'生成 NDVI',done:'已完成',failed:'失败'}
 const grades=[['red_pct','胁迫','#dc3a35'],['yellow_pct','中等','#e9b631'],['green_pct','良好','#309e58']]
@@ -77,17 +111,17 @@ const ring=computed(()=>{
   const red=stats.value.red_pct, yellow=red+stats.value.yellow_pct
   return 'conic-gradient(#dc3a35 0% '+red+'%,#e9b631 '+red+'% '+yellow+'%,#309e58 '+yellow+'% 100%)'
 })
-const simulated=computed(()=>chosenFlight.value?.rawImagePath?.startsWith('demo/')||chosenFlight.value?.droneSn?.startsWith('SIM-'))
+const simulated=computed(()=>chosenFlight.value?.droneAccessMode==='simulated')
 const selectedField=computed(()=>filter.value??props.fieldChoices?.[0]?.id)
 const flightWeather=ref(null)
 const weatherField=computed(()=>draft.value?form.fieldId:field.value?.id??selectedField.value)
-let request=0,mapRequest=0,weatherRequest=0,timer
+let request=0,mapRequest=0,weatherRequest=0,droneRequest=0,timer
 const path=task=>task?.routeGeojson?.features?.map(item=>item.geometry.coordinates.slice(0,2))??[]
 async function refresh() {
   const current=++request
   try {
     const query={fieldId:filter.value,page:page.value-1,size:12}
-    const result=view.value==='tasks'?await getTasks(query):await getFlights({...query,ndviOnly:params.get('ndvi')==='1'})
+    const result=view.value==='tasks'?await getTasks(query):await getFlights({...query,ndviOnly:ndviOnly.value})
     if(current!==request) return
     if(view.value==='tasks') tasks.value=result.content
     else flights.value=result.content
@@ -126,22 +160,42 @@ function autoRoute() {
   catch(cause) { error.value=cause.message;points.value=[] }
 }
 async function prepare(id, original=null) {
+  const current=++droneRequest
   form.droneDeviceId=undefined
   points.value=[];drones.value=[]
-  if(!id||!await setMapField(id)||!draft.value||form.fieldId!==id) return
+  if(!id||!await setMapField(id)||current!==droneRequest||!draft.value||form.fieldId!==id) return
   if (original && original.fieldId===id) points.value=path(original)
   else autoRoute()
   try {
-    const result=await getDevices({deviceType:'drone',status:'active',online:editingId.value?undefined:true,size:200})
-    if(draft.value&&form.fieldId===id) {
-      drones.value=result.content.filter(row=>row.fieldId===null||row.fieldId===id)
-      if (drones.value.some(row=>row.id===original?.droneDeviceId)) form.droneDeviceId=original.droneDeviceId
+    const available=[]
+    for(let page=0;;page++) {
+      const result=await getDevices({deviceType:'drone',status:'active',page,size:200})
+      if(current!==droneRequest||!draft.value||form.fieldId!==id) return
+      available.push(...result.content.filter(row=>row.fieldId===null||row.fieldId===id))
+      if(page+1>=result.totalPages||result.content.length<200) break
     }
-  } catch(cause) { error.value=requestMessage(cause,'读取可用无人机失败') }
+    drones.value=available
+    if(available.some(row=>row.id===original?.droneDeviceId)) form.droneDeviceId=original.droneDeviceId
+  } catch(cause) { if(current===droneRequest) error.value=requestMessage(cause,'读取可用无人机失败') }
 }
 function localTime(value) {
-  const date=new Date(value)
-  return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19)
+  return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'})
+    .format(new Date(value)).replace(' ','T')
+}
+function scheduleForm(task) {
+  if(task?.scheduledAt) return {scheduleMode:'once',scheduledAt:localTime(task.scheduledAt)}
+  if(!task?.scheduleCron) return {scheduleMode:'none'}
+  const clock=task.scheduleCron.match(/^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/)
+  if(!clock) return {scheduleMode:'custom',scheduleCron:task.scheduleCron}
+  return {scheduleMode:clock[3]==='*'?'daily':'weekly',
+    scheduleTime:clock[2].padStart(2,'0')+':'+clock[1].padStart(2,'0'),weekDay:clock[3]==='*'?1:Number(clock[3])%7}
+}
+function schedulePayload() {
+  if(form.scheduleMode==='once') return {scheduleCron:null,scheduledAt:new Date(form.scheduledAt+'+08:00').toISOString()}
+  if(form.scheduleMode==='custom') return {scheduleCron:form.scheduleCron.trim(),scheduledAt:null}
+  if(form.scheduleMode==='none') return {scheduleCron:null,scheduledAt:null}
+  const [hour,minute]=form.scheduleTime.split(':').map(Number)
+  return {scheduleCron:[minute,hour,'*','*',form.scheduleMode==='daily'?'*':form.weekDay].join(' '),scheduledAt:null}
 }
 function startDraft(task=null, copy=false) {
   chosenTask.value=null;chosenFlight.value=null;ndvi.value=false;editingPoints.value=false;error.value=''
@@ -149,9 +203,29 @@ function startDraft(task=null, copy=false) {
   draft.value=true
   Object.assign(form,{name:copy?task.taskName.slice(0,95)+'（副本）':task?.taskName??'',
     fieldId:task?.fieldId??selectedField.value,droneDeviceId:undefined,
-    scheduledAt:editingId.value&&task.scheduledAt?localTime(task.scheduledAt):'',
-    scheduleCron:editingId.value?task.scheduleCron??'':'',requiresDock:task?.requiresDock??false})
+    scheduledAt:'',scheduleCron:'',scheduleTime:'08:00',weekDay:1,requiresDock:task?.requiresDock??false,
+    ...scheduleForm(editingId.value?task:null)})
   prepare(form.fieldId,task)
+}
+watch([()=>params.value.get('draft'),canEditIot],([requested,allowed])=>{
+  if(requested!=='1'||!allowed) return
+  startDraft()
+  replaceHashParams({draft:null,flightId:null})
+},{immediate:true,flush:'post'})
+
+function stressContext() {
+  const row=chosenFlight.value
+  return `航次 ${row.taskName} #${row.id} · ${simulated.value?'模拟演示飞行':'真实巡田'} · NDVI 均值 ${stats.value.mean.toFixed(2)} · 胁迫区 ${stats.value.red_pct.toFixed(1)}%`
+}
+function analyzeStress() {
+  const prior=comparison.value.filter(item=>item.id!==chosenFlight.value.id&&item.fieldId===chosenFlight.value.fieldId)
+    .map(item=>`${item.taskName} NDVI ${item.ndviStats.mean.toFixed(2)}`).join('；')
+  emit('copilot',{fieldId:chosenFlight.value.fieldId,prompt:'请分析长势下滑或胁迫的可能原因，结合地块墒情、地温与历史飞行，给出现场复核步骤。\n'
+    +stressContext()+(prior?'\n对比航次：'+prior:'')})
+}
+function recordStress() {
+  stressEventDefaults.value={eventType:'inspect',remark:stressContext()+'。请补充实地核查结果。'}
+  stressEventOpen.value=true
 }
 async function removeTask(task) {
   if (busy.value || !await ElMessageBox.confirm('删除「'+task.taskName+'」？已完成飞行记录仍可查看。',
@@ -205,13 +279,13 @@ async function dispatch(task) {
   refresh()
 }
 async function save(launch) {
-  if(!form.name.trim()||!form.fieldId||!selectedDrone.value||points.value.length<2||busy.value) return
+  if(!canSave.value||busy.value||(launch&&!selectedDrone.value.online)) return
   busy.value=true;error.value=''
   try {
     if(launch&&!await confirmLaunch(form.name,selectedDrone.value.accessMode==='simulated',form.fieldId)) return
     const payload={taskName:form.name.trim(),fieldId:form.fieldId,droneDeviceId:form.droneDeviceId,
       routeGeojson:waypointCollection(points.value),requiresDock:form.requiresDock&&selectedDrone.value.accessMode==='real',
-      scheduleCron:form.scheduleCron.trim()||null,scheduledAt:form.scheduledAt?new Date(form.scheduledAt).toISOString():null}
+      ...schedulePayload()}
     const task=editingId.value?await updateTask(editingId.value,payload):await createTask(payload)
     await chooseTask(task)
     filter.value=task.fieldId
@@ -221,10 +295,10 @@ async function save(launch) {
   finally { busy.value=false }
 }
 async function start(task) {
-  if(busy.value) return
+  if(busy.value||!task.droneOnline) return
   busy.value=true;error.value=''
   try {
-    if(await confirmLaunch(task.taskName,task.droneSn?.startsWith('SIM-'),task.fieldId)) await dispatch(task)
+    if(await confirmLaunch(task.taskName,task.droneAccessMode==='simulated',task.fieldId)) await dispatch(task)
   }
   catch(cause){error.value=requestMessage(cause,'下发巡田任务失败')}
   finally{busy.value=false}
@@ -241,6 +315,7 @@ async function upload(event) {
   catch(cause){error.value=requestMessage(cause,'上传多光谱影像失败')}
 }
 async function updateFlight() {
+  if(document.hidden) return
   const prior=chosenFlight.value
   if(!prior||['done','failed'].includes(prior.status)) return
   try {
@@ -252,20 +327,32 @@ async function updateFlight() {
   } catch { /* The next poll retries an interrupted status request. */ }
 }
 watch(()=>props.fieldId,id=>{filter.value=id})
-watch([view,filter],()=>{if(page.value!==1)page.value=1;else refresh()})
+watch([view,filter,ndviOnly],()=>{if(page.value!==1)page.value=1;else refresh()})
 watch(page,refresh)
 watch(weatherField,refreshWeather,{immediate:true})
 watch(selectedField,id=>{if(!draft.value&&!chosenTask.value&&!chosenFlight.value)setMapField(id)})
-onMounted(async()=>{
+watch(()=>params.value.get('flightId'),async(id,previous,cleanup)=>{
+  if(!/^\d{1,15}$/.test(id)) {
+    if(previous && chosenFlight.value?.id===Number(previous)) {
+      chosenFlight.value=null;ndvi.value=false;points.value=[]
+      setMapField(selectedField.value)
+    }
+    return
+  }
+  let current=true
+  cleanup(()=>{current=false})
+  try {
+    const flight=await getFlight(id)
+    if(current) await chooseFlight(flight,true)
+  } catch(cause) { if(current) error.value=requestMessage(cause,'读取飞行记录失败') }
+},{immediate:true})
+onMounted(()=>{
   iotSession().catch(()=>{})
-  await refresh()
-  if(/^\d+$/.test(params.get('flightId'))) {
-    try {await chooseFlight(await getFlight(params.get('flightId')),true)}
-    catch(cause){error.value=requestMessage(cause,'读取飞行记录失败')}
-  } else if (selectedField.value) await setMapField(selectedField.value)
+  refresh()
+  if (!draft.value&&!params.value.has('flightId')&&selectedField.value) setMapField(selectedField.value)
   timer=setInterval(updateFlight,2000)
 })
-onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest++})
+onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest++;droneRequest++})
 </script>
 
 <template>
@@ -273,6 +360,7 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
     <header class="workbench-hero">
       <div><h1>无人机巡田</h1><p>从地块边界规划航线，在同一张地图上追踪飞行与长势。</p></div>
       <div class="iot-actions">
+        <FieldMapLink :field-id="weatherField" />
         <el-tooltip v-if="weatherField" :content="flightWeather?.reasons?.join('、') || '依据当前观测及今日风雨预报，请以现场条件为准'">
           <el-tag :type="flightWeather?.risky?'warning':flightWeather?.available?'success':'info'" effect="light" round>
             {{ flightWeather?.risky?'大风或降水预警 · 谨慎起飞':flightWeather?.available?'适航良好':'天气暂未核实' }}
@@ -290,11 +378,12 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
           <label for="mission-name">任务名称</label><el-input id="mission-name" v-model="form.name" maxlength="100" />
           <PatrolFieldSelect v-if="!editingId" v-model="form.fieldId" label="任务地块" :clearable="false" @update:model-value="prepare" />
           <p v-else>任务地块 · {{ field?.name }}</p>
-          <el-select v-model="form.droneDeviceId" aria-label="可用无人机"  :placeholder="editingId?'选择已启用无人机':'选择在线无人机'">
+          <el-select v-model="form.droneDeviceId" aria-label="可用无人机" placeholder="选择已启用无人机">
             <el-option v-for="drone in drones" :key="drone.id" :value="drone.id"
-              :label="drone.deviceName+(drone.accessMode==='simulated'?' · 模拟':' · 实机')" />
+              :label="drone.deviceName+(drone.accessMode==='simulated'?' · 模拟':' · 实机')+(drone.online?' · 在线':' · 离线')" />
           </el-select>
-          <p v-if="!drones.length" class="monitor-muted">暂无在线无人机。可在设备工作台部署模拟套件。</p>
+          <p v-if="!drones.length" class="monitor-muted">暂无可用的已启用无人机。<a href="#/patrol/devices?deviceType=drone&amp;status=in_use">前往设备台账</a></p>
+          <p v-else-if="selectedDrone&&!selectedDrone.online" class="monitor-muted">无人机离线，可先保存航线。</p>
           <div class="mission-waypoints">
             <h3>航点 · {{ points.length }}</h3>
             <el-button size="small" @click="autoRoute" :disabled="!field">自动覆盖</el-button>
@@ -305,15 +394,24 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
           <p v-if="editingPoints" class="monitor-muted">在地图内依次点击新增航点。</p>
           <details class="iot-disclosure"><summary>计划与机库</summary>
             <div class="dialog-form">
-              <el-date-picker v-model="form.scheduledAt" type="datetime" placeholder="计划执行时间"
+              <el-select v-model="form.scheduleMode" aria-label="执行频率">
+                <el-option v-for="(label,mode) in scheduleModes" :key="mode" :label="label" :value="mode" />
+              </el-select>
+              <el-date-picker v-if="form.scheduleMode==='once'" v-model="form.scheduledAt" type="datetime" placeholder="计划执行时间"
                 value-format="YYYY-MM-DDTHH:mm:00" format="YYYY-MM-DD HH:mm" aria-label="计划执行时间" />
-              <el-input v-model="form.scheduleCron" placeholder="或填写 Cron 定时计划" aria-label="Cron 计划" />
+              <el-select v-if="form.scheduleMode==='weekly'" v-model="form.weekDay" aria-label="每周执行日">
+                <el-option v-for="(label,day) in weekDays" :key="day" :label="label" :value="day" />
+              </el-select>
+              <ElTimePicker v-if="form.scheduleMode==='daily'||form.scheduleMode==='weekly'" v-model="form.scheduleTime"
+                format="HH:mm" value-format="HH:mm" aria-label="执行时间" />
+              <el-input v-if="form.scheduleMode==='custom'" v-model="form.scheduleCron" placeholder="例如 0 8 * * 1-5" aria-label="Cron 计划" />
+              <p v-if="schedulePreview" class="monitor-muted">{{ schedulePreview }} · 北京时间</p>
               <ElSwitch v-if="selectedDrone?.accessMode==='real'" v-model="form.requiresDock" active-text="使用机库自动起降" />
             </div>
           </details>
           <div class="dialog-actions">
-            <el-button native-type="submit" :loading="busy" :disabled="!form.name.trim()||!selectedDrone||points.length<2">保存</el-button>
-            <el-button v-if="!editingId" type="primary" :icon="VideoPlay" :loading="busy" :disabled="!form.name.trim()||!selectedDrone||points.length<2"
+            <el-button native-type="submit" :loading="busy" :disabled="!canSave">保存</el-button>
+            <el-button v-if="!editingId" type="primary" :icon="VideoPlay" :loading="busy" :disabled="!canSave||!selectedDrone?.online"
               @click="save(true)">保存并起飞</el-button>
           </div>
         </form>
@@ -323,17 +421,18 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
             <button type="button" :aria-pressed="view==='flights'" @click="view='flights'">飞行记录</button>
           </nav>
           <PatrolFieldSelect v-model="filter" label="筛选巡田地块" />
+          <ElSwitch v-if="view==='flights'" v-model="ndviOnly" aria-label="仅看已生成 NDVI" active-text="仅看已生成 NDVI" />
           <ol v-if="view==='tasks'" class="mission-timeline">
             <li v-for="task in tasks" :key="task.id" :class="{'is-selected':chosenTask?.id===task.id}">
               <button type="button" class="mission-title" @click="chooseTask(task)">{{ task.taskName }}</button>
               <span class="flight-tag" :class="{done:task.status==='active'}">{{ statuses[task.status] }}</span>
               <p>{{ task.fieldName }} · {{ task.droneName||task.droneSn }}</p>
-              <SimulationBadge v-if="task.droneSn?.startsWith('SIM-')" />
+              <SimulationBadge v-if="task.droneAccessMode==='simulated'" />
               <div v-if="canEditIot" class="mission-task-actions">
                 <el-button link @click="startDraft(task)">编辑航线</el-button>
                 <el-button link @click="startDraft(task,true)">复制任务</el-button>
                 <el-button link type="danger" :disabled="busy" @click="removeTask(task)">删除任务</el-button>
-                <el-button v-if="task.status==='active'&&task.droneDeviceId" link type="primary" :disabled="busy" @click="start(task)">一键起飞</el-button>
+                <el-button v-if="task.status==='active'&&task.droneDeviceId" link type="primary" :disabled="busy||!task.droneOnline" @click="start(task)">一键起飞</el-button>
                 <el-button v-if="task.droneDeviceId" link @click="status(task)">{{ task.status==='active'?'暂停':'启用' }}</el-button>
               </div>
             </li>
@@ -346,7 +445,7 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
               <p v-if="flight.droneName || flight.droneSn">执飞 · {{ flight.droneName || flight.droneSn }}</p>
               <div class="flight-meta-tags">
                 <el-tag v-if="Number.isFinite(flight.ndviStats?.mean)" size="small" type="success" round>NDVI {{ flight.ndviStats.mean.toFixed(2) }}</el-tag>
-                <SimulationBadge v-if="flight.droneSn?.startsWith('SIM-')" />
+                <SimulationBadge v-if="flight.droneAccessMode==='simulated'" />
               </div>
               <div v-if="flight.ndviTileUrl || canCompare(flight) || (canScan && flight.status === 'done')" class="flight-card-actions">
                 <button v-if="flight.ndviTileUrl" type="button" class="flight-pill is-primary" @click="chooseFlight(flight,true)">查看长势</button>
@@ -388,11 +487,20 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
             <div class="ndvi-ring" :style="{background:ring}"><strong>{{ stats.mean.toFixed(2) }}</strong></div>
             <ul><li v-for="[key,label,color] in grades" :key="key"><i :style="{background:color}"></i>{{ label }} <strong>{{ stats[key].toFixed(1) }}%</strong></li></ul>
           </div>
+          <div v-if="stats&&ndvi&&Number.isFinite(stats.red_pct)" class="iot-actions ndvi-actions">
+            <a :href="'#/fields?fieldId='+chosenFlight.fieldId">农田一张图查看</a>
+            <a :href="'#/patrol/analytics?fieldId='+chosenFlight.fieldId+'&preset=7d&metric=soil_moisture_vwc_pct'">近 7 天墒情曲线</a>
+            <el-button v-if="canEditIot" @click="recordStress">记入农事</el-button>
+            <el-button type="primary" plain @click="analyzeStress">AI 分析长势下滑</el-button>
+          </div>
           <input ref="file" hidden type="file" accept=".tif,.tiff" aria-label="选择多光谱影像" @change="upload">
           <el-button v-if="canEditIot&&!simulated&&['flying','processing','failed'].includes(chosenFlight.status)" @click="file.click()">上传多光谱影像</el-button>
         </div>
       </section>
     </div>
-    <LegacyPatrolBindings v-model="reviewing" @saved="refresh" />
+    <LegacyPatrolBindings v-if="isIotAdmin&&reviewing" :open="reviewing" :field-id="filter"
+      @close="reviewing=false" @mapped="refresh" />
+    <QuickFarmEvent v-if="stressEventOpen&&chosenFlight" v-model="stressEventOpen" :field-id="chosenFlight.fieldId"
+      :field-name="field?.name" :area-mu="field?.areaMu==null?undefined:Number(field.areaMu)" :defaults="stressEventDefaults" />
   </main>
 </template>

@@ -11,6 +11,14 @@ const byStage = {
   饱果期: ['饱果期怎样识别叶斑病？','连续阴雨如何预防荚果霉变？','当前墒情适合继续灌溉吗？','如何判断荚果充实程度？'],
   收获期: ['如何判断最佳收获期？','采收后如何防范黄曲霉？','连阴雨如何安排收获与晾晒？','收获前如何检查叶斑病和落叶？'],
 }
+export const stageCards = {
+  出苗期: { water:'出苗不齐时如何复核地温、墒情和补水时机？', pest:'出苗期如何识别低温烂种与苗期病害？', weather:'降温连雨时如何保护正在出苗的花生？' },
+  苗期: { water:'苗期如何根据墒情安排补水？', pest:'怎样识别苗期根腐病？', weather:'苗期遇到低温连雨如何排涝护苗？' },
+  花针期: { water:'花针期如何结合墒情安排灌溉和补钙？', pest:'花针期如何巡查白绢病？', weather:'花针期遇到持续高温怎么管理？' },
+  结荚期: { water:'结荚期怎么判断墒情与补钙时机？', pest:'结荚期如何巡查白绢病？', weather:'结荚期暴雨积水后先做什么？' },
+  饱果期: { water:'饱果期当前墒情适合继续灌溉吗？', pest:'饱果期怎样识别叶斑病？', weather:'连续阴雨如何预防荚果霉变？' },
+  收获期: { variety:'如何结合品种熟期判断最佳收获期？', water:'收获前如何管理墒情？', pest:'采收后如何防范黄曲霉？', weather:'连阴雨如何安排收获与晾晒？' },
+}
 export const stageQuestions = stage => byStage[stage] ?? [
   '如何结合地温和墒情确定播期？','如何选择适宜的花生品种？',
   '播种前怎样准备土壤？','近期天气会怎样影响田间管理？',
@@ -19,11 +27,16 @@ export const stageQuestions = stage => byStage[stage] ?? [
 export function useKnowledgeConversation(fieldId, timeline, completed) {
   const turns=ref([])
   const question=ref('')
+  const sessionId=ref(null)
   const pending=computed(()=>turns.value.some(turn=>turn.pending))
   let request
-  async function scroll() {
+  function nearBottom() {
+    const area=timeline.value
+    return !area||area.scrollHeight-area.clientHeight-area.scrollTop<60
+  }
+  async function scroll(follow=nearBottom()) {
     await nextTick()
-    if(timeline.value) timeline.value.scrollTop=timeline.value.scrollHeight
+    if(follow&&timeline.value) timeline.value.scrollTop=timeline.value.scrollHeight
   }
   function stop() {
     request?.abort()
@@ -33,6 +46,7 @@ export function useKnowledgeConversation(fieldId, timeline, completed) {
     request=undefined
     turns.value=[]
     question.value=''
+    sessionId.value=null
   }
   onBeforeUnmount(reset)
 
@@ -40,7 +54,27 @@ export function useKnowledgeConversation(fieldId, timeline, completed) {
     return send(continuePrompt, turns.value.slice(0,index+1))
   }
 
-  async function send(text=question.value, previousTurns=turns.value) {
+  function openSession(entries) {
+    reset()
+    turns.value=entries
+    sessionId.value=entries[0]?.sessionId
+    scroll(true)
+  }
+  function retry(index) {
+    const turn=turns.value[index]
+    if(!turn||pending.value) return
+    const previous=turns.value.slice(0,index)
+    turns.value.splice(index,1)
+    return send(turn.question,previous,false)
+  }
+  function keyboardSend(event) {
+    if(!event.shiftKey&&!event.isComposing&&event.keyCode!==229) {
+      event.preventDefault()
+      send()
+    }
+  }
+
+  async function send(text=question.value, previousTurns=turns.value, consumeDraft=text===question.value) {
     const prompt=text.trim()
     if(!prompt||pending.value) return
     const active=new AbortController()
@@ -56,37 +90,43 @@ export function useKnowledgeConversation(fieldId, timeline, completed) {
       const start=answer.slice(0,400)+'\n[…]\n'
       return {question,answer:start+answer.slice(-(historyAnswerLimit-start.length))}
     })
+    const follow=nearBottom()
     turns.value.push({question:prompt,pending:true,answer:'',sources:[],stage:''})
     const turn=turns.value.at(-1)
-    question.value=''
-    scroll()
+    if(consumeDraft) question.value=''
+    scroll(follow)
     try {
-      const answer=await streamQuestion({question:prompt,fieldId:fieldId(),history},active.signal,(event,data)=>{
+      const answer=await streamQuestion({question:prompt,fieldId:fieldId(),sessionId:sessionId.value,history},active.signal,(event,data)=>{
         if(request!==active) return
+        const follow=nearBottom()
         if(event==='stage') {
           turn.stage=data.message
           if(data.hits!=null) turn.hits=data.hits
         }
         if(event==='delta') turn.answer+=data.text
         if(event==='sources') turn.sources=data
-        scroll()
+        scroll(follow)
       })
       if(request===active) {
+        const follow=nearBottom()
         Object.assign(turn,answer)
+        sessionId.value=answer.sessionId
+        scroll(follow)
         completed?.()
       }
     } catch(error) {
       if(request===active) {
         if(active.signal.aborted) turn.stopped=true
-        else { turn.error=error.message; question.value=prompt }
+        else turn.error=error.message
       }
     } finally {
       if(request===active) {
+        const follow=nearBottom()
         turn.pending=false
         request=undefined
-        scroll()
+        scroll(follow)
       }
     }
   }
-  return {turns,question,pending,send,continueAnswer,stop,reset,scroll}
+  return {turns,question,pending,sessionId,send,continueAnswer,stop,reset,scroll,openSession,retry,keyboardSend}
 }

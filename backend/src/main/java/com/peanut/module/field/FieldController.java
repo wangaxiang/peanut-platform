@@ -44,13 +44,19 @@ public class FieldController {
         return ApiResult.ok(overview.metrics(AuthHttp.fields(request)));
     }
 
+    @GetMapping("/agronomy")
+    public ApiResult<java.util.Map<String, Object>> agronomy() {
+        return ApiResult.ok(java.util.Map.of("moisture",Agronomy.moistureRanges(),
+                "varietyCycles",Field.VARIETY_CYCLES,"soilCapacity",Field.SOIL_CAPACITY));
+    }
+
     @GetMapping("/{id}/summary")
     public ApiResult<FieldOverview.Summary> summary(@PathVariable long id, HttpServletRequest request) {
         AuthHttp.requireField(request, id, false);
         var metrics = overview.metrics(List.of(id)).stream().findFirst()
                 .orElseThrow(() -> FieldService.fieldNotFound(id));
         return ApiResult.ok(new FieldOverview.Summary(metrics,
-                weather.daily(id, fields.get(id).currentGrowthStage(), metrics.relativeFcPct())));
+                weather.daily(id, fields.get(id).currentGrowthStage(), metrics.currentMoisture())));
     }
 
     @PostMapping

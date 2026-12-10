@@ -95,10 +95,10 @@ class FieldPermissionsPostgisTest {
         http.perform(post("/api/patrol/devices/{id}/reactivate",device).header("Authorization",admin)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"enable\":false}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("inactive"));
-        http.perform(post("/api/patrol/devices/batch-lifecycle").header("Authorization",admin)
+        http.perform(post("/api/patrol/devices/batch").header("Authorization",admin)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"action\":\"enable\",\"deviceIds\":["+device+"]}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.updated").value(1));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(1));
         assertThat(jdbc.queryForObject("SELECT status FROM patrol_device WHERE id=?",String.class,device)).isEqualTo("active");
         http.perform(delete("/api/patrol/devices/{id}/purge",device).header("Authorization",admin))
                 .andExpect(status().isOk());
@@ -193,6 +193,78 @@ class FieldPermissionsPostgisTest {
         assertThat(jdbc.queryForObject("SELECT status FROM patrol_task WHERE id=?",String.class,task)).isEqualTo("deleted");
         assertThat(jdbc.queryForObject("SELECT drone_device_id FROM patrol_flight WHERE id=?",Long.class,flight))
                 .isEqualTo(drone);
+    }
+
+    @Test
+    void keepsProductionMonitoringSeparateAndCountsBeyondNotificationPreview() throws Exception {
+        long field=field("生产与模拟隔离");
+        String viewer=token("VIEWER",field);
+        long real=lifecycleDrone(field);
+        long simulated=lifecycleDrone(field);
+        jdbc.update("UPDATE patrol_device SET access_mode='simulated',protocol='simulator' WHERE id=?",simulated);
+        jdbc.update("""
+                UPDATE patrol_device SET online=true,maintenance_interval_days=60,next_maintenance_at=now(),
+                  latest_metrics=jsonb_build_object('soil_temp_c',jsonb_build_object('value',?, 'quality','good',
+                      'timestamp',(now()-make_interval(secs=>?))::text)) WHERE id=?
+                """,25,90,real);
+        jdbc.update("""
+                UPDATE patrol_device SET online=true,maintenance_interval_days=60,next_maintenance_at=now(),
+                  latest_metrics=jsonb_build_object('soil_temp_c',jsonb_build_object('value',35,'quality','good',
+                      'timestamp',now()::text)) WHERE id=?
+                """,simulated);
+        for(int i=0;i<7;i++) {
+            long device=i==6?simulated:real;
+            jdbc.update("""
+                    INSERT INTO iot_alert(device_id,field_id,alert_type,source,severity,dedupe_key,title,message)
+                    VALUES (?,?,'offline',?,'warning',?,'测试告警','测试')
+                    """,device,field,i==6?"simulated":"real","production-"+i);
+        }
+        jdbc.update("""
+                INSERT INTO iot_device_metric_capability(device_id,metric_code) VALUES (?,'soil_temp_c'),(?,'soil_temp_c')
+                """,real,simulated);
+        http.perform(get("/api/iot/overview").header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1));
+        http.perform(get("/api/iot/overview").param("source","all").header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.metrics[0].deviceId").value(real))
+                .andExpect(jsonPath("$.data.metrics[0].reading.value").value(25));
+        http.perform(get("/api/iot/alerts").header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(6));
+        http.perform(get("/api/iot/notifications").header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.alerts.length()").value(5))
+                .andExpect(jsonPath("$.data.alertTotal").value(6))
+                .andExpect(jsonPath("$.data.maintenanceTotal").value(1));
+        http.perform(get("/api/iot/notifications").param("includeSimulated","true").header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.alertTotal").value(7))
+                .andExpect(jsonPath("$.data.realAlertTotal").value(6))
+                .andExpect(jsonPath("$.data.maintenanceTotal").value(2))
+                .andExpect(jsonPath("$.data.realMaintenanceTotal").value(1));
+    }
+
+    @Test
+    void savesAnOfflineDronePlanButRequiresOnlineAndWriteAccessForFlight() throws Exception {
+        long field=field("离线巡田规划");
+        long drone=lifecycleDrone(field);
+        String operator=token("OPERATOR",field);
+        String viewer=token("VIEWER",field);
+        jdbc.update("UPDATE patrol_device SET status='active',online=false WHERE id=?",drone);
+        var payload=json.createObjectNode().put("taskName","离线航线").put("fieldId",field)
+                .put("droneDeviceId",drone).put("scheduleCron","0 8 * * 1")
+                .set("routeGeojson",json.readTree("""
+                        {"type":"FeatureCollection","features":[
+                          {"type":"Feature","geometry":{"type":"Point","coordinates":[116,39]}},
+                          {"type":"Feature","geometry":{"type":"Point","coordinates":[116.001,39.001]}}
+                        ]}
+                        """));
+        http.perform(post("/api/patrol/tasks").header("Authorization",viewer)
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString())).andExpect(status().isForbidden());
+        var created=http.perform(post("/api/patrol/tasks").header("Authorization",operator)
+                .contentType(MediaType.APPLICATION_JSON).content(payload.toString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.droneAccessMode").value("real"))
+                .andExpect(jsonPath("$.data.droneOnline").value(false)).andReturn();
+        long id=json.readTree(created.getResponse().getContentAsString()).path("data").path("id").asLong();
+        http.perform(post("/api/patrol/tasks/{id}/flights",id).header("Authorization",viewer)).andExpect(status().isForbidden());
+        http.perform(post("/api/patrol/tasks/{id}/flights",id).header("Authorization",operator)).andExpect(status().isConflict());
     }
 
     @Test

@@ -59,7 +59,7 @@ class AlertEngine {
         jdbc.sql("""
                 SELECT d.id FROM patrol_device d
                 WHERE d.status='active' AND d.last_seen_at IS NOT NULL AND EXISTS (
-                  SELECT 1 FROM iot_threshold_rule r WHERE r.enabled AND (
+                  SELECT 1 FROM iot_threshold_rule r WHERE r.enabled AND r.source_scope=d.access_mode AND (
                     r.scope_type='global' OR r.device_type_code=d.device_type OR r.device_id=d.id))
                 ORDER BY d.id
                 """).query(Long.class).list().forEach(this::evaluateSafely);
@@ -159,9 +159,18 @@ class AlertEngine {
             return new Signal(now,null,fault,!fault,0);
         }
         var metric=device.latestMetrics().path(rule.metric());
+        if (metric.isMissingNode() || metric.isNull()) {
+            Double fallback=switch (rule.kind()) {
+                case "low_battery" -> device.batteryPct();
+                case "low_signal" -> device.signalStrengthPct();
+                default -> null;
+            };
+            Instant observed=device.lastSeenAt();
+            return fallback!=null && isFresh(observed,now,timeout)?numeric(rule,observed,fallback):null;
+        }
         if (!metric.path("value").isNumber() || !metric.path("timestamp").isTextual()) return null;
         Instant observed=Instant.parse(metric.get("timestamp").textValue());
-        if (observed.isAfter(now.plusSeconds(5)) || !now.isBefore(observed.plusSeconds(timeout))) return null;
+        if (!isFresh(observed,now,timeout)) return null;
         String quality=metric.path("quality").asText();
         double value=metric.get("value").doubleValue();
         if ("data_anomaly".equals(rule.kind())) {
@@ -176,6 +185,10 @@ class AlertEngine {
             return new Signal(observed,value,count>=3,!constant,count);
         }
         return numeric(rule,observed,value);
+    }
+
+    private static boolean isFresh(Instant observed,Instant now,long timeout) {
+        return observed!=null && !observed.isAfter(now.plusSeconds(5)) && now.isBefore(observed.plusSeconds(timeout));
     }
 
     static Signal numeric(AlertRules.Rule rule,Instant when,double value) {

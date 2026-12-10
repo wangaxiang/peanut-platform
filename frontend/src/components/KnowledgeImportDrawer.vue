@@ -19,8 +19,16 @@ const categories = ['栽培技术', '水肥管理', '病虫害防治', '气象�
 const stages = ['苗期', '花针期', '结荚期', '饱果期', '收获期']
 const overwrite = ref(false)
 const busy = ref(false)
-let active = true
-onBeforeUnmount(() => { active = false })
+let operation = new AbortController()
+function resetJobs() {
+  operation.abort()
+  operation=new AbortController()
+  jobs.value=[]
+  busy.value=false
+  overwrite.value=false
+}
+watch([open,mode],resetJobs,{flush:'sync'})
+onBeforeUnmount(()=>operation.abort())
 
 const accept = '.pdf,.docx,.doc,.txt,.md,.rtf,.xlsx,.xls,.csv,.json,.jsonl,.pptx,.html,.htm,.jpg,.jpeg,.png,.webp,.zip'
 const allowedExtensions = new Set(accept.split(','))
@@ -31,7 +39,7 @@ const unavailableFiles = computed(() => fileList.value.flatMap(({ uid, raw }) =>
 const filesToParse = computed(() => fileList.value.flatMap(({ raw }) => fileProblem(raw) ? [] : [raw]))
 watch(fileList, () => {
   dropHint.value = ''
-  jobs.value = []
+  resetJobs()
 })
 const canParse = computed(() => !busy.value && (
   mode.value === 'files' ? filesToParse.value.length > 0 : Boolean(input[mode.value].trim())))
@@ -55,55 +63,68 @@ function describeDrop(event) {
   dropHint.value = event.dataTransfer?.files.length ? '' : '未收到本机文件，请从文件夹拖入或点击选择'
 }
 
-async function poll(job, waitingState) {
-  while (active && job.result.state === waitingState) {
-    await new Promise(resolve => setTimeout(resolve, 950))
-    if (active) job.result = await getKnowledgeImport(job.result.id, props.token)
+async function poll(job, waitingState, signal) {
+  while (!signal.aborted && job.result.state === waitingState) {
+    await new Promise(resolve => {
+      const stop=()=>{clearTimeout(timer);resolve()}
+      const timer=setTimeout(()=>{signal.removeEventListener('abort',stop);resolve()},950)
+      signal.addEventListener('abort',stop,{once:true})
+    })
+    if (!signal.aborted) job.result = await getKnowledgeImport(job.result.id,props.token,signal)
   }
 }
 
 async function parse() {
   if (!canParse.value) return
   busy.value = true
+  const signal=operation.signal
+  const selectedMode=mode.value
   const entries = mode.value === 'files' ? filesToParse.value.map(file => ({ name: file.name, file })) :
     [{ name: mode.value === 'text' ? input.title.trim() || '粘贴的农技资料' : input.url.trim() }]
   jobs.value = entries.map(entry => ({ name: entry.name, progress: 0, result: null, error: '' }))
   const watches = []
   try {
     for (const [index, entry] of entries.entries()) {
+      if(signal.aborted) break
       const job = jobs.value[index]
       try {
         job.result = entry.file ? await previewKnowledgeFile(entry.file, tags, props.token, event => {
           if (event.total) job.progress = Math.round(event.loaded * 100 / event.total)
-        }) : await previewKnowledgeInput({ ...tags, [mode.value]: input[mode.value],
-          title: mode.value === 'text' ? input.title : undefined }, props.token)
-        watches.push(poll(job, 'parsing').catch(error => { job.error = failure(error, '无法读取解析进度') }))
+        }) : await previewKnowledgeInput({ ...tags, [selectedMode]: input[selectedMode],
+          title: selectedMode === 'text' ? input.title : undefined }, props.token)
+        if(!signal.aborted) watches.push(poll(job,'parsing',signal).catch(error=>{
+          if(!signal.aborted) job.error=failure(error,'无法读取解析进度')
+        }))
       } catch (error) {
         job.error = failure(error, '提交解析失败')
       }
     }
     await Promise.all(watches)
   } finally {
-    busy.value = false
+    if(!signal.aborted) busy.value = false
   }
 }
 
 async function confirm() {
+  const signal=operation.signal
   if (overwrite.value && !await ElMessageBox.confirm('同名文档的旧切片将在新稿入库时替换。继续？',
     '确认覆盖同名文档', { type: 'warning' }).then(() => true, () => false)) return
+  if(signal.aborted) return
   busy.value = true
   try {
     await Promise.all(ready.value.map(async job => {
       try {
         job.result = await confirmKnowledgeImport(job.result.id, overwrite.value, props.token)
-        await poll(job, 'importing')
+        if(!signal.aborted) await poll(job,'importing',signal)
       } catch (error) {
         job.error = failure(error, '无法完成入库')
       }
     }))
-    if (count('imported')) emit('complete', { written: count('imported'), skipped: count('skipped') })
+    if(!signal.aborted&&(count('imported')||count('skipped'))) {
+      emit('complete',{written:count('imported'),skipped:count('skipped')})
+    }
   } finally {
-    busy.value = false
+    if(!signal.aborted) busy.value = false
   }
 }
 </script>

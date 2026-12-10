@@ -6,9 +6,11 @@ import { searchKnowledge } from '../api/knowledge'
 
 const props = defineProps({ token: String })
 const open = defineModel({ type: Boolean, default: false })
+const emit=defineEmits(['edit'])
 const form = reactive({ question: '', variety: '', growthStage: '' })
 const stages = ['苗期', '花针期', '结荚期', '饱果期', '收获期']
 const hits = ref(null)
+const threshold=ref(null)
 const loading = ref(false)
 const error = ref('')
 const matcher = ref(null)
@@ -31,11 +33,16 @@ async function search() {
     const query = { ...form, question: form.question.trim() }
     const question = query.question.toLowerCase()
     const varieties = query.question.match(/(?:花育|豫花|鲁花|中花|冀花|远杂|粤油)\s*\d{1,4}\s*号?/g) ?? []
-    const terms = [...new Set([...agronomyTerms.filter(word => question.includes(word.toLowerCase())),
+    const words=[...new Intl.Segmenter('zh-CN',{granularity:'word'}).segment(query.question)]
+      .filter(item=>item.isWordLike).map(item=>item.segment)
+    const names=Array.from(query.question.matchAll(/(?=(\p{Script=Han}{2}[唑醇酯胺]))/gu),match=>match[1])
+    const terms = [...new Set([...agronomyTerms.filter(word => question.includes(word.toLowerCase())),...words,...names,
       ...varieties, query.variety.trim(), query.growthStage.trim()].filter(word => word.length >= 2))]
-      .sort((a,b) => b.length - a.length).slice(0,8)
+      .sort((a,b) => b.length - a.length).slice(0,24)
     matcher.value = terms.length ? new RegExp('(' + terms.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'i') : null
-    hits.value = (await searchKnowledge(query, props.token)).hits
+    const result=await searchKnowledge(query,props.token)
+    hits.value=result.hits
+    threshold.value=result.threshold
   } catch (failure) {
     error.value = failure.response?.data?.msg || '检索失败，请重试'
   } finally {
@@ -60,14 +67,17 @@ async function search() {
     <p v-if="error" class="knowledge-error" role="alert">{{ error }}</p>
     <section v-if="hits" class="retrieve-results" aria-label="向量检索结果">
       <h3>命中切片 <el-tag effect="plain" round>{{ hits.length }} / 5</el-tag></h3>
+      <p v-if="threshold!==null">相似度阈值 {{ (threshold * 100).toFixed(0) }}%</p>
       <el-empty v-if="!hits.length" description="知识库暂无可检索切片" />
       <article v-for="hit in hits" :key="hit.id">
         <h4>{{ hit.sourceTitle || '未命名资料' }}</h4>
         <div class="score">
           <el-progress :percentage="Math.max(0, Math.min(100, Math.round(hit.score * 100)))" :show-text="false" />
           <small>余弦相似度 {{ (hit.score * 100).toFixed(1) }}%</small>
+          <ElTag :type="hit.passedThreshold?'success':'warning'">{{ hit.passedThreshold?'达标':'未达标' }}</ElTag>
         </div>
         <p><template v-for="(part, index) in mark(hit.content)" :key="index"><mark v-if="part.hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></p>
+        <el-button link type="primary" @click="emit('edit',hit)">{{ hit.documentId?'编辑来源文档':'编辑片段' }}</el-button>
       </article>
     </section>
   </el-drawer>

@@ -7,7 +7,9 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -49,7 +51,7 @@ public class FieldService {
     @Autowired
     public FieldService(FieldRepository fields, Clock clock, ObjectMapper json, AgronomyTelemetry telemetry) {
         this.fields = fields;
-        this.clock = clock;
+        this.clock = clock.withZone(Agronomy.ZONE);
         this.json = json;
         this.telemetry = telemetry;
     }
@@ -63,6 +65,7 @@ public class FieldService {
 
     @Transactional
     public FieldVO update(long id, FieldCreateRequest request) {
+        if (fields.lockForWrite(id).isEmpty()) throw fieldNotFound(id);
         Field field = requireField(id);
         apply(field, request);
         return response(field, LocalDate.now(clock));
@@ -92,13 +95,14 @@ public class FieldService {
         String pattern = "%" + escaped + "%";
         if (ids != null && ids.isEmpty()) return Page.empty(sorted);
         var page = ids == null ? fields.search(pattern, sorted) : fields.searchScoped(pattern, ids, sorted);
+        var harvests = harvestDates(page.stream().map(field -> field.id).toList(),today);
         var sowDates = new java.util.HashMap<Long, LocalDate>();
         for (Field field : page) {
-            if (needsGdd(field, today)) sowDates.put(field.id, field.sowDate);
+            if (needsGdd(field,today,harvests.get(field.id))) sowDates.put(field.id, field.sowDate);
         }
         var gdd = telemetry == null ? java.util.Map.<Long, Double>of()
                 : telemetry.gddBatch(sowDates, today, clock.getZone());
-        return page.map(field -> response(field, today, gdd.get(field.id)));
+        return page.map(field -> response(field, today, gdd.get(field.id), harvests.get(field.id)));
     }
 
     @Transactional
@@ -132,10 +136,8 @@ public class FieldService {
     public String growthStageAt(long fieldId, java.time.Instant capturedAt) {
         Field field = requireField(fieldId);
         LocalDate date = LocalDate.ofInstant(capturedAt, clock.getZone());
-        Double gdd = telemetry != null && needsGdd(field, date)
-                ? telemetry.gdd(field.id, field.sowDate, date, clock.getZone()) : null;
-        return Agronomy.stage(field.sowDate, date, field.varietyCycleDays, gdd,
-                field.calibratedGrowthStage, field.calibratedStageAt);
+        LocalDate harvest=harvestDates(List.of(fieldId),date).get(fieldId);
+        return growth(field,date,accumulation(field,date,harvest),harvest).stage();
     }
 
     public String calcGrowthStage(LocalDate sowDate) {
@@ -161,8 +163,11 @@ public class FieldService {
                 || (calibrated && request.calibratedStageAt().isAfter(LocalDate.now(clock)))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供有效的生育期和校正日期");
         }
-        BigDecimal area = fields.calculateAreaMu(request.geometry())
-                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal rawArea = fields.calculateAreaMu(request.geometry());
+        if (rawArea.compareTo(new BigDecimal("0.01")) < 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "地块面积至少为 0.01 亩");
+        }
+        BigDecimal area = rawArea.setScale(2, RoundingMode.HALF_UP);
         if (area.precision() > 10) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Field area exceeds the supported range");
         }
@@ -170,12 +175,27 @@ public class FieldService {
     }
 
     private FieldVO response(Field field, LocalDate today) {
-        Double gdd = telemetry != null && needsGdd(field, today)
-                ? telemetry.gdd(field.id, field.sowDate, today, clock.getZone()) : null;
-        return response(field, today, gdd);
+        LocalDate harvest=field.id == null ? null : harvestDates(List.of(field.id),today).get(field.id);
+        return response(field,today,accumulation(field,today,harvest),harvest);
     }
 
-    private FieldVO response(Field field, LocalDate today, Double gdd) {
+    private Map<Long, LocalDate> harvestDates(List<Long> ids, LocalDate through) {
+        if (ids.isEmpty()) return Map.of();
+        return fields.harvestDates(ids,through).stream()
+                .collect(Collectors.toMap(FieldRepository.HarvestDate::getFieldId,FieldRepository.HarvestDate::getHarvestDate));
+    }
+
+    private Double accumulation(Field field, LocalDate date, LocalDate harvest) {
+        return telemetry != null && needsGdd(field,date,harvest)
+                ? telemetry.gdd(field.id,field.sowDate,date,clock.getZone()) : null;
+    }
+
+    private Agronomy.Growth growth(Field field, LocalDate today, Double gdd, LocalDate harvest) {
+        return Agronomy.growth(field.sowDate,today,field.varietyCycleDays,gdd,
+                field.calibratedGrowthStage,field.calibratedStageAt,harvest);
+    }
+
+    private FieldVO response(Field field, LocalDate today, Double gdd, LocalDate harvest) {
         GeoJsonWriter writer = new GeoJsonWriter(15);
         writer.setEncodeCRS(false);
         JsonNode geometry;
@@ -184,21 +204,22 @@ public class FieldService {
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Could not serialize field geometry", exception);
         }
-        Long days = daysAfterSow(field.sowDate, today);
+        var growth = growth(field,today,gdd,harvest);
         return new FieldVO(field.id, field.name, geometry, field.areaMu, field.soilType,
                 field.variety, field.sowDate, field.ownerName, field.remark, field.createdAt,
-                field.updatedAt, Agronomy.stage(field.sowDate, today, field.varietyCycleDays,
-                        gdd, field.calibratedGrowthStage, field.calibratedStageAt), days,
-                field.fieldCapacityVwc, field.varietyCycleDays, field.calibratedGrowthStage, field.calibratedStageAt);
+                field.updatedAt, growth.stage(), growth.daysAfterSow(),
+                field.fieldCapacityVwc, field.varietyCycleDays, field.calibratedGrowthStage, field.calibratedStageAt,
+                growth.source(), growth.calibrationDaysRemaining());
     }
 
     private Long daysAfterSow(LocalDate sowDate, LocalDate today) {
         return sowDate == null ? null : ChronoUnit.DAYS.between(sowDate, today);
     }
 
-    private boolean needsGdd(Field field, LocalDate today) {
-        return field.id != null && field.sowDate != null && field.sowDate.isBefore(today)
-                && !Agronomy.recent(field.calibratedStageAt, today);
+    private boolean needsGdd(Field field, LocalDate today, LocalDate harvest) {
+        return harvest == null && field.id != null && field.sowDate != null && !field.sowDate.plusDays(14).isAfter(today)
+                && (field.calibratedStageAt == null || field.calibratedStageAt.isBefore(field.sowDate)
+                    || !Agronomy.recent(field.calibratedStageAt, today));
     }
 
     private Polygon parsePolygon(String input) {

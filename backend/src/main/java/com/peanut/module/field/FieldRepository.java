@@ -1,6 +1,7 @@
 package com.peanut.module.field;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
@@ -22,6 +23,20 @@ public interface FieldRepository extends JpaRepository<Field, Long> {
 
     @Query(value = "SELECT id FROM field WHERE id = :id FOR UPDATE", nativeQuery = true)
     List<Long> lockForWrite(@Param("id") long id);
+
+    @Query(value = """
+            SELECT f.id AS "fieldId", min(e.event_date) AS "harvestDate"
+            FROM field f JOIN farm_event e ON e.field_id=f.id
+            WHERE f.id IN (:ids) AND e.event_type='harvest'
+              AND e.event_date>=f.sow_date AND e.event_date<=:through
+            GROUP BY f.id
+            """, nativeQuery = true)
+    List<HarvestDate> harvestDates(@Param("ids") List<Long> ids, @Param("through") LocalDate through);
+
+    interface HarvestDate {
+        Long getFieldId();
+        LocalDate getHarvestDate();
+    }
 
     @Query(value = """
             SELECT (SELECT count(*) FROM patrol_device WHERE field_id = :id)

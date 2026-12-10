@@ -47,6 +47,7 @@
     <td><span>土壤平均含水量</span><strong th:text="${moisture}">暂无数据</strong></td>
     <td><span>相对田间持水量</span><strong th:text="${relativeFc}">暂无数据</strong></td>
 </tr></tbody></table>
+<p th:unless="${simulation.isEmpty()}"><strong>模拟演示读数</strong> <span th:text="${simulation}">均值</span></p>
 <h2>长势与待处置告警</h2>
 <table class="summary"><tbody><tr>
     <td><span>最新 NDVI 均值</span><strong th:text="${ndvi}">暂无数据</strong></td>
@@ -60,6 +61,18 @@
     <tbody><tr th:each="event : ${events}">
         <td th:text="${event.date()}">日期</td><td th:text="${event.type()}">农事</td>
         <td th:text="${event.amount()}">用量</td><td th:text="${event.remark()}">备注</td>
+    </tr></tbody>
+</table>
+<h2>农艺建议</h2>
+<p th:text="${advice}">核对近期墒情</p>
+<h2>未来天气概览</h2>
+<p th:if="${forecast.isEmpty()}">暂无未来天气预报。</p>
+<table th:unless="${forecast.isEmpty()}">
+    <thead><tr><th>日期</th><th>天气</th><th>气温（°C）</th><th>降水概率</th></tr></thead>
+    <tbody><tr th:each="day : ${forecast}">
+        <td th:text="${day.date()}">日期</td><td th:text="${day.condition()}">天气</td>
+        <td th:text="${day.lowC() == null or day.highC() == null ? '暂无' : day.lowC() + ' 至 ' + day.highC()}">气温</td>
+        <td th:text="${day.precipitationProbabilityPct() == null ? '暂无' : day.precipitationProbabilityPct() + '%'}">降水</td>
     </tr></tbody>
 </table>
 <p class="footer">生成日期 <span th:text="${generated}">日期</span></p>

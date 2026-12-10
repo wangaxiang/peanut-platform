@@ -3,9 +3,10 @@ import { Bell } from '@element-plus/icons-vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElCheckbox, ElDrawer, ElEmpty, ElMessage, ElMessageBox, ElSkeleton, ElTag } from 'element-plus'
 import { useStompClient } from '../composables/useStompClient'
-import { getDevices } from '../api/devices'
+import { replaceHashParams } from '../composables/hashRoute'
+import { createMaintenance, getDevices } from '../api/devices'
 import { createEvent } from '../api/fields'
-import { askQuestion } from '../api/knowledge'
+import { streamQuestion } from '../api/knowledge'
 import AnswerContent from '../components/AnswerContent.vue'
 import FarmEventForm from '../components/FarmEventForm.vue'
 import { actOnAlert, alertStats, canEditIot, getAlert, getAlertRules, getAlerts, getDeviceTypes,
@@ -16,6 +17,7 @@ import TelemetryChart from '../components/TelemetryChart.vue'
 import AlertRuleForm from '../components/AlertRuleForm.vue'
 
 const props=defineProps({fieldId:Number, embedded:Boolean})
+const emit=defineEmits(['copilot'])
 const kinds={metric_threshold:'指标阈值',offline:'设备离线',low_battery:'设备低电量',low_signal:'设备低信号',
   data_timeout:'上报超时',fault:'设备故障',sensor_stuck:'传感器卡死',data_anomaly:'遥测异常'}
 const severities={info:'提示',warning:'警告',critical:'严重'}
@@ -25,13 +27,31 @@ const sourceLabels={simulated:'模拟数据',real:'真实设备'}
 const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'})
 const formatTime=value=>date.format(new Date(value))
 const number=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6})
-const filters=reactive({fieldId:props.fieldId,deviceId:null,deviceType:'',kind:'',status:'',severity:'',source:'',start:'',end:''})
+const defaultFilters=()=>({fieldId:props.fieldId,deviceId:null,deviceType:'',kind:'',status:'',severity:'',source:'real',start:'',end:''})
+const filters=reactive(defaultFilters())
+const includeSimulated=computed({
+  get:()=>filters.source!=='real',
+  set:value=>{
+    filters.source=value?'all':'real'
+    if (!value&&detail.value?.alert.source==='simulated') detailOpen.value=false
+  },
+})
 const page=ref(1), total=ref(0), rows=ref([]), stats=ref(null), metrics=ref([]), devices=ref([]), types=ref([])
 const listError=ref(''), directoryError=ref(''), loading=ref(false)
 const detailOpen=ref(false), detailId=ref(null), detail=ref(null), detailLoading=ref(false), detailError=ref('')
 const note=ref(''), actionBusy=ref(false)
 const diagnosis=ref(null), diagnosisLoading=ref(false), diagnosisError=ref('')
 let diagnosisRequest
+const maintenanceBusy=ref(false)
+const maintenanceAlerts=ref(new Set())
+const hardwareKinds=['offline','low_battery','low_signal','fault','data_timeout','sensor_stuck','data_anomaly']
+const hardwareAlert=computed(()=>hardwareKinds.includes(detail.value?.alert.kind)
+  || ['battery_pct','signal_strength_pct'].includes(detail.value?.alert.metric))
+const agronomyAlert=computed(()=>detail.value?.alert.kind==='metric_threshold'&&!hardwareAlert.value)
+const pestRelated=computed(()=>/humidity|leaf_wetness|insect|spore/.test(detail.value?.alert.metric??'')
+  || /高湿|虫情|孢子|病害/.test(detail.value?.alert.title??''))
+const canMaintain=computed(()=>canEditIot.value&&hardwareAlert.value&&detail.value?.alert.deviceId
+  && (detail.value.alert.source!=='simulated'||isIotAdmin.value))
 const eventOpen=ref(false), eventDefaults=ref(null), savingEvent=ref(false), eventError=ref('')
 const resolveAfterSave=ref(false)
 const canResolve=computed(()=>activeActions.value.includes('resolve'))
@@ -60,14 +80,47 @@ const chartSeries=computed(()=>{
   }]
 })
 
+let linkedAlert
 function hashFilter() {
   if(!location.hash.startsWith('#/patrol/analytics')) return
   const params=new URLSearchParams(location.hash.split('?')[1])
   const asId=key=>/^\d{1,15}$/.test(params.get(key))?Number(params.get(key)):undefined
-  filters.deviceId=asId('deviceId')
   filters.fieldId=asId('fieldId')??props.fieldId
-  for(const key of ['source','status','deviceType']) filters[key]=params.get(key)??''
-  if(asId('alertId')) show(asId('alertId'))
+  filters.deviceId=asId('deviceId')
+  for(const key of ['status','deviceType']) filters[key]=params.get(key)??''
+  const source=params.get('source')
+  filters.source=source==='all'||source==='simulated'?source:'real'
+  const id=asId('alertId')
+  if(id && id!==linkedAlert) show(id)
+  else if(!id && linkedAlert) detailOpen.value=false
+  linkedAlert=id
+}
+function closeDetail() {
+  detailRequest++
+  resetDiagnosis()
+  const params=new URLSearchParams(location.hash.split('?')[1])
+  if(location.hash.startsWith('#/patrol/analytics')
+      && (params.get('view')==='alerts'||params.has('alertId'))) {
+    replaceHashParams({ view:'alerts',alertId:null,deviceId:null,tab:null,source:filters.source==='real'?null:filters.source })
+  }
+}
+function resetFilters() {
+  Object.assign(filters,defaultFilters())
+  page.value=1
+  replaceHashParams({fieldId:null,deviceId:null,deviceType:null,source:null,status:null,alertId:null,tab:null})
+}
+
+function ruleSummary(rule) {
+  const scope=rule.scope==='device'
+    ? (devices.value.find(row=>row.id===rule.deviceId)?.deviceName??`设备 #${rule.deviceId}`)
+    : rule.scope==='device_type'
+      ? (types.value.find(row=>row.code===rule.deviceType)?.name??rule.deviceType) : '全部设备'
+  const metric=metricNames.value[rule.metric]
+  const comparison={lt:'<',lte:'≤',gt:'>',gte:'≥',eq:'='}[rule.comparison]
+  const threshold=rule.threshold==null?'':rule.kind==='data_timeout'
+    ? `超时 ${rule.threshold} 秒` : `${comparison} ${rule.threshold} ${metric?.canonicalUnit??''}`.trim()
+  return [sourceLabels[rule.sourceScope??'real'],scope,metric?.displayName??rule.metric??kinds[rule.kind],
+    threshold,`持续 ${rule.durationSeconds} 秒`].filter(Boolean).join(' · ')
 }
 watch(()=>props.fieldId,id=>{filters.fieldId=id})
 function query() {
@@ -105,7 +158,13 @@ async function show(id,silent=false) {
   }
   try {
     const result=await getAlert(id)
-    if(request===detailRequest) {detail.value=result;detailError.value=''}
+    if(request!==detailRequest) return
+    if(result.alert.source==='simulated'&&!includeSimulated.value) {
+      detailError.value='这条告警来自演示沙盒，请开启「包含模拟演示数据」后查看'
+      return
+    }
+    detail.value=result
+    detailError.value=''
   } catch(error) {
     if(request===detailRequest) detailError.value=requestMessage(error,'无法读取告警详情')
   } finally { if(request===detailRequest) detailLoading.value=false }
@@ -157,8 +216,7 @@ function resetDiagnosis() {
   diagnosisLoading.value=false
   diagnosisError.value=''
 }
-async function diagnose() {
-  if (diagnosisLoading.value || !detail.value) return
+function diagnosisPrompt() {
   const row=detail.value.alert
   const metric=metricNames.value[row.metric]
   const reading=value=>Number.isFinite(value)
@@ -171,19 +229,44 @@ async function diagnose() {
     '阈值：'+reading(row.threshold),
     '持续时长：'+duration(row),
   ]
-  const question='请结合地块当前生育期诊断以下花生田告警，给出现场核实、处置建议和复查要点，并引用相关农技资料。请区分模拟与实测。\n'+context.join('；')
+  return (hardwareAlert.value?'请给出设备现场排查、维护与恢复上报的步骤。':'请结合地块生育期给出现场核实、处置与复查要点，并引用农技资料。')
+    +'请区分模拟与实测。\n'+context.join('；')
+}
+async function diagnose() {
+  if (diagnosisLoading.value || !detail.value) return
+  const row=detail.value.alert
   const current=new AbortController()
   diagnosisRequest=current
   diagnosisLoading.value=true
   diagnosisError.value=''
+  diagnosis.value={answer:'',sources:[],stage:'正在读取告警上下文'}
   try {
-    const result=await askQuestion({question,fieldId:row.fieldId??null},current.signal)
+    const result=await streamQuestion({question:diagnosisPrompt(),fieldId:row.fieldId??null},current.signal,(event,data)=>{
+      if(diagnosisRequest!==current) return
+      if(event==='delta') diagnosis.value.answer+=data.text
+      if(event==='stage') diagnosis.value.stage=data.message
+      if(event==='sources') diagnosis.value.sources=data
+    })
     if(diagnosisRequest===current) diagnosis.value=result
   } catch(error) {
     if(diagnosisRequest===current) diagnosisError.value=requestMessage(error,'诊断暂未完成，请重试')
   } finally {
     if(diagnosisRequest===current) { diagnosisRequest=undefined;diagnosisLoading.value=false }
   }
+}
+async function startMaintenance() {
+  if(!canMaintain.value||maintenanceBusy.value) return
+  const row=detail.value.alert
+  if(maintenanceAlerts.value.has(row.id)) return
+  maintenanceBusy.value=true
+  try {
+    await createMaintenance(row.deviceId,{maintenanceType:row.kind==='low_battery'?'battery':row.kind==='fault'?'repair':'inspection',
+      status:'planned',priority:row.severity==='critical'?'urgent':'normal',
+      description:`来源：${sourceLabels[row.source]}告警 #${row.id} ${row.title}\n${row.message??''}`.slice(0,4000)})
+    maintenanceAlerts.value.add(row.id)
+    ElMessage.success('维护工单已创建')
+  } catch(error) { ElMessage.error(requestMessage(error,'创建维护工单失败')) }
+  finally { maintenanceBusy.value=false }
 }
 function openFarmEvent() {
   const row=detail.value?.alert
@@ -246,7 +329,13 @@ function connect() {
   socket=client;client.activate()
 }
 watch(()=>filters.fieldId,id=>{
-  if(id&&!devices.value.some(item=>item.id===filters.deviceId&&item.fieldId===id)) filters.deviceId=null
+  const device=devices.value.find(item=>item.id===filters.deviceId)
+  if(id&&device&&device.fieldId!==id) filters.deviceId=null
+})
+watch(()=>filters.source,()=>{
+  listRequest++
+  rows.value=[]
+  stats.value=null
 })
 watch(filters,()=>{
   clearTimeout(filterTimer)
@@ -286,9 +375,16 @@ onBeforeUnmount(()=>{
         <label>告警类型<el-select class="botanical-select" :persistent="false" v-model="filters.kind" aria-label="告警类型" placeholder="全部类型"><el-option value="" label="全部类型" /><el-option v-for="(name,key) in kinds" :key="key" :value="key" :label="name" /></el-select></label>
         <label>严重级别<el-select class="botanical-select" :persistent="false" v-model="filters.severity" aria-label="严重级别" placeholder="全部级别"><el-option value="" label="全部级别" /><el-option v-for="(name,key) in severities" :key="key" :value="key" :label="name" /></el-select></label>
         <label>状态<el-select class="botanical-select" :persistent="false" v-model="filters.status" aria-label="状态" placeholder="全部状态"><el-option value="" label="全部状态" /><el-option value="open" label="活动告警" /><el-option v-for="(name,key) in statuses" :key="key" :value="key" :label="name" /></el-select></label>
-        <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="filters.source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option v-for="(name,key) in sourceLabels" :key="key" :value="key" :label="name" /></el-select></label>
+        <label>设备类型<el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="筛选设备类型">
+          <el-option value="" label="全部设备类型" /><el-option v-for="type in types" :key="type.code" :value="type.code" :label="type.name" />
+        </el-select></label>
         <label>开始时间（北京时间）<el-date-picker v-model="filters.start" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择开始时间" aria-label="开始时间（北京时间）" /></label>
         <label>结束时间（北京时间）<el-date-picker v-model="filters.end" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择结束时间" aria-label="结束时间（北京时间）" /></label>
+      </div>
+      <div class="alert-actions">
+        <ElCheckbox v-model="includeSimulated">包含模拟演示数据</ElCheckbox>
+        <el-button @click="resetFilters">重置筛选</el-button>
+        <ElTag v-if="includeSimulated" type="warning" role="status">当前告警包含模拟演示数据</ElTag>
       </div>
       <div v-if="directoryError||listError" class="monitor-error" role="alert">{{ directoryError||listError }}
         <el-button @click="directoryError?directory():load()">重试</el-button>
@@ -321,7 +417,7 @@ onBeforeUnmount(()=>{
       </div>
       <el-pagination v-if="total>20" v-model:current-page="page" :page-size="20" :pager-count="5" :total="total" layout="prev, pager, next" />
     </section>
-    <ElDrawer v-model="detailOpen" title="告警详情" size="min(100vw, 700px)" class="alert-drawer" @close="resetDiagnosis" @closed="detailRequest++">
+    <ElDrawer v-model="detailOpen" title="告警详情" size="min(100vw, 700px)" class="alert-drawer" @close="closeDetail">
       <ElSkeleton v-if="detailLoading" :rows="6" />
       <div v-if="detailError" class="monitor-error" role="alert">{{ detailError }} <el-button @click="show(detailId)">重试</el-button></div>
       <div v-if="detail" class="alert-detail">
@@ -346,12 +442,22 @@ onBeforeUnmount(()=>{
             <el-button type="primary" plain :loading="diagnosisLoading" @click="diagnose">
               {{ diagnosis ? '重新诊断' : 'AI 诊断与处置建议' }}
             </el-button>
-            <el-button v-if="detail.alert.fieldId" :disabled="!canEditIot" @click="openFarmEvent">记入地块农事</el-button>
+            <el-button @click="emit('copilot',{fieldId:detail.alert.fieldId,prompt:diagnosisPrompt()})">在 Copilot 中分析</el-button>
+            <template v-if="agronomyAlert&&detail.alert.fieldId">
+              <el-button v-if="canEditIot" @click="openFarmEvent">记入地块农事</el-button>
+              <a v-if="canEditIot" :href="'#/patrol/missions?fieldId='+detail.alert.fieldId+'&draft=1'">发起无人机巡田</a>
+              <a v-if="pestRelated" :href="'#/pest?fieldId='+detail.alert.fieldId">前往病虫害防控</a>
+            </template>
+            <el-button v-if="canMaintain&&!maintenanceAlerts.has(detail.alert.id)" :loading="maintenanceBusy"
+              @click="startMaintenance">创建维护工单</el-button>
+            <a v-if="maintenanceAlerts.has(detail.alert.id)" :href="'#/patrol/devices?deviceId='+detail.alert.deviceId+'&tab=maintenance'">查看维护工单</a>
           </div>
           <p v-if="diagnosisError" class="monitor-error" role="alert">{{ diagnosisError }}</p>
           <div v-if="diagnosis" class="monitor-panel alert-diagnosis" aria-live="polite">
             <h3>农艺处置建议</h3>
-            <AnswerContent :answer="diagnosis.answer" :sources="diagnosis.sources" />
+            <p v-if="diagnosisLoading" class="rag-stage">{{ diagnosis.stage }}</p>
+            <AnswerContent v-if="diagnosis.answer" :answer="diagnosis.answer" :sources="diagnosis.sources"
+              :grounded="diagnosis.grounded" :streaming="diagnosisLoading" />
           </div>
         </section>
         <section v-if="detail.chart">
@@ -390,7 +496,8 @@ onBeforeUnmount(()=>{
         <ElEmpty v-else-if="!ruleRows.length&&!rulesError" description="暂无告警规则" />
         <TransitionGroup v-else name="alert-motion" tag="ul" class="alert-list">
           <li v-for="rule in ruleRows" :key="rule.id" class="alert-rule-row">
-            <div><strong>{{ rule.name }}</strong><p>{{ kinds[rule.kind] }} · {{ severities[rule.severity] }} · {{ rule.enabled?'已启用':'已停用' }}</p></div>
+            <div><strong>{{ rule.name }}</strong><p>{{ ruleSummary(rule) }}</p>
+              <small>{{ severities[rule.severity] }} · {{ rule.enabled?'已启用':'已停用' }}</small></div>
             <div class="alert-actions" v-if="isIotAdmin">
               <el-button @click="editRule(rule)">编辑</el-button>
               <el-button :disabled="rulesLoading" @click="toggle(rule)">{{ rule.enabled?'停用':'启用' }}</el-button>

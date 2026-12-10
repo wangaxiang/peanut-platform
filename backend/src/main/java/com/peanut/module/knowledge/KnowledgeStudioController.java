@@ -44,9 +44,19 @@ class KnowledgeStudioController {
     }
 
     @GetMapping("/documents/{id}/chunks")
-    ApiResult<Page<KnowledgeModels.Chunk>> documentChunks(@PathVariable long id, Pageable page, HttpServletRequest request) {
+    ApiResult<Page<KnowledgeModels.Chunk>> documentChunks(@PathVariable long id, Pageable page,
+            @RequestParam(defaultValue="") String keyword,@RequestParam(defaultValue="") String category,
+            @RequestParam(defaultValue="") String variety,@RequestParam(defaultValue="") String growthStage,
+            HttpServletRequest request) {
         access.requireAdmin(request);
-        return ApiResult.ok(documents.chunks(id, KnowledgeDocuments.page(page)));
+        return ApiResult.ok(documents.chunks(id,KnowledgeDocuments.page(page),keyword,category,variety,growthStage));
+    }
+
+    @PutMapping("/documents/{id}/enabled")
+    ApiResult<Void> enabled(@PathVariable long id,@Valid @RequestBody KnowledgeController.Enabled input,HttpServletRequest request) {
+        access.requireAdmin(request);
+        documents.enabled(id,input.enabled());
+        return ApiResult.ok(null);
     }
 
     @PutMapping("/documents/{id}")

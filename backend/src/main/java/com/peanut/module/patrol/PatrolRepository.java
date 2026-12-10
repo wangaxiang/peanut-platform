@@ -23,11 +23,12 @@ import org.springframework.stereotype.Repository;
 class PatrolRepository {
     private static final String TASK_COLUMNS = """
             t.*, f.name AS field_name, coalesce(d.device_sn,t.drone_sn) AS display_sn,
-            d.device_name AS drone_name, d.online AS drone_online, dock.device_name AS dock_name
+            d.device_name AS drone_name, d.online AS drone_online, dock.device_name AS dock_name,
+            d.access_mode AS drone_access_mode
             """;
     private static final String FLIGHT_COLUMNS = """
             p.*, t.task_name, f.name AS field_name, d.device_name AS drone_name,
-            coalesce(d.device_sn,t.drone_sn) AS display_sn
+            coalesce(d.device_sn,t.drone_sn) AS display_sn, d.access_mode AS drone_access_mode
             """;
     private static final String TASKS = """
             FROM patrol_task t JOIN field f ON f.id = t.field_id
@@ -55,13 +56,13 @@ class PatrolRepository {
     record LegacyBinding(long id, long fieldId, String fieldName, String taskName, String originalSerial,
                          String status, boolean requiresDock, long flightCount) {}
 
-    Page<LegacyBinding> legacyBindings(Long fieldId, Pageable page) {
+    Page<LegacyBinding> legacyBindings(Long fieldId, List<Long> fields, Pageable page) {
         String columns = """
                 t.id, t.field_id, f.name, t.task_name, t.drone_sn, t.status, t.requires_dock,
                 (SELECT count(*) FROM patrol_flight p WHERE p.task_id=t.id) AS flight_count
                 """;
         return page(columns, TASKS + " AND t.drone_device_id IS NULL AND t.drone_sn IS NOT NULL", "t", fieldId,
-                null, page, (rs, row) -> new LegacyBinding(rs.getLong("id"), rs.getLong("field_id"), rs.getString("name"),
+                fields, page, (rs, row) -> new LegacyBinding(rs.getLong("id"), rs.getLong("field_id"), rs.getString("name"),
                         rs.getString("task_name"), rs.getString("drone_sn"), rs.getString("status"),
                         rs.getBoolean("requires_dock"), rs.getLong("flight_count")));
     }
@@ -246,7 +247,7 @@ class PatrolRepository {
                 rs.getString("task_name"), rs.getString("schedule_cron"), time(rs, "scheduled_at"), rs.getString("display_sn"),
                 readJson(rs, "route_geojson"), rs.getString("status"), time(rs, "created_at"),
                 rs.getObject("drone_device_id",Long.class),rs.getString("drone_name"),rs.getObject("drone_online",Boolean.class),
-                rs.getString("dock_name"),rs.getBoolean("requires_dock"));
+                rs.getString("dock_name"),rs.getBoolean("requires_dock"),rs.getString("drone_access_mode"));
     }
 
     private PatrolFlight flightRow(ResultSet rs, int row) throws SQLException {
@@ -255,7 +256,7 @@ class PatrolRepository {
                 time(rs, "start_time"), time(rs, "end_time"), time(rs, "scheduled_for"), time(rs, "created_at"),
                 rs.getString("raw_image_path"), rs.getString("ndvi_image_path"), rs.getString("ndvi_tile_url"),
                 readJson(rs, "ndvi_stats"), rs.getString("error_message"),rs.getObject("drone_device_id",Long.class),
-                rs.getString("drone_name"),rs.getString("display_sn"));
+                rs.getString("drone_name"),rs.getString("display_sn"),rs.getString("drone_access_mode"));
     }
 
     private JsonNode readJson(ResultSet rs, String column) throws SQLException {

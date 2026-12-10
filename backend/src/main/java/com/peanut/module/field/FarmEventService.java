@@ -1,5 +1,6 @@
 package com.peanut.module.field;
 
+import java.util.Objects;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -30,23 +31,38 @@ public class FarmEventService {
     @Transactional
     public FarmEvent create(long fieldId, FarmEventRequest event) {
         if (fields.lockForWrite(fieldId).isEmpty()) throw FieldService.fieldNotFound(fieldId);
-        Field field = fields.findById(fieldId).orElseThrow(() -> FieldService.fieldNotFound(fieldId));
-        if (field.sowDate == null && event.eventType() == FarmEventType.SOW) {
-            field.sowDate = event.eventDate();
-        }
-        return events.save(new FarmEvent(fieldId, event));
+        FarmEvent saved = events.save(new FarmEvent(fieldId, event));
+        if (event.eventType() == FarmEventType.SOW) syncSowDate(fieldId);
+        return saved;
     }
 
     @Transactional
     public FarmEvent update(long fieldId, long eventId, FarmEventRequest request) {
         FarmEvent event = requireEvent(fieldId, eventId);
+        boolean affectsSowing = event.type() == FarmEventType.SOW || request.eventType() == FarmEventType.SOW;
         event.update(request);
+        if (affectsSowing) syncSowDate(fieldId);
         return event;
     }
 
     @Transactional
     public void delete(long fieldId, long eventId) {
-        events.delete(requireEvent(fieldId, eventId));
+        FarmEvent event = requireEvent(fieldId, eventId);
+        events.delete(event);
+        if (event.type() == FarmEventType.SOW) syncSowDate(fieldId);
+    }
+
+    private void syncSowDate(long fieldId) {
+        Field field = fields.findById(fieldId).orElseThrow(() -> FieldService.fieldNotFound(fieldId));
+        var date = events.findFirstByFieldIdAndEventTypeOrderByEventDateDescIdDesc(fieldId,FarmEventType.SOW)
+                .map(FarmEvent::date).orElse(null);
+        if (!Objects.equals(field.sowDate,date)) {
+            field.sowDate = date;
+            if (date == null || field.calibratedStageAt != null && field.calibratedStageAt.isBefore(date)) {
+                field.calibratedGrowthStage = null;
+                field.calibratedStageAt = null;
+            }
+        }
     }
 
     private FarmEvent requireEvent(long fieldId, long eventId) {

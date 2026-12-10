@@ -29,7 +29,22 @@ public class FieldGeocoding {
     private record Entry(List<Place> places, Instant expires) {}
     private final RestClient photon;
     private final LinkedHashMap<Key, Entry> cache = new LinkedHashMap<>(32, 0.75f, true);
-    private Instant nextRequest = Instant.EPOCH;
+    private final LookupCoalescer<Key,List<Place>> requests = new LookupCoalescer<>();
+    private final RateLimit searchLimit = new RateLimit();
+    private final RateLimit reverseLimit = new RateLimit();
+
+    private static final class RateLimit {
+        private Instant next=Instant.EPOCH;
+
+        synchronized void acquire(Instant now) {
+            if (next.isAfter(now)) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "地点服务查询较快，请稍后重试");
+            }
+            next=now.plusSeconds(1);
+        }
+
+        synchronized void cooldown() { next=Instant.now().plusSeconds(5); }
+    }
 
     FieldGeocoding(@Value("${geocoding.photon-url:https://photon.komoot.io}") String url) {
         var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
@@ -74,23 +89,30 @@ public class FieldGeocoding {
         return Double.isFinite(value) && Math.abs(value) <= limit;
     }
 
-    private synchronized List<Place> resolve(Key key, Supplier<JsonNode> fetch) {
-        Instant now = Instant.now();
-        var hit = cache.get(key);
-        if (hit != null && hit.expires().isAfter(now)) return hit.places();
-        if (nextRequest.isAfter(now)) {
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "地点服务查询较快，请稍后重试");
-        }
-        nextRequest = now.plusSeconds(1);
-        try {
-            List<Place> places = readPlaces(fetch.get(), key.name() != null);
-            cache.put(key, new Entry(places, now.plus(Duration.ofHours(12))));
-            if (cache.size() > 1024) cache.pollFirstEntry();
-            return places;
-        } catch (RestClientException ex) {
-            nextRequest = Instant.now().plusSeconds(5);
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "地点服务暂不可用，可输入经纬度定位", ex);
-        }
+    private List<Place> resolve(Key key, Supplier<JsonNode> fetch) {
+        return requests.load(key,() -> {
+            Instant now=Instant.now();
+            synchronized (this) {
+                var hit=cache.get(key);
+                if (hit!=null && hit.expires().isAfter(now)) return hit.places();
+            }
+            RateLimit channel=key.name()==null?reverseLimit:searchLimit;
+            channel.acquire(now);
+            try {
+                List<Place> places=readPlaces(fetch.get(),key.name()!=null);
+                synchronized (this) {
+                    cache.put(key,new Entry(places,now.plus(Duration.ofHours(12))));
+                    if (cache.size()>1024) cache.pollFirstEntry();
+                }
+                return places;
+            } catch (RestClientException ex) {
+                channel.cooldown();
+                if (ex instanceof org.springframework.web.client.HttpClientErrorException.TooManyRequests) {
+                    throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"地点查询已限流，请稍后再试",ex);
+                }
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"地点服务暂不可用，可输入经纬度定位",ex);
+            }
+        });
     }
 
     static List<Place> readPlaces(JsonNode body) {

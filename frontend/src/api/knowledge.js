@@ -3,8 +3,8 @@ import { useAuthStore } from '../stores/auth'
 const data = response => response.data.data
 
 export const askQuestion = (body, signal) => client.post('/knowledge/qa', body, { timeout: 610000, signal }).then(data)
-export const getQuestionHistory = (fieldId, keyword) =>
-  client.get('/knowledge/qa/history', { params: { fieldId, keyword, page: 0, size: 20 } }).then(data)
+export const getQuestionHistory = (fieldId, keyword, page=0, sessionId) =>
+  client.get('/knowledge/qa/history', { params: { fieldId, keyword, page, size: 20, sessionId, grouped:!sessionId, unlinked:fieldId==null } }).then(data)
 export const deleteQuestionHistory = id => client.delete(`/knowledge/qa/history/${id}`).then(data)
 
 export async function streamQuestion(body, signal, onEvent) {
@@ -56,6 +56,10 @@ export const insertChunk = (body, token) => client.post('/knowledge/chunks', bod
 export const getCitation = id => client.get(`/knowledge/citations/${id}`).then(data)
 export const updateChunk = (id, body, token) =>
   client.put(`/knowledge/chunks/${id}`, body, { headers: admin(token), timeout: 90000 }).then(data)
+export const setChunkEnabled = (id, enabled, token) =>
+  client.put(`/knowledge/chunks/${id}/enabled`,{enabled},{headers:admin(token)}).then(data)
+export const reembedChunk = (id,token) =>
+  client.post(`/knowledge/chunks/${id}/reembed`,null,{headers:admin(token),timeout:90000}).then(data)
 export const deleteChunk = (id, token) => client.delete(`/knowledge/chunks/${id}`, { headers: admin(token) }).then(data)
 export const getDocuments = (page, token, filters) =>
   client.get('/knowledge/documents', { params: { page, size: 20, ...filters }, headers: admin(token) }).then(data)
@@ -63,8 +67,10 @@ export const deleteDocuments = (ids,token) =>
   client.post('/knowledge/documents/batch-delete',{ids},{headers:admin(token)}).then(data)
 export const getCitedDocument = (id,page) =>
   client.get(`/knowledge/citations/documents/${id}`,{params:{page,size:20}}).then(data)
-export const getDocumentChunks = (id, page, token) =>
-  client.get(`/knowledge/documents/${id}/chunks`, { params: { page, size: 20 }, headers: admin(token) }).then(data)
+export const getDocumentChunks = (id, page, token, filters) =>
+  client.get(`/knowledge/documents/${id}/chunks`, { params: {...filters, page, size: 20 }, headers: admin(token) }).then(data)
+export const setDocumentEnabled = (id, enabled, token) =>
+  client.put(`/knowledge/documents/${id}/enabled`,{enabled},{headers:admin(token)}).then(data)
 export const renameDocument = (id, title, token) =>
   client.put(`/knowledge/documents/${id}`, { title }, { headers: admin(token) }).then(data)
 export const deleteDocument = (id, token) =>
@@ -77,11 +83,12 @@ export function previewKnowledgeFile(file, tags, token, onUploadProgress) {
 }
 export const previewKnowledgeInput = (input, token) =>
   client.post('/knowledge/imports', input, { headers: admin(token), timeout: 90000 }).then(data)
-export const getKnowledgeImport = (id, token) =>
-  client.get(`/knowledge/imports/${id}`, { headers: admin(token) }).then(data)
+export const getKnowledgeImport = (id, token, signal) =>
+  client.get(`/knowledge/imports/${id}`, { headers: admin(token),signal }).then(data)
 export const confirmKnowledgeImport = (id, overwrite, token) =>
   client.post(`/knowledge/imports/${id}/confirm`, { overwrite }, { headers: admin(token) }).then(data)
 export const searchKnowledge = (body, token) =>
   client.post('/knowledge/retrieve', body, { headers: admin(token), timeout: 90000 }).then(data)
 export const getReportPdf = url => client.get(url, { baseURL: '', responseType: 'blob' }).then(response => response.data)
-export const generateGrowthReport = fieldId => client.get(`/reports/growth/${fieldId}`).then(data)
+export const generateGrowthReport = fieldId => client.post(`/reports/growth/${fieldId}`).then(data)
+export const getGrowthReports = fieldId => client.get(`/reports/growth/${fieldId}`).then(data)

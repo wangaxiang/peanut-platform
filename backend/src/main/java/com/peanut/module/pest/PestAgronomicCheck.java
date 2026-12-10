@@ -12,8 +12,8 @@ final class PestAgronomicCheck {
         if ("未播种".equals(stage)) stage = "未设置播期";
         if ("rejected".equals(review)) return new Result("neutral", stage, "专家已判定为误报。");
         if (pests.isEmpty()) return new Result("neutral", stage, "本次未检出可核验目标。");
-        if ("苗期".equals(stage) && (pests.contains("锈病") || pests.contains("白绢病"))) {
-            return new Result("caution", stage, "苗期出现锈病或白绢病信号偏早，建议复核叶背孢子堆或茎基部菌丝。");
+        if (early(stage) && (pests.contains("锈病") || pests.contains("白绢病"))) {
+            return new Result("caution", stage, stage+"出现锈病或白绢病信号偏早，建议复核叶背孢子堆或茎基部菌丝。");
         }
         if ("收获期".equals(stage) && (pests.contains("叶斑病") || pests.contains("锈病"))) {
             return new Result("caution", stage, "收获期检出叶部病害，优先检查荚果腐烂、落果和采收时机。");
@@ -37,9 +37,13 @@ final class PestAgronomicCheck {
     }
 
     static boolean contradicts(String stage, String pest, Double humidity, boolean consecutiveRain) {
-        return ("苗期".equals(stage) && Set.of("锈病", "白绢病").contains(pest))
+        return (early(stage) && Set.of("锈病", "白绢病").contains(pest))
                 || ("收获期".equals(stage) && Set.of("叶斑病", "锈病").contains(pest))
                 || ("红蜘蛛".equals(pest) && humidity != null && humidity > 85 && consecutiveRain);
+    }
+
+    private static boolean early(String stage) {
+        return "苗期".equals(stage) || "出苗期".equals(stage);
     }
 
     private static boolean atLeast(Double value, double threshold) {

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { ElAutocomplete } from 'element-plus'
+import { agronomyReferences, shanghaiDate } from '../api/agronomy'
 
 const props = defineProps({
   modelValue: Boolean,
@@ -9,18 +10,20 @@ const props = defineProps({
   error: String,
   preserveValues: Boolean,
 })
-const emit = defineEmits(['update:modelValue', 'submit', 'redraw'])
+const emit = defineEmits(['update:modelValue', 'submit', 'redraw', 'adjust'])
 const stages = ['苗期', '花针期', '结荚期', '饱果期', '收获期']
-const recommended = {'沙壤土':24,'壤土':30,'黏壤土':36,'砂土':18,'砂姜黑土':33,'棕壤':28,'红壤':32}
-const soils = Object.keys(recommended)
-const varieties = ['豫花37号','远杂9102','豫花9326','豫花22号','宛花2号','花育25号','鲁花11号']
+const recommended = computed(() => agronomyReferences.value?.soilCapacity ?? {})
+const soils = computed(() => Object.keys(recommended.value))
+const cycles = computed(() => agronomyReferences.value?.varietyCycles ?? {})
+const varieties = computed(() => Object.keys(cycles.value))
 const suggestVarieties = (query,show) => {
   const key=query.replace(/\s+/g,'').toLowerCase()
-  show(varieties.filter(value=>value.toLowerCase().includes(key)).map(value=>({value})))
+  show(varieties.value.filter(value=>value.toLowerCase().includes(key)).map(value=>({value})))
 }
-const cycles = {'花育25号':125,'鲁花11号':130,'远杂9102':110,'豫花37号':115}
 const manualCapacity = ref(false), manualCycle = ref(false)
-const today = () => new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai'}).format(new Date())
+const today = shanghaiDate
+const disabledCalibrationDate = date =>
+  [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-')>today()
 const futureSowing = computed(() => values.sowDate && values.sowDate > today())
 const offSeason = computed(() => {
   if (!values.sowDate) return false
@@ -34,9 +37,9 @@ watch(() => props.modelValue, open => {
   if (!open || props.preserveValues) return
   const field=props.field
   manualCapacity.value = field?.fieldCapacityVwc != null
-    && ![30, recommended[field.soilType]].includes(Number(field.fieldCapacityVwc))
+    && ![30, recommended.value[field.soilType]].includes(Number(field.fieldCapacityVwc))
   manualCycle.value = field?.varietyCycleDays != null
-    && ![125, cycles[field.variety]].includes(Number(field.varietyCycleDays))
+    && ![125, cycles.value[field.variety]].includes(Number(field.varietyCycleDays))
   for (const key of Object.keys(values)) {
     const numeric = key === 'fieldCapacityVwc' || key === 'varietyCycleDays'
     values[key] = props.field?.[key] ?? (numeric ? null : '')
@@ -44,8 +47,7 @@ watch(() => props.modelValue, open => {
 })
 
 function varietyChanged(value) {
-  const days = cycles[value?.replace(/\s+/g, '')]
-  if (!manualCycle.value && days !== undefined) values.varietyCycleDays = days
+  if (!manualCycle.value) values.varietyCycleDays = cycles.value[value?.replace(/\s+/g, '')] ?? 125
 }
 
 function calibrationChanged(stage) {
@@ -54,11 +56,11 @@ function calibrationChanged(stage) {
 }
 
 function soilChanged(soil) {
-  if (!manualCapacity.value && recommended[soil] !== undefined) values.fieldCapacityVwc = recommended[soil]
+  if (!manualCapacity.value) values.fieldCapacityVwc = recommended.value[soil] ?? 30
 }
 
 function submit() {
-  if (!values.name.trim() || (values.calibratedGrowthStage && !values.calibratedStageAt)) return
+  if (!values.name.trim() || (values.calibratedGrowthStage && (!values.calibratedStageAt || values.calibratedStageAt>today()))) return
   emit('submit', {
     name: values.name.trim(),
     soilType: values.soilType || null,
@@ -66,8 +68,8 @@ function submit() {
     sowDate: values.sowDate || null,
     ownerName: values.ownerName.trim() || null,
     remark: values.remark.trim() || null,
-    fieldCapacityVwc: values.fieldCapacityVwc ?? null,
-    varietyCycleDays: values.varietyCycleDays ?? null,
+    fieldCapacityVwc: values.fieldCapacityVwc ?? recommended.value[values.soilType] ?? 30,
+    varietyCycleDays: values.varietyCycleDays ?? cycles.value[values.variety.replace(/\s+/g,'')] ?? 125,
     calibratedGrowthStage: values.calibratedGrowthStage,
     calibratedStageAt: values.calibratedGrowthStage ? values.calibratedStageAt : null,
   })
@@ -107,7 +109,7 @@ function submit() {
         <summary>农艺参数</summary>
         <div class="dialog-form">
           <label for="field-capacity">田间持水量（%VWC）</label>
-          <el-input-number id="field-capacity" v-model="values.fieldCapacityVwc" @change="manualCapacity = true" :min="10" :max="60" :precision="2" :controls="false" placeholder="30.00" />
+          <el-input-number id="field-capacity" v-model="values.fieldCapacityVwc" @change="manualCapacity = $event != null" :min="10" :max="60" :precision="2" :controls="false" :placeholder="String(recommended[values.soilType] ?? 30)" />
           <label for="field-cycle">品种周期（天）</label>
           <el-input-number id="field-cycle" v-model="values.varietyCycleDays" @change="manualCycle = $event != null" :min="90" :max="365" :controls="false" placeholder="125" />
           <label for="field-calibrated-stage">人工校正生育期</label>
@@ -116,14 +118,17 @@ function submit() {
           </el-select>
           <label v-if="values.calibratedGrowthStage" for="field-calibrated-date">校正日期</label>
           <el-date-picker v-if="values.calibratedGrowthStage" id="field-calibrated-date"
-            v-model="values.calibratedStageAt" :clearable="false" type="date" value-format="YYYY-MM-DD" />
+            v-model="values.calibratedStageAt" :clearable="false" type="date" value-format="YYYY-MM-DD"
+            :disabled-date="disabledCalibrationDate" />
+          <small v-if="values.calibratedGrowthStage">校正日期起 14 天内生效</small>
         </div>
       </details>
       <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon />
       <div class="dialog-actions">
         <el-button :disabled="saving" @click="emit('redraw')">{{ field ? '重绘地块边界' : '重新圈画边界' }}</el-button>
+        <el-button v-if="field?.geometry" :disabled="saving" @click="emit('adjust')">微调边界顶点</el-button>
         <el-button :disabled="saving" @click="emit('update:modelValue', false)">取消</el-button>
-        <el-button native-type="submit" type="primary" :loading="saving" :disabled="!values.name.trim() || (!!values.calibratedGrowthStage && !values.calibratedStageAt)">保存地块</el-button>
+        <el-button native-type="submit" type="primary" :loading="saving" :disabled="!values.name.trim() || (!!values.calibratedGrowthStage && (!values.calibratedStageAt || values.calibratedStageAt>today()))">保存地块</el-button>
       </div>
     </form>
   </el-dialog>

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Location, MapLocation, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Location, MapLocation, Menu, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
 import { alertStats, iotSession, resetIotSession } from './api/iot'
@@ -12,10 +12,12 @@ import CopilotConversation from './components/CopilotConversation.vue'
 import EmptyState from './components/common/EmptyState.vue'
 import ErrorRetry from './components/common/ErrorRetry.vue'
 import MapView from './views/MapView.vue'
+import { replaceHashParams } from './composables/hashRoute'
+import { loadAgronomyReferences } from './api/agronomy'
 import './styles/pest-workbench.css'
 
 const tabs = [
-  { href: '#/fields', title: '农田管理', component: MapView },
+  { href: '#/fields', title: '农田一张图', component: MapView },
   { href: '#/patrol/overview', title: '巡田与物联网' },
   { href: '#/pest', title: '病虫害防控', component: defineAsyncComponent(() => import('./views/PestWorkbench.vue')) },
   { href: '#/knowledge', title: '知识问答', component: defineAsyncComponent(() => import('./views/KnowledgeChat.vue')) },
@@ -33,12 +35,17 @@ const auth = useAuthStore()
 const ready = ref(false)
 const bootError = ref('')
 const collapsed = ref(false)
+const mobileNav=ref(false)
+const roleLabel=computed(()=>({ADMIN:'管理员',OPERATOR:'运维人员',VIEWER:'只读用户'})[auth.user?.role])
 const patrolExpanded = ref(true)
 const dark = ref(false)
 const selectedField = ref('')
 const fieldChoices = ref([])
 const copilotField = computed(() => fieldChoices.value.find(field => field.id === selectedField.value))
 const copilotDraft = ref(null)
+const drawerField = computed(()=>copilotDraft.value
+  ? fieldChoices.value.find(field=>field.id===copilotDraft.value.fieldId)??copilotDraft.value.field
+  : copilotField.value)
 const weather = ref(null)
 const weatherField = computed(() => copilotField.value ?? fieldChoices.value[0])
 const alertCount = ref(null)
@@ -87,6 +94,7 @@ async function loadHeader() {
 watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], () => {
   if (ready.value && (!auth.enabled || auth.user)) {
     loadFieldChoices()
+    loadAgronomyReferences().catch(() => {})
     iotSession().then(loadHeader, loadHeader)
   } else {
     drawer.value?.close()
@@ -98,10 +106,19 @@ watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], (
 })
 watch(selectedField, () => { if (ready.value && (!auth.enabled || auth.user)) loadHeader() })
 function selectMapField(field) {
+  if (!field) {
+    selectedField.value = ''
+    if (location.hash.startsWith('#/fields')) replaceHashParams({ fieldId: null, lng: null, lat: null })
+    return
+  }
   const index = fieldChoices.value.findIndex(item => item.id === field.id)
   if (index < 0) fieldChoices.value.push(field)
   else fieldChoices.value[index] = field
   selectedField.value = field.id
+  const linked = new URLSearchParams(location.hash.split('?')[1]).get('fieldId')
+  if (location.hash.startsWith('#/fields') && linked !== String(field.id)) {
+    replaceHashParams({ fieldId: field.id, lng: null, lat: null })
+  }
 }
 function fieldDeleted(id) {
   fieldChoices.value = fieldChoices.value.filter(field => field.id !== id)
@@ -109,7 +126,10 @@ function fieldDeleted(id) {
 }
 function chooseField() {
   if (!patrolPage.value && current.value.component === MapView) {
-    window.location.hash = selectedField.value ? '#/fields?fieldId=' + selectedField.value : '#/fields'
+    const params = new URLSearchParams(location.hash.split('?')[1])
+    for (const key of ['fieldId', 'lng', 'lat']) params.delete(key)
+    if (selectedField.value) params.set('fieldId', selectedField.value)
+    window.location.hash = '#/fields' + (params.size ? '?' + params : '')
   }
 }
 function openCopilot() {
@@ -121,14 +141,14 @@ function openCopilot() {
   returnFocus = document.activeElement
   drawer.value.showModal()
 }
-function openFieldCopilot(field) {
-  selectMapField(field)
+function openPestCopilot({ field, fieldId, prompt }) {
+  const id=field?.id??fieldId??null
+  copilotDraft.value = { text: prompt, fieldId:id, field:field??(id?{id,name:'地块 #'+id}:null) }
   if (!drawer.value?.open) openCopilot()
 }
-function openPestCopilot({ field, prompt }) {
-  if (field) selectMapField(field)
-  if (!drawer.value?.open) openCopilot()
-  copilotDraft.value = { text: prompt, fieldId: field?.id }
+function openGlobalCopilot() {
+  copilotDraft.value=null
+  openCopilot()
 }
 function closeCopilot() {
   const panel = drawer.value
@@ -150,10 +170,15 @@ function restoreFocus() {
   target?.focus()
 }
 function shortcuts(event) {
+  if(event.key==='Escape'&&mobileNav.value) mobileNav.value=false
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
-    openCopilot()
+    openGlobalCopilot()
   }
+}
+function followDrawerLink(event) {
+  const link=event.target.closest('a[href^="#/"]')
+  if(link&&!link.target&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey) closeCopilot()
 }
 async function logout() {
   try {
@@ -165,12 +190,13 @@ async function logout() {
 const fieldRoute = computed(() => {
   if (hash.value.split('?')[0] !== '#/fields') return {}
   const params = new URLSearchParams(hash.value.split('?')[1])
-  const id = params.get('fieldId')
+  const linkedField = params.get('fieldId')
   const lng = params.get('lng'), lat = params.get('lat')
-  const point = lng?.trim() && lat?.trim() && Math.abs(Number(lng)) <= 180 && Math.abs(Number(lat)) <= 90
+  const point = (!linkedField || Number(linkedField) === selectedField.value)
+    && lng?.trim() && lat?.trim() && Math.abs(Number(lng)) <= 180 && Math.abs(Number(lat)) <= 90
     ? [Number(lng), Number(lat)] : undefined
   return {
-    initialFieldId: /^\d+$/.test(id) ? Number(id) : selectedField.value || undefined,
+    initialFieldId: selectedField.value || undefined,
     initialDeviceLayer: params.get('devices') === '1',
     initialPestLayer: params.get('pests') === '1',
     initialPestPoint: point,
@@ -204,11 +230,15 @@ function compatibleRoute(value) {
 }
 const current = computed(() => tabs.find(tab => tab.href === (patrolPage.value ? '#/patrol/overview' : hash.value.split('?')[0])) ?? tabs[0])
 function updateHash() {
+  mobileNav.value=false
   const route = compatibleRoute(window.location.hash)
   if (route !== window.location.hash) history.replaceState(history.state, '', route)
+  const [previousPath, previousQuery] = hash.value.split('?')
   hash.value = route
   const id = new URLSearchParams(hash.value.split('?')[1]).get('fieldId')
   if (id && /^[0-9]+$/.test(id)) selectedField.value = Number(id)
+  else if (route.split('?')[0] === '#/fields' && previousPath === '#/fields'
+      && new URLSearchParams(previousQuery).has('fieldId')) selectedField.value = ''
   if (patrolPage.value) patrolExpanded.value = true
 }
 onMounted(() => {
@@ -229,20 +259,26 @@ onBeforeUnmount(() => {
   <EmptyState v-else-if="!ready" message="正在检查会话" />
   <LoginView v-else-if="auth.enabled && !auth.user" />
   <div v-else class="bp-shell" :class="{ compact: collapsed, 'command-mode': dark && current.component === MapView }">
-    <nav class="bp-sidebar" aria-label="模块导航">
+    <nav class="bp-sidebar" :class="{'mobile-open':mobileNav}" aria-label="模块导航">
       <div class="forest-brand">
         <span class="forest-mark"><MapLocation aria-hidden="true" /></span>
         <div class="bp-nav-label"><strong>花生种植</strong><small>精准服务平台</small></div>
+        <span class="mobile-current">{{ patrolPage?.title??current.title }}</span>
         <button class="forest-toggle" type="button" :aria-expanded="!collapsed" aria-label="折叠或展开导航" @click="collapsed = !collapsed">
           <component :is="collapsed ? Expand : Fold" aria-hidden="true" />
         </button>
+        <button class="mobile-nav-toggle" type="button" :aria-expanded="mobileNav" aria-controls="forest-links"
+          :aria-label="mobileNav?'关闭模块菜单':'打开模块菜单'" @click="mobileNav=!mobileNav">
+          <component :is="mobileNav?Close:Menu" aria-hidden="true" />
+        </button>
       </div>
-      <div class="forest-links">
+      <button v-if="mobileNav" class="mobile-nav-scrim" type="button" aria-label="关闭模块菜单" @click="mobileNav=false" />
+      <div id="forest-links" class="forest-links" @click="event=>{if(event.target.closest('a'))mobileNav=false}">
         <template v-for="(tab, index) in tabs" :key="tab.href">
-          <div class="forest-link-group">
+          <div v-if="tab.href!=='#/knowledge/chunks'||!auth.enabled||auth.user?.role==='ADMIN'" class="forest-link-group">
             <div class="forest-primary" :class="{ active: tab === current }">
               <a :href="tab.href" :title="tab.title" :aria-current="tab === current && !patrolPage ? 'page' : undefined">
-                <component :is="icons[index]" aria-hidden="true" /><span class="bp-nav-label">{{ index === 0 ? '农田一张图' : tab.title }}</span>
+                <component :is="icons[index]" aria-hidden="true" /><span class="bp-nav-label">{{ tab.title }}</span>
               </a>
               <button v-if="index === 1" class="forest-branch" type="button" aria-label="巡田与物联网子菜单"
                       :aria-expanded="patrolExpanded && !collapsed" aria-controls="patrol-tree"
@@ -264,41 +300,44 @@ onBeforeUnmount(() => {
       <header class="bp-top">
         <span class="bp-breadcrumb">{{ current.title }}<template v-if="patrolPage"> / {{ patrolPage.title }}</template></span>
         <div class="bp-controls">
-          <IotAccessPanel ref="iotAccessPanel" />
-          <el-select v-model="selectedField" class="bp-field-chooser" aria-label="全局地块"
+          <IotAccessPanel v-if="!auth.enabled" ref="iotAccessPanel" />
+          <el-select v-if="current.component===MapView" v-model="selectedField" class="bp-field-chooser" aria-label="全局地块"
                      placeholder="全部地块" filterable :persistent="false" @change="chooseField">
             <el-option label="全部地块" value="" />
             <el-option v-for="field in fieldChoices" :key="field.id" :value="field.id" :label="field.name" />
           </el-select>
           <WeatherCapsule :field="weatherField" :weather="weather" />
           <NotificationCapsule :field-id="selectedField || undefined" :count="alertCount" />
-          <button ref="copilotButton" class="bp-control" type="button" aria-haspopup="dialog" @click="openCopilot">
-            <ChatDotRound aria-hidden="true" />Agri-Copilot
+          <button ref="copilotButton" class="bp-control" type="button" aria-haspopup="dialog" @click="openGlobalCopilot">
+            <ChatDotRound aria-hidden="true" /><span class="copilot-button-label">Agri-Copilot</span><span class="copilot-mobile-label">Copilot</span>
           </button>
           <button v-if="auth.user" class="bp-control" type="button" aria-label="退出登录" @click="logout">
+            <span class="bp-role">{{ roleLabel }}</span>
             <SwitchButton aria-hidden="true" />
           </button>
         </div>
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView }">
-        <component v-if="patrolPage" :is="patrolPage.component" :key="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" />
-        <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :key="hash" :dark="dark"
-                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openFieldCopilot" />
+        <component v-if="patrolPage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPestCopilot" />
+        <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :dark="dark"
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
-                   :field-id="selectedField || undefined" :fields="fieldChoices" @update:field-id="selectedField = $event" />
+                   :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" @update:field-id="selectedField = $event ?? ''" />
+        <component v-else-if="current.href === '#/knowledge/chunks'" :is="current.component" :route="hash" />
         <component v-else-if="current.href === '#/pest'" :is="current.component" :route="hash"
                    :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot" />
         <component v-else :is="current.component" />
       </div>
     </div>
-    <dialog ref="drawer" class="bp-drawer" aria-labelledby="copilot-title" @cancel.prevent="closeCopilot" @close="restoreFocus">
+    <dialog id="copilot-drawer" ref="drawer" class="bp-drawer" aria-labelledby="copilot-title" @click="followDrawerLink"
+      @cancel.prevent="closeCopilot" @close="restoreFocus">
       <div class="bp-drawer-head">
         <div class="copilot-brand-icon"><ChatDotRound aria-hidden="true" /></div>
         <div class="copilot-title"><h2 id="copilot-title">Agri-Copilot</h2><p>结合地块画像、实时监测与权威文献库提供精准农艺决策</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Copilot" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <CopilotConversation :field="copilotField" :route="patrolPage?.href ?? current.href" :draft="copilotDraft" />
+      <CopilotConversation :field="drawerField" :route="patrolPage?.href ?? current.href" :draft="copilotDraft" />
     </dialog>
   </div>
 </template>

@@ -226,9 +226,23 @@ class FieldPostgisTest {
         http.perform(put("/api/fields/{id}/events/{eventId}", field, event)
                 .contentType(MediaType.APPLICATION_JSON).content(request.replace("sow", "fertilize")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.eventType").value("fertilize"));
+        http.perform(get("/api/fields/{id}", field)).andExpect(jsonPath("$.data.sowDate").doesNotExist());
         http.perform(delete("/api/fields/{id}/events/{eventId}", other, event)).andExpect(status().isNotFound());
         http.perform(delete("/api/fields/{id}/events/{eventId}", field, event)).andExpect(status().isOk());
         http.perform(get("/api/fields/{id}/events", field)).andExpect(jsonPath("$.data.totalElements").value(0));
+    }
+
+    @Test
+    void closesTheCropOnlyForHarvestInTheCurrentSowingCycle() throws Exception {
+        long field=createField("收获测试", "花育25号",100);
+        http.perform(post("/api/fields/{id}/events",field).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"eventType\":\"sow\",\"eventDate\":\"2025-05-03\"}")).andExpect(status().isOk());
+        jdbc.update("INSERT INTO farm_event(field_id,event_type,event_date) VALUES (?, 'harvest', DATE '2025-05-01')",field);
+        http.perform(get("/api/fields/{id}",field)).andExpect(jsonPath("$.data.currentGrowthStage").value("收获期"));
+        jdbc.update("INSERT INTO farm_event(field_id,event_type,event_date) VALUES (?, 'harvest', DATE '2025-09-01')",field);
+        http.perform(get("/api/fields/{id}",field))
+                .andExpect(jsonPath("$.data.currentGrowthStage").value("已收获/休耕"))
+                .andExpect(jsonPath("$.data.daysAfterSow").value(121));
     }
 
     @Test
@@ -244,7 +258,7 @@ class FieldPostgisTest {
     }
 
     @Test
-    void cachesFiveFutureWeatherDaysAndBuildsFarmTips() throws Exception {
+    void cachesThreeDisplayedWeatherDaysAndBuildsFarmTips() throws Exception {
         long id=createField("天气缓存测试地块","花育25号",100);
         var calls=new java.util.concurrent.atomic.AtomicInteger();
         var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
@@ -252,6 +266,8 @@ class FieldPostgisTest {
             calls.incrementAndGet();
             var body="""
                     {"current":{"time":"2026-12-03T14:00","temperature_2m":25,"relative_humidity_2m":68,"weather_code":0},
+                     "hourly":{"time":["2026-12-03T13:00","2026-12-03T15:00"],"temperature_2m":[8,25],
+                               "weather_code":[61,0],"precipitation":[20,0],"wind_speed_10m":[21,7]},
                      "daily":{"time":["2026-12-03","2026-12-04","2026-12-05","2026-12-06","2026-12-07","2026-12-08"],
                               "weather_code":[0,61,61,0,1,1],"temperature_2m_max":[25,25,27,36,30,28],
                               "temperature_2m_min":[16,18,19,26,20,19],"precipitation_probability_max":[0,90,95,5,5,null],
@@ -270,10 +286,10 @@ class FieldPostgisTest {
             assertThat(weather.current(id).value()).isEqualTo(25);
             assertThat(weather.current(id).humidityPct()).isEqualTo(68);
             var forecast=weather.daily(id,"收获期",52.0);
-            assertThat(forecast.days()).hasSize(5);
-            assertThat(forecast.days().getFirst().date()).isEqualTo(java.time.LocalDate.of(2026,12,4));
-            assertThat(forecast.days().getLast().precipitationProbabilityPct()).isNull();
-            assertThat(forecast.tips()).hasSize(3).anyMatch(tip->tip.contains("霉变"));
+            assertThat(forecast.days()).hasSize(3);
+            assertThat(forecast.days().getFirst().date()).isEqualTo(java.time.LocalDate.of(2026,12,3));
+            assertThat(forecast.days().getFirst().precipitationMm()).isZero();
+            assertThat(forecast.tips()).anyMatch(tip->tip.contains("霉变"));
             assertThat(calls.get()).isOne();
         } finally {
             server.stop(0);

@@ -2,16 +2,33 @@
 import { computed, ref } from 'vue'
 import { Collection, CopyDocument, Download } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import MarkdownIt from 'markdown-it'
 import { getCitation } from '../api/knowledge'
+import { useAuthStore } from '../stores/auth'
+import QuickFarmEvent from './QuickFarmEvent.vue'
 
-const props = defineProps({ answer: String, sources: Array, actions: Boolean, truncated: Boolean, continuingDisabled: Boolean })
+const props = defineProps({ answer: String, sources: Array, actions: Boolean, truncated: Boolean,
+  continuingDisabled: Boolean, grounded: {type:Boolean,default:undefined}, streaming:Boolean, fieldId:Number, areaMu:Number,
+  eventHost:String, fieldName:String })
 const emit = defineEmits(['continue'])
+const auth=useAuthStore()
+const eventOpen=ref(false), eventDefaults=ref(null)
+const canWrite=computed(()=>props.fieldId&&(!auth.enabled||['ADMIN','OPERATOR'].includes(auth.user?.role)))
+function useAdvice() {
+  const plain=props.answer.replace(/\[\d+\]|[#*`]/g,'').trim()
+  const first=plain.split(/[。！!？?\n]+/).find(line=>line.trim().length>=8)??plain
+  const hint=first.replace(/^\s*(?:\d+[.)、]|[-•])\s*/,'').replace(/^(建议|应|可|请|先|需要)\s*/,'')
+  const type=/^(灌溉|浇水|补水|滴灌)/.test(hint)?'irrigate'
+    :/^(追肥|施肥|补肥)/.test(hint)?'fertilize'
+      :/^(播种|下种)/.test(hint)?'sow':/^(采收|收获)/.test(hint)?'harvest':'inspect'
+  eventDefaults.value={eventType:type,remark:'AI 建议摘要，请按实际作业核实后保存。\n'+first.slice(0,240)}
+  eventOpen.value=true
+}
 const uniqueSources = computed(() => {
-  const titles = new Set()
+  const ids = new Set()
   return (props.sources ?? []).filter(source => {
-    const key = source.sourceTitle?.trim() || source.chunkId
-    if (titles.has(key)) return false
-    titles.add(key)
+    if (ids.has(source.chunkId)) return false
+    ids.add(source.chunkId)
     return true
   })
 })
@@ -20,36 +37,30 @@ const dialog = ref(null)
 let request = 0
 let opener
 
-const blocks = computed(() => {
-  const result = []
-  for (const raw of props.answer.split(/\r?\n/)) {
-    const line = raw.trim()
-    if (!line) continue
-    const item = line.match(/^(?:(\d+)[.)、]\s*|[-*•]\s+)(.+)$/)
-    const kind = item ? (item[1] ? 'ol' : 'ul') : 'p'
-    const text = item ? item[2] : line.replace(/^#{1,6}\s+/, '')
-    const previous = result.at(-1)
-    if (kind !== 'p' && previous?.kind === kind) previous.lines.push(text)
-    else result.push({ kind, lines: [text], start: item?.[1] })
-  }
-  return result
-})
+const markdown = new MarkdownIt({html:false,linkify:false}).disable(['link','image','autolink','reference'])
+markdown.renderer.rules.text = (tokens,index) => markdown.utils.escapeHtml(tokens[index].content)
+  .replace(/\[(\d{1,3})\]/g,(mark,number)=>uniqueSources.value[Number(number)-1]&&!props.streaming
+    ? '<sup><button type="button" class="inline-citation" aria-label="查看引用 '+number+'" data-citation="'+number+'">'+mark+'</button></sup>' : mark)
+const rendered = computed(()=>markdown.render(props.streaming?props.answer.replace(/【资料\s*\d+】/g,''):props.answer))
+const sourceLabel = source => '《'+source.sourceTitle+'》'+(source.sectionTitle?' · '+source.sectionTitle:'')
+function inlineCitation(event) {
+  const target=event.target.closest('button.inline-citation')
+  if(target) open(uniqueSources.value[Number(target.dataset.citation)-1],target)
+}
 
-const parts = text => text.split(/(\*\*[^*]+\*\*)/)
-
-async function open(source, event) {
-  opener = event.currentTarget
+async function open(source, target) {
+  opener = target
   dialog.value.showModal()
   const current = ++request
-  preview.value = { title: source.sourceTitle, loading: true }
+  preview.value = { title: sourceLabel(source), loading: true }
   try {
     const citation = await getCitation(source.chunkId)
     if (current === request) preview.value = {
-      title: citation.sourceTitle || source.sourceTitle, content: citation.content,
+      title: sourceLabel(source), content: citation.content,
       metadata: citation.metadata, documentId: citation.documentId,
     }
   } catch (error) {
-    if (current === request) preview.value = { title: source.sourceTitle,
+    if (current === request) preview.value = { title: sourceLabel(source),
       error: error.response?.data?.msg || '暂时无法读取引用原文。' }
   }
 }
@@ -61,7 +72,7 @@ async function copy() {
   } catch { ElMessage.error('复制失败，可以选中回答手动复制') }
 }
 function exportMarkdown() {
-  const citations=uniqueSources.value.map(source=>'- '+source.sourceTitle)
+  const citations=uniqueSources.value.map(source=>'- '+sourceLabel(source))
   const markdown=['# 农艺建议',props.answer,...(citations.length?['## 引用资料',citations.join('\n')]:[])].join('\n\n')
   const url=URL.createObjectURL(new Blob([markdown],{type:'text/markdown;charset=utf-8'}))
   const link=document.createElement('a')
@@ -79,22 +90,13 @@ function restoreFocus() {
 
 <template>
   <div class="answer-content">
-    <component :is="block.kind" v-for="(block, index) in blocks" :key="index"
-      :start="block.kind === 'ol' ? Number(block.start) : undefined">
-      <template v-if="block.kind === 'p'">
-        <template v-for="(part, i) in parts(block.lines[0])" :key="i">
-          <strong v-if="i % 2">{{ part.slice(2, -2) }}</strong><template v-else>{{ part }}</template>
-        </template>
-      </template>
-      <li v-for="(line, j) in (block.kind === 'p' ? [] : block.lines)" :key="j">
-        <template v-for="(part, i) in parts(line)" :key="i">
-          <strong v-if="i % 2">{{ part.slice(2, -2) }}</strong><template v-else>{{ part }}</template>
-        </template>
-      </li>
-    </component>
+    <p v-if="!streaming&&(grounded===false||!uniqueSources.length)" class="answer-confidence" role="status">
+      缺少可核验的知识库引用，请核实后再用于田间决策。
+    </p>
+    <div class="answer-markdown" :class="{'is-streaming':streaming}" v-html="rendered" @click="inlineCitation" />
     <div v-if="uniqueSources.length" class="answer-citations" aria-label="引用资料">
       <button v-for="source in uniqueSources" :key="source.chunkId" type="button" aria-haspopup="dialog"
-        @click="open(source, $event)"><Collection aria-hidden="true" />{{ source.sourceTitle }}</button>
+        @click="open(source, $event.currentTarget)"><Collection aria-hidden="true" />{{ sourceLabel(source) }}</button>
       <dialog ref="dialog" class="citation-dialog" aria-label="引用原文" @cancel.stop @close.stop="restoreFocus">
         <section v-if="preview" class="citation-preview">
           <header><strong>{{ preview.title }}</strong>
@@ -117,7 +119,11 @@ function restoreFocus() {
     <div v-if="actions" class="answer-tools">
       <el-button link type="primary" :icon="CopyDocument" @click="copy">复制建议</el-button>
       <el-button link type="primary" :icon="Download" @click="exportMarkdown">导出 Markdown</el-button>
+      <el-button v-if="canWrite" link type="primary" @click="useAdvice">转为农事记录</el-button>
+      <a v-if="canWrite" :href="'#/patrol/missions?fieldId='+fieldId+'&draft=1'">创建巡田任务</a>
     </div>
+    <QuickFarmEvent v-if="eventOpen" v-model="eventOpen" :field-id="fieldId" :area-mu="areaMu"
+      :field-name="fieldName" :defaults="eventDefaults" :append-to="eventHost" />
     <div v-if="truncated" class="answer-continuation">
       <span role="status">回答较长已自动收尾</span>
       <el-button link type="primary" :disabled="continuingDisabled" @click="emit('continue')">继续补充</el-button>
@@ -138,7 +144,16 @@ function restoreFocus() {
   margin-top:8px; color:#4e6758; font-size:.84rem; animation:citation-enter 160ms ease-out; }
 .answer-continuation .el-button { min-height:24px; transition:transform 140ms ease; }
 .answer-continuation .el-button:active:not(:disabled) { transform:scale(.97); }
-.answer-content :is(ol, ul) { margin: .5rem 0; padding-inline-start: 1.4rem; }
+.answer-markdown :deep(:is(ol, ul)) { margin: .5rem 0; padding-inline-start: 1.4rem; }
+.answer-markdown :deep(table) { border-collapse:collapse; max-width:100%; overflow-wrap:anywhere; }
+.answer-markdown :deep(:is(td,th)) { border:1px solid #d5e0d9; padding:.35rem .55rem; }
+.answer-markdown :deep(pre) { white-space:pre-wrap; overflow-wrap:anywhere; }
+.answer-markdown :deep(.inline-citation) { border:0; background:transparent; color:#155a91; cursor:pointer; min-height:24px; }
+.answer-confidence { padding:8px 12px; background:#fff4dc; color:#713f12; border-radius:8px; }
+.answer-markdown.is-streaming::after { display:inline-block; content:''; width:2px; height:1em; background:#156144; animation:stream-caret 1s steps(2,start) infinite; }
+@keyframes stream-caret { to { opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .answer-markdown.is-streaming::after { animation:none; } }
+@media (pointer:coarse) { .answer-markdown :deep(.inline-citation) { min-height:44px; } }
 .answer-content li + li, .answer-content p + p { margin-top: .4rem; }
 .answer-citations { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
 .answer-citations > button { display: inline-flex; align-items: center; gap: .35rem; min-height: 32px;
