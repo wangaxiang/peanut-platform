@@ -7,11 +7,11 @@ import PatrolMissionMap from '../components/PatrolMissionMap.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import LegacyPatrolBindings from '../components/LegacyPatrolBindings.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
-import FieldMapLink from '../components/FieldMapLink.vue'
 import QuickFarmEvent from '../components/QuickFarmEvent.vue'
 import { getDevices } from '../api/devices'
 import { getField, getFieldSummary } from '../api/fields'
 import { pestError, scanPestFlight } from '../api/pest'
+import { operationsLink } from '../api/prescriptions'
 import { useAuthStore } from '../stores/auth'
 import { canEditIot, isIotAdmin } from '../api/iot'
 import { createTask, deleteTask, formatTime, getFlight, getFlights, getTasks, newFlight, requestMessage,
@@ -21,6 +21,10 @@ import { replaceHashParams } from '../composables/hashRoute'
 
 const props=defineProps({fieldId:Number,fieldChoices:Array,route:String})
 const emit=defineEmits(['copilot'])
+function fertilizerLink(flight) {
+  return flight?.fieldId && flight.status==='done' && flight.ndviImagePath && (!auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
+    ? operationsLink(flight.fieldId,{flightId:flight.id,mapType:'fertilize',create:1}) : undefined
+}
 const stressEventOpen=ref(false),stressEventDefaults=ref(null)
 const auth=useAuthStore()
 const scanId=ref(null)
@@ -326,7 +330,12 @@ async function updateFlight() {
     if(result.status!==prior.status) refresh()
   } catch { /* The next poll retries an interrupted status request. */ }
 }
-watch(()=>props.fieldId,id=>{filter.value=id})
+watch(()=>props.fieldId,id=>{
+  filter.value=id
+  if (draft.value) return
+  chosenTask.value=null;chosenFlight.value=null;ndvi.value=false;points.value=[]
+  setMapField(selectedField.value)
+})
 watch([view,filter,ndviOnly],()=>{if(page.value!==1)page.value=1;else refresh()})
 watch(page,refresh)
 watch(weatherField,refreshWeather,{immediate:true})
@@ -357,17 +366,16 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
 
 <template>
   <main class="iot-workbench missions-workbench">
-    <header class="workbench-hero">
+    <header class="bp-page-bar">
       <div><h1>无人机巡田</h1><p>从地块边界规划航线，在同一张地图上追踪飞行与长势。</p></div>
       <div class="iot-actions">
-        <FieldMapLink :field-id="weatherField" />
         <el-tooltip v-if="weatherField" :content="flightWeather?.reasons?.join('、') || '依据当前观测及今日风雨预报，请以现场条件为准'">
           <el-tag :type="flightWeather?.risky?'warning':flightWeather?.available?'success':'info'" effect="light" round>
             {{ flightWeather?.risky?'大风或降水预警 · 谨慎起飞':flightWeather?.available?'适航良好':'天气暂未核实' }}
           </el-tag>
         </el-tooltip>
-        <el-button v-if="isIotAdmin" @click="reviewing=true" :icon="Search">核对历史任务</el-button>
-        <el-button v-if="canEditIot" type="primary" :icon="Plus" @click="startDraft()">新建巡田任务</el-button>
+        <el-button v-if="isIotAdmin" class="bp-page-action" @click="reviewing=true" :icon="Search">核对历史任务</el-button>
+        <el-button v-if="canEditIot" class="bp-page-action is-primary" :icon="Plus" @click="startDraft()">新建巡田任务</el-button>
       </div>
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }}</p>
@@ -420,7 +428,6 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
             <button type="button" :aria-pressed="view==='tasks'" @click="view='tasks'">巡田任务</button>
             <button type="button" :aria-pressed="view==='flights'" @click="view='flights'">飞行记录</button>
           </nav>
-          <PatrolFieldSelect v-model="filter" label="筛选巡田地块" />
           <ElSwitch v-if="view==='flights'" v-model="ndviOnly" aria-label="仅看已生成 NDVI" active-text="仅看已生成 NDVI" />
           <ol v-if="view==='tasks'" class="mission-timeline">
             <li v-for="task in tasks" :key="task.id" :class="{'is-selected':chosenTask?.id===task.id}">
@@ -449,6 +456,7 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
               </div>
               <div v-if="flight.ndviTileUrl || canCompare(flight) || (canScan && flight.status === 'done')" class="flight-card-actions">
                 <button v-if="flight.ndviTileUrl" type="button" class="flight-pill is-primary" @click="chooseFlight(flight,true)">查看长势</button>
+                <a v-if="fertilizerLink(flight)" class="flight-pill" :href="fertilizerLink(flight)">按此长势生成施肥处方</a>
                 <button v-if="canCompare(flight)" type="button" class="flight-pill" :aria-pressed="comparison.some(row=>row.id===flight.id)" @click="toggleComparison(flight)">{{ comparison.some(row=>row.id===flight.id)?'移出对比':'加入对比' }}</button>
                 <button v-if="canScan && flight.status === 'done'" type="button" class="flight-pill pest-flight-pill" :disabled="!!scanId"
                   @click="scanFlight(flight)">{{ scanId === flight.id ? '正在扫描…' : '扫描病虫害' }}</button>
@@ -456,7 +464,12 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
               <p v-if="scanError && failedScanId === flight.id" class="monitor-error" role="alert">{{ scanError }}</p>
             </li>
           </ol>
-          <p v-if="!(view==='tasks'?tasks:flights).length" class="monitor-muted">暂无{{ view==='tasks'?'巡田任务':'飞行记录' }}。</p>
+          <div v-if="!(view==='tasks'?tasks:flights).length" class="workbench-empty mission-empty">
+            <span class="mission-empty-icon"><MapLocation aria-hidden="true" /></span>
+            <strong>{{ view==='tasks'?'暂无巡田任务':'暂无飞行记录' }}</strong>
+            <p>{{ view==='tasks'?'创建任务，规划地块巡田航线。':ndviOnly?'已生成 NDVI 的航次会显示在这里。':'完成一次巡田飞行后，可在这里查看影像与长势。' }}</p>
+            <el-button v-if="canEditIot" class="bp-page-action" :icon="Plus" @click="startDraft()">新建巡田任务</el-button>
+          </div>
           <el-pagination v-if="total>12" v-model:current-page="page" :page-size="12" :total="total" layout="prev,pager,next" small />
         </template>
       </aside>
@@ -478,6 +491,7 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
         <div class="mission-map-toolbar"><MapLocation />{{ field?.name??'卫星底图' }}
           <span v-if="points.length"><Aim />{{ points.length }} 个航点</span>
           <el-button v-if="chosenFlight?.ndviTileUrl" size="small" @click="ndvi=!ndvi">{{ ndvi?'隐藏 NDVI':'显示 NDVI' }}</el-button>
+          <el-button v-if="fertilizerLink(chosenFlight)" tag="a" size="small" :href="fertilizerLink(chosenFlight)">按此长势生成施肥处方</el-button>
         </div>
         <div v-if="chosenFlight" class="monitor-panel mission-flight-summary">
           <div class="workbench-section-head"><h2>{{ chosenFlight.taskName }}</h2><span class="flight-tag">{{ statuses[chosenFlight.status] }}</span></div>

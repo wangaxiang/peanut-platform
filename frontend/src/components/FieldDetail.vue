@@ -1,12 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Aim, Box, CircleCheck, Collection, Crop, MagicStick, PartlyCloudy, Sunny, Umbrella } from '@element-plus/icons-vue'
+import { Aim, Box, CircleCheck, Close, Collection, Crop, Delete, EditPen, MagicStick, PartlyCloudy, Sunny, Umbrella } from '@element-plus/icons-vue'
 import { getFieldSummary } from '../api/fields'
 import { alertStats } from '../api/iot'
 import { getPestOverview } from '../api/pest'
+import { operationsLink, statuses } from '../api/prescriptions'
+import { displayActor, formatFarmRemark, parseFarmRemark } from '../api/irrigation'
 import { isStaleSample, moistureStatusFromFc, sampleAge, shanghaiDate } from '../api/agronomy'
 
-const props=defineProps({ field: Object, events: Array, total: Number, page: Number, loading: Boolean, error: String, canWrite: Boolean, canDelete: Boolean })
+const props=defineProps({ field: Object, prescription:Object, events: Array, total: Number, page: Number, loading: Boolean, error: String, canWrite: Boolean, canDelete: Boolean })
 const emit=defineEmits(['close', 'edit', 'add-event', 'change-page', 'delete', 'edit-event', 'delete-event', 'copilot'])
 
 const snapshot=ref(null)
@@ -40,7 +42,7 @@ async function refresh() {
   if (!id) return
   alertStats({fieldId:id}).then(result=>{if(current===request) iotCount.value=result.open})
     .catch(()=>{if(current===request) iotCount.value=null})
-  getPestOverview(id).then(result=>{if(current===request) pestCount.value=result.stats.pending_real_count})
+  getPestOverview(id).then(result=>{if(current===request) pestCount.value=result.stats.pending_count ?? result.stats.pending_real_count})
     .catch(()=>{if(current===request) pestCount.value=null})
   try {
     const result=await getFieldSummary(id)
@@ -87,55 +89,39 @@ const types = {
 <template>
   <aside v-if="field" class="field-detail" aria-label="地块详情">
     <div class="detail-header">
-      <div><span class="detail-caption">地块档案</span><h2>{{ field.name }}</h2></div>
-      <button class="icon-button" type="button" aria-label="关闭地块详情" @click="$emit('close')">×</button>
+      <div class="detail-title"><span class="detail-caption">地块档案</span><h2>{{ field.name }}</h2></div>
+      <div class="detail-actions">
+        <button v-if="canWrite" class="icon-button" type="button" title="编辑档案" aria-label="编辑档案" @click="$emit('edit')"><EditPen aria-hidden="true" /></button>
+        <button v-if="canDelete" class="icon-button detail-delete" type="button" title="删除地块" aria-label="删除地块" @click="$emit('delete')"><Delete aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="关闭地块详情" aria-label="关闭地块详情" @click="$emit('close')"><Close aria-hidden="true" /></button>
+      </div>
     </div>
     <div class="detail-body">
-      <div class="detail-actions">
-        <button v-if="canWrite" class="text-button edit-field" type="button" @click="$emit('edit')">编辑档案</button>
-        <el-button v-if="canDelete" type="danger" link @click="$emit('delete')">删除地块</el-button>
+      <div class="field-prescription-summary">
+        <div><strong>最新处方与精准作业</strong><small v-if="prescription">{{ prescription.mapType==='spray'?'变量施药':'变量施肥' }} · {{ statuses[prescription.status] }}</small>
+          <small v-else>暂无处方记录</small></div>
+        <a :href="operationsLink(field.id)">进入处方工作室</a>
       </div>
-      <section class="field-stage" aria-label="花生生育进度">
-        <div><strong>生育进度</strong><span>{{ field.daysAfterSow < 0 ? '计划播种 · 距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage==='未播种'?'待播种':field.currentGrowthStage }}</span></div>
-        <small v-if="sourceLabels[field.growthStageSource]">{{ sourceLabels[field.growthStageSource] }}<template v-if="field.growthStageSource==='manual'"> · 剩余 {{ field.calibrationDaysRemaining }} 天</template></small>
-        <ol>
-          <li v-for="(stage,index) in stages" :key="stage" :class="{ reached:index<=stageIndex }"
-            :aria-current="index===stageIndex?'step':undefined"><i aria-hidden="true" />{{ stage }}</li>
-        </ol>
-      </section>
-      <dl class="field-facts">
-        <div><dt>面积</dt><dd>{{ Number(field.areaMu).toLocaleString('zh-CN') }} 亩</dd></div>
-        <div><dt>土壤</dt><dd>{{ field.soilType || '未填写' }}</dd></div>
-        <div><dt>品种</dt><dd>{{ field.variety || '未填写' }}</dd></div>
-        <div><dt>负责人</dt><dd>{{ field.ownerName || '未填写' }}</dd></div>
-        <div><dt>备注</dt><dd>{{ field.remark || '未填写' }}</dd></div>
-        <div><dt>播种日期</dt><dd>{{ field.sowDate || '未填写' }}</dd></div>
-        <div v-if="field.fieldCapacityVwc!=null"><dt>田间持水量</dt><dd>{{ field.fieldCapacityVwc }}% VWC</dd></div>
-        <div v-if="field.varietyCycleDays!=null"><dt>品种周期</dt><dd>{{ field.varietyCycleDays }} 天</dd></div>
-        <div v-if="!(field.daysAfterSow < 0)"><dt>生育期</dt><dd>{{ field.currentGrowthStage }}</dd></div>
-        <div v-if="field.daysAfterSow >= 0 && field.daysAfterSow !== null">
-          <dt>{{ field.growthStageSource==='harvest'?'收获时播后天数':'播后天数' }}</dt><dd>{{ field.daysAfterSow }} 天</dd>
-        </div>
-      </dl>
       <section class="field-live-panel" aria-label="田间实时微看板">
         <h3>田间实时微看板</h3>
         <p v-if="unavailable" class="ops-muted">暂时无法读取田间数据 <button type="button" class="text-button" @click="refresh">重试</button></p>
         <div class="field-snapshot">
-          <section><h4>实时墒情</h4><strong v-if="metrics?.relativeFcPct!=null">{{ display(metrics.relativeFcPct,1) }}% FC</strong><strong v-else>暂无</strong>
-            <small v-if="moisture" class="soil-status" :data-tone="moisture.tone">{{ moisture.label }} · 适宜 {{ moisture.min }}–{{ moisture.max }}% FC · 按当前生育期评估</small>
-            <small v-if="metrics?.relativeFcPct!=null">{{ sampleText(metrics.moistureAt) }}</small>
-            <small v-if="metrics?.moistureSource==='simulated'">模拟墒情</small>
-            <small v-if="metrics?.soilTempC!=null">地温 {{ display(metrics.soilTempC,1) }} °C<span v-if="metrics.soilTempSource==='simulated'"> · 模拟</span></small>
-            <small v-if="metrics?.soilTempC!=null">{{ sampleText(metrics.soilTempAt) }}</small>
+          <section class="field-reading-card"><h4>实时墒情</h4>
+            <div class="field-reading-value"><strong v-if="metrics?.relativeFcPct!=null"
+              :title="sampleText(metrics.moistureAt)+(metrics.moistureSource==='simulated'?' · 模拟墒情':'')">{{ display(metrics.relativeFcPct,1) }}% FC</strong><strong v-else>暂无</strong>
+              <span v-if="moisture" class="soil-status" :data-tone="moisture.tone">{{ moisture.label }}</span>
+            </div>
+            <small v-if="moisture" class="field-moisture-range"><span>适宜 {{ moisture.min }}–{{ moisture.max }}% FC</span> · 按当前生育期</small>
+            <small v-if="metrics?.relativeFcPct!=null">{{ sampleText(metrics.moistureAt) }}<span v-if="metrics.moistureSource==='simulated'"> · 模拟</span></small>
           </section>
-          <section><h4>最新 NDVI</h4><div v-if="ndvi?.mean!=null" class="field-ndvi">
+          <section class="field-reading-card"><h4>最新 NDVI</h4><div v-if="ndvi?.mean!=null" class="field-ndvi field-reading-value">
             <span v-if="ndviRing" class="field-ndvi-ring" :style="{background:ndviRing}"
               role="img" :aria-label="`胁迫 ${ndvi.red_pct}% · 中等 ${ndvi.yellow_pct}% · 良好 ${ndvi.green_pct}%`" />
             <strong>{{ display(ndvi.mean,2) }}</strong>
             </div><strong v-else>暂无</strong>
-            <small v-if="ndvi?.mean!=null">{{ sampleText(metrics.ndviAt) }}</small>
-            <small v-if="metrics?.ndviSimulated">模拟飞行</small>
+            <small v-if="ndvi?.mean!=null">{{ sampleText(metrics.ndviAt) }}<span v-if="metrics?.ndviSimulated"> · 模拟飞行</span></small>
           </section>
+          <small v-if="metrics?.soilTempC!=null" class="field-temperature" :title="sampleText(metrics.soilTempAt)">地温 {{ display(metrics.soilTempC,1) }} °C<span v-if="metrics.soilTempSource==='simulated'"> · 模拟</span></small>
           <section class="field-weather-card">
             <h4>三天预报 <small v-if="forecast?.cached">缓存预报</small></h4>
             <div v-if="forecast" class="field-operation-tags">
@@ -169,6 +155,28 @@ const types = {
           <button type="button" class="field-copilot-cta" @click="diagnose"><MagicStick aria-hidden="true" />AI 诊断此地块</button>
         </nav>
       </section>
+      <section class="field-stage" aria-label="花生生育进度">
+        <div><strong>生育进度</strong><span>{{ field.daysAfterSow < 0 ? '计划播种 · 距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage==='未播种'?'待播种':field.currentGrowthStage }}</span></div>
+        <small v-if="sourceLabels[field.growthStageSource]">{{ sourceLabels[field.growthStageSource] }}<template v-if="field.growthStageSource==='manual'"> · 剩余 {{ field.calibrationDaysRemaining }} 天</template></small>
+        <ol>
+          <li v-for="(stage,index) in stages" :key="stage" :class="{ reached:index<=stageIndex }"
+            :aria-current="index===stageIndex?'step':undefined"><i aria-hidden="true" />{{ stage }}</li>
+        </ol>
+      </section>
+      <dl class="field-facts">
+        <div><dt>面积</dt><dd>{{ Number(field.areaMu).toLocaleString('zh-CN') }} 亩</dd></div>
+        <div><dt>土壤</dt><dd>{{ field.soilType || '未填写' }}</dd></div>
+        <div><dt>品种</dt><dd>{{ field.variety || '未填写' }}</dd></div>
+        <div v-if="field.ownerName?.trim()" class="field-fact-text"><dt>负责人</dt><dd>{{ field.ownerName }}</dd></div>
+        <div v-if="field.remark?.trim()" class="field-fact-text"><dt>备注</dt><dd>{{ field.remark }}</dd></div>
+        <div><dt>播种日期</dt><dd>{{ field.sowDate || '未填写' }}</dd></div>
+        <div v-if="field.fieldCapacityVwc!=null"><dt>田间持水量</dt><dd>{{ field.fieldCapacityVwc }}% VWC</dd></div>
+        <div v-if="field.varietyCycleDays!=null"><dt>品种周期</dt><dd>{{ field.varietyCycleDays }} 天</dd></div>
+        <div v-if="!(field.daysAfterSow < 0)"><dt>生育期</dt><dd>{{ field.currentGrowthStage }}</dd></div>
+        <div v-if="field.daysAfterSow >= 0 && field.daysAfterSow !== null">
+          <dt>{{ field.growthStageSource==='harvest'?'收获时播后天数':'播后天数' }}</dt><dd>{{ field.daysAfterSow }} 天</dd>
+        </div>
+      </dl>
       <div class="timeline-heading">
         <h3>农事记录</h3>
         <button v-if="canWrite" class="text-button" type="button" @click="$emit('add-event')">＋ 记录农事</button>
@@ -183,10 +191,23 @@ const types = {
             <template v-else>{{ types[event.eventType]?.icon }}</template>
           </span>
           <div>
-            <strong>{{ types[event.eventType]?.text }}</strong>
+            <strong>{{ types[event.eventType]?.text }}<span v-if="parseFarmRemark(event.remark).simulated" class="timeline-sim">模拟</span></strong>
             <p v-if="event.amount != null">{{ event.amount }} {{ event.unit }}</p>
-            <p v-if="event.operator">{{ event.operator }}</p>
-            <p v-if="event.remark">{{ event.remark }}</p>
+            <p v-if="event.operator">{{ displayActor(event.operator) }}</p>
+            <template v-if="parseFarmRemark(event.remark).nutrients.length">
+              <div class="timeline-nutrients">
+                <span v-for="n in parseFarmRemark(event.remark).nutrients.filter(x => !x.muted)" :key="n.key">
+                  {{ n.name }} <b>{{ n.text }}</b>
+                </span>
+              </div>
+              <p v-if="parseFarmRemark(event.remark).taskId || parseFarmRemark(event.remark).prescriptionId" class="timeline-meta">
+                <template v-if="parseFarmRemark(event.remark).taskId">水肥任务 #{{ parseFarmRemark(event.remark).taskId }}</template>
+                <template v-if="parseFarmRemark(event.remark).taskId && parseFarmRemark(event.remark).prescriptionId"> · </template>
+                <template v-if="parseFarmRemark(event.remark).prescriptionId">处方 #{{ parseFarmRemark(event.remark).prescriptionId }}</template>
+              </p>
+              <p v-if="parseFarmRemark(event.remark).extraNote">{{ parseFarmRemark(event.remark).extraNote }}</p>
+            </template>
+            <p v-else-if="event.remark">{{ formatFarmRemark(event.remark) }}</p>
             <div v-if="canWrite">
               <el-button link @click="$emit('edit-event', event)">编辑</el-button>
               <el-button type="danger" link @click="$emit('delete-event', event)">删除</el-button>
@@ -214,10 +235,15 @@ const types = {
 .field-stage .reached i { background:#60b780; }
 .field-stage [aria-current] { color:inherit; font-weight:700; }
 .field-stage [aria-current] i { background:#d9a447; }
-.field-snapshot { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:10px; }
+.field-snapshot { display:grid; grid-template-columns:minmax(0,1.72fr) minmax(0,1fr); gap:6px; margin-bottom:10px; }
 .field-snapshot section { padding:7px; border:1px solid var(--command-line,#d9e7de); border-radius:9px; min-width:0; }
 .field-snapshot section h4 { margin:0 0 4px; font-size:.75rem; }
 .field-snapshot small { display:block; font-size:.70rem; color:var(--command-muted,#486354); }
+.field-reading-value { display:flex; align-items:center; gap:4px; min-height:23px; }
+.field-reading-value .soil-status { flex:none; padding:2px 4px; font-size:.66rem; white-space:nowrap; }
+.field-snapshot .field-moisture-range { font-size:.65rem; line-height:1.4; }
+.field-moisture-range span { white-space:nowrap; }
+.field-temperature { grid-column:1/-1; }
 .field-ndvi { display:flex; gap:6px; align-items:center; }
 .field-ndvi-ring { width:23px; height:23px; border-radius:50%; mask:radial-gradient(transparent 46%,#000 50%); }
 .field-weather-card,.field-alert-card { grid-column:1/-1; }
@@ -229,8 +255,30 @@ const types = {
   gap:4px; padding:4px 0; border-bottom:1px solid var(--command-line,#d9e7de); white-space:nowrap; }
 .field-weather-days li:last-child { border-bottom:none; }
 .field-weather-days li > span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; }
-.detail-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.command-map .field-detail .detail-header { flex-wrap:nowrap; gap:6px; }
+.detail-title { min-width:0; overflow-wrap:anywhere; }
+.detail-actions { display:flex; flex:none; align-items:center; gap:3px; }
+.detail-actions .icon-button { display:grid; place-items:center; width:28px; height:28px; padding:0; }
+.detail-actions .icon-button svg { width:16px; height:16px; }
+.detail-actions .detail-delete { color:#a64c44; }
+.detail-actions .detail-delete:hover { background:#f9ebe8; }
+@media (pointer:coarse) { .detail-actions .icon-button { width:44px; height:44px; } }
+.field-facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1px; background:var(--command-line,#d9e7de); }
+.field-facts > div { display:flex; flex-direction:column; gap:2px; min-width:0; padding:6px 8px; }
+.field-facts > div + div { border-top:0; }
+.field-facts dd { text-align:left; white-space:nowrap; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; }
+.field-fact-text dd { white-space:normal; }
+.field-snapshot strong, .field-weather-days { white-space:nowrap; font-variant-numeric:tabular-nums; }
 .field-weather-days svg,.field-copilot-cta svg,.timeline-icon svg { width:1em; height:1em; vertical-align:middle; }
 .field-weather-days svg,.field-copilot-cta svg { margin-inline-end:3px; }
 .field-weather-tips { padding-inline-start:14px; margin:6px 0 0; font-size:.72rem; }
+.field-prescription-summary { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px 12px; padding:6px 8px; margin:8px 0 10px; border:1px solid var(--command-line,#d9e7de); border-radius:9px; font-size:.78rem; }
+.field-prescription-summary small { display:block; margin-top:3px; color:var(--command-muted,#486354); }
+.field-prescription-summary a { display:inline-flex; align-items:center; min-height:32px; color:var(--command-ink,#156144); font-weight:700; text-underline-offset:3px; }
+.timeline-sim { margin-left:6px; padding:1px 6px; border-radius:6px; font-size:.7rem; font-weight:650; color:var(--simulation-ink); background:var(--simulation-bg); border:1px solid var(--simulation-line); vertical-align:middle; }
+.timeline-nutrients { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0; }
+.timeline-nutrients span { display:inline-flex; align-items:center; gap:3px; padding:2px 6px; border-radius:6px; font-size:.72rem; background:#f2f8f4; border:1px solid #dfece3; color:#365849; font-variant-numeric:tabular-nums; }
+.timeline-nutrients b { color:#14583c; font-weight:700; }
+.timeline-meta { font-size:.74rem; color:var(--command-muted,#526b60); }
+@media(max-width:720px){.field-prescription-summary a{min-height:44px}}
 </style>

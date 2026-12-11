@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElCheckbox, ElIcon, ElMessage, ElMessageBox, ElRadioButton, ElRadioGroup, ElTag } from 'element-plus'
 import { DataAnalysis, Document, Picture, Search, Tickets, UploadFilled } from '@element-plus/icons-vue'
+import { tableTime } from '../composables/tableTime'
 import KnowledgeImportDrawer from '../components/KnowledgeImportDrawer.vue'
 import KnowledgeRetrieveDrawer from '../components/KnowledgeRetrieveDrawer.vue'
 import { deleteChunk, deleteDocument, deleteDocuments, getCitation, getCitedDocument, getChunks, getDocumentChunks,
@@ -31,7 +32,6 @@ const selectedDocument = ref(null)
 const importOpen = ref(false)
 const searchOpen = ref(false)
 const formatIcons = { xlsx: Tickets, xls: Tickets, csv: Tickets, jpg: Picture, jpeg: Picture, png: Picture, webp: Picture }
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 const saving = ref(false)
 const editor = ref(false)
 const error = ref('')
@@ -252,13 +252,13 @@ function imported({ written, skipped }) {
 
 <template>
   <main class="knowledge-workspace knowledge-admin">
-    <header class="workbench-hero">
+    <header class="bp-page-bar">
       <div><h1>{{ readOnly?'知识库文档':'知识库管理' }}</h1>
         <p v-if="readOnly">{{ chunks[0]?.metadata?.documentTitle ?? chunks[0]?.sourceTitle }}</p>
         <p v-else>录入农技资料，供智能问答检索与引用。</p></div>
       <div v-if="!readOnly" class="iot-actions studio-header-actions">
-        <el-button :icon="DataAnalysis" :disabled="needsKey" @click="searchOpen = true">检索命中测试沙盒</el-button>
-        <el-button :icon="UploadFilled" type="primary" :disabled="needsKey" @click="importOpen = true">智能导入中心</el-button>
+        <el-button class="bp-page-action" :icon="DataAnalysis" :disabled="needsKey" @click="searchOpen = true">检索命中测试沙盒</el-button>
+        <el-button class="bp-page-action is-primary" :icon="UploadFilled" :disabled="needsKey" @click="importOpen = true">智能导入中心</el-button>
       </div>
     </header>
     <form v-if="needsKey" class="admin-key-form" @submit.prevent="load(0)">
@@ -273,7 +273,7 @@ function imported({ written, skipped }) {
         <el-radio-button value="chunks">按切片明细</el-radio-button>
       </el-radio-group>
       <el-button v-if="view === 'chunks'" :icon="Document" @click="showEditor()">录入知识片段</el-button>
-      <form v-else class="document-search" @submit.prevent="load(0)">
+      <form v-else class="document-search bp-filterbar" @submit.prevent="load(0)">
         <el-input v-model="documentFilters.keyword" clearable aria-label="文档标题" placeholder="搜索文档标题" @change="load(0)" />
         <el-select v-model="documentFilters.category" aria-label="主分类" placeholder="全部分类" clearable @change="load(0)">
           <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
@@ -288,7 +288,7 @@ function imported({ written, skipped }) {
       <el-button text @click="changeView('documents')">返回文档列表</el-button>
       <strong>{{ selectedDocument.title }}</strong>
     </div>
-    <form v-if="!needsKey && !readOnly && view === 'chunks'" class="chunk-filters" @submit.prevent="load(0)">
+    <form v-if="!needsKey && !readOnly && view === 'chunks'" class="chunk-filters bp-filterbar" @submit.prevent="load(0)">
       <el-input v-model="filters.keyword" clearable aria-label="关键词" placeholder="标题或正文" @change="load(0)" />
       <el-select v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类" @change="load(0)">
         <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
@@ -305,7 +305,7 @@ function imported({ written, skipped }) {
           <caption>文档 <span>{{ total }} 篇</span></caption>
           <colgroup>
             <col class="document-selection-col" />
-            <col />
+            <col class="document-title-col" />
             <col class="document-count-col" />
             <col class="document-tags-col" />
             <col class="document-date-col" />
@@ -325,7 +325,7 @@ function imported({ written, skipped }) {
                 @change="checkDocument(doc.id,$event)" /></td>
               <td><div class="document-identity">
                 <span class="document-icon"><el-icon><component :is="formatIcons[doc.format] || Document" /></el-icon></span>
-                <span><strong>{{ doc.title }}</strong><small>{{ { legacy: '历史资料', manual: '手动录入', url: '网页' }[doc.format] || doc.format.toUpperCase() }}</small></span>
+                <span class="document-name"><strong :title="doc.title">{{ doc.title }}</strong><small>{{ { legacy: '历史资料', manual: '手动录入', url: '网页' }[doc.format] || doc.format.toUpperCase() }}</small></span>
                 <ElTag v-if="!doc.enabled" type="info">已停用</ElTag>
               </div></td>
               <td>{{ doc.chunkCount }}</td>
@@ -334,12 +334,14 @@ function imported({ written, skipped }) {
                 <el-tag v-if="doc.growthStage" effect="plain" type="warning" round>{{ doc.growthStage }}</el-tag>
                 <span v-if="!doc.category && !doc.growthStage">—</span>
               </div></td>
-              <td class="document-date">{{ dateFormat.format(new Date(doc.createdAt)) }}</td>
+              <td class="document-date"><time :datetime="doc.createdAt">{{ tableTime(doc.createdAt) }}</time></td>
               <td class="document-actions">
+                <div class="document-action-buttons">
                 <el-button link type="primary" @click="inspect(doc)">查看切片</el-button>
                 <el-button link type="primary" @click="rename(doc)">重命名</el-button>
                 <el-button link :disabled="changing" @click="setEnabled(doc,true)">{{ doc.enabled?'停用':'启用' }}</el-button>
                 <el-button link type="danger" @click="removeWhole(doc)">删除文档</el-button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -385,7 +387,7 @@ function imported({ written, skipped }) {
     </section>
     <KnowledgeImportDrawer v-model="importOpen" :token="adminToken" @complete="imported" />
     <KnowledgeRetrieveDrawer v-model="searchOpen" :token="adminToken" @edit="editHit" />
-    <el-dialog v-model="editor" :title="editing ? '编辑知识片段' : '录入知识'" width="min(560px, calc(100vw - 32px))"
+    <el-dialog v-model="editor" :title="editing ? '编辑知识片段' : '录入知识'" width="min(680px, calc(100vw - 32px))" align-center
       append-to-body :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
       <form class="dialog-form" @submit.prevent="save">
         <label for="chunk-title">来源标题 <span class="required">*</span></label>
@@ -421,15 +423,17 @@ function imported({ written, skipped }) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }
 .studio-toolbar { justify-content: space-between; }
-.document-search { flex-wrap:wrap; }
-.document-search > .el-input { width:min(220px,100%); }
-.document-search > .el-select { width:138px; min-width:126px; }
+.document-search { min-width:0; max-width:100%; }
+.document-search > .el-input { width:min(195px,100%); }
+.document-search > .el-select { width:116px; }
+.document-search > .el-button { flex:none; margin:0; }
 .document-identity { flex-wrap: nowrap; gap: 12px; }
 .document-identity small { display: block; margin-top: 2px; color: #586b64; }
 .document-icon { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border-radius: 10px; background: #eaf4ee; color: #156144; }
-.document-date, .document-actions { white-space: nowrap; }
-.knowledge-admin .chunk-panel { padding:0; border-radius:var(--botanical-radius); border:1px solid var(--botanical-line); background:var(--botanical-card); overflow:hidden; }
-.knowledge-admin .chunk-panel .workbench-scroll { border: 0; border-radius: 0; }
+.document-date { white-space: nowrap; }
+.knowledge-admin { min-width:0; }
+.knowledge-admin .chunk-panel { min-width:0; padding:0; border-radius:var(--botanical-radius); border:1px solid var(--botanical-line); background:var(--botanical-card); overflow:hidden; }
+.knowledge-admin .chunk-panel .workbench-scroll { border:0; border-radius:0; max-block-size:none; overflow-x:auto; overflow-y:hidden; scrollbar-gutter:auto; }
 .knowledge-admin .chunk-panel .chunk-table { box-shadow:none; }
 .kb-batch-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px;
   border-top:1px solid var(--botanical-line); padding:8px 14px; }
@@ -438,15 +442,23 @@ function imported({ written, skipped }) {
 .knowledge-admin .chunk-table caption { padding: 14px 18px 10px; }
 .cited-chunks td p { display:block; overflow:visible; white-space:pre-wrap; }
 .knowledge-admin .chunk-panel .el-pagination { padding: 10px 18px 14px; }
-.knowledge-admin .document-table { table-layout: fixed; min-inline-size: 900px; }
-.document-selection-col { width: 58px; }
-.document-count-col { width: 72px; }
-.document-tags-col { width: 116px; }
-.document-date-col { width: 178px; }
-.document-actions-col { width: 212px; }
+.knowledge-admin .document-table { table-layout:fixed; min-inline-size:836px; }
+.document-selection-col { width: 44px; }
+.document-title-col { min-width:240px; }
+.document-count-col { width:56px; }
+.document-tags-col { width:92px; }
+.document-date-col { width:160px; }
+.document-actions-col { width:244px; }
 .document-table :is(th, td):first-child { text-align: center; }
 .document-table :is(th, td):nth-child(3) { text-align: right; white-space: nowrap; }
-.document-identity > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.document-name { min-width:0; overflow-wrap:anywhere; }
+.document-name strong { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.document-action-buttons { display:flex; align-items:center; gap:4px; }
+.document-action-buttons .el-button { flex:none; margin:0; white-space:nowrap; }
+.document-table :is(th,td) { padding-inline:8px; }
+.document-table :is(th,td):nth-child(5) { padding-inline-end:16px; }
+.document-table { font-variant-numeric:tabular-nums; }
+.document-actions { white-space:nowrap; }
 .document-table td { vertical-align: middle; }
 @media (max-width: 600px) {
   .studio-header-actions .el-button, .studio-toolbar .el-button { min-height: 44px; }

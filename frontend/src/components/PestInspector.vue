@@ -149,7 +149,7 @@ watch(() => record.value?.id, () => {
         <small>{{ item.safety }}</small>
       </article>
       <div class="pest-actions pest-closure">
-        <el-button :icon="ChatDotRound" type="primary" @click="emit('ask', record)">AI 深度问诊配药</el-button>
+        <el-button :icon="ChatDotRound" size="small" @click="emit('ask', record)">AI 深度问诊配药</el-button>
         <el-button v-if="writable && (boxes.length || record.expertPestName) && record.handlingStatus !== 'treated' && record.expertStatus !== 'rejected'"
           :icon="DocumentChecked" @click="emit('treat', detail)">记入打药农事并结案</el-button>
         <el-button v-if="writable" :icon="EditPen" @click="emit('review', record)">专家复核</el-button>

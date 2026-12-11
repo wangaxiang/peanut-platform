@@ -134,6 +134,36 @@ class PestWorkbenchPostgisTest {
     }
 
     @Test
+    void includesSimulatedDetectionsInTrendAndWarningButExcludesRejectedAndIgnored() throws Exception {
+        long field=field();
+        String name=UUID.randomUUID().toString();
+        try {
+            String admin=token(name,"ADMIN",field);
+            jdbc.update("""
+                    INSERT INTO pest_detection(field_id,source,image_url,detections,is_simulated,handling_status,expert_status)
+                    VALUES (?,'manual_upload','fixture',?::jsonb,true,'pending','unreviewed'),
+                           (?,'manual_upload','fixture',?::jsonb,true,'pending','unreviewed'),
+                           (?,'manual_upload','fixture',?::jsonb,true,'pending','unreviewed'),
+                           (?,'manual_upload','fixture',?::jsonb,true,'ignored','unreviewed'),
+                           (?,'manual_upload','fixture',?::jsonb,true,'pending','rejected')
+                    """,field,"["+A+"]",field,"["+A+"]",field,"["+B+"]",field,"["+B+"]",field,"["+B+"]");
+            http.perform(get("/api/pest/overview").header("Authorization",admin).param("fieldId",Long.toString(field)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.stats.detected_last_7_days").value(3))
+                    .andExpect(jsonPath("$.data.stats.pending_count").value(3))
+                    .andExpect(jsonPath("$.data.monitoringTrend.includesSimulated").value(true))
+                    .andExpect(jsonPath("$.data.monitoringTrend.dailySeries[13].totalInstances").value(3))
+                    .andExpect(jsonPath("$.data.monitoringTrend.outbreakWarning.recentCount").value(3))
+                    .andExpect(jsonPath("$.data.monitoringTrend.dominantPest").value("叶斑病"));
+        } finally {
+            jdbc.update("DELETE FROM pest_detection WHERE field_id=?",field);
+            jdbc.update("DELETE FROM auth_refresh_session WHERE user_id IN (SELECT id FROM sys_user WHERE username=?)",name);
+            jdbc.update("DELETE FROM sys_user WHERE username=?",name);
+            jdbc.update("DELETE FROM field WHERE id=?",field);
+        }
+    }
+
+    @Test
     void uploadsDeduplicatesByNameReviewsTreatsAndEnforcesScope() throws Exception {
         long field = field(), other = field();
         String adminName = UUID.randomUUID().toString(), operatorName = UUID.randomUUID().toString();

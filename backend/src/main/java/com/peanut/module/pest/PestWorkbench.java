@@ -277,9 +277,11 @@ public class PestWorkbench {
         Scope scope = scope(fields(request, fieldId));
         var stats = jdbc.sql("""
                 SELECT count(*) FILTER (WHERE created_at>=now()-interval '7 days'
-                    AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS detected_last_7_days,
+                    AND handling_status<>'ignored' AND expert_status<>'rejected'
+                    AND jsonb_array_length(COALESCE(expert_boxes, CASE WHEN jsonb_typeof(detections)='array' THEN detections ELSE '[]'::jsonb END))>0) AS detected_last_7_days,
                     count(*) FILTER (WHERE handling_status IN ('pending','confirmed')
-                        AND jsonb_typeof(detections)='array' AND detections<>'[]'::jsonb) AS pending_count,
+                        AND expert_status<>'rejected'
+                        AND jsonb_array_length(COALESCE(expert_boxes, CASE WHEN jsonb_typeof(detections)='array' THEN detections ELSE '[]'::jsonb END))>0) AS pending_count,
                     count(*) FILTER (WHERE handling_status IN ('pending','confirmed')
                         AND NOT is_simulated AND expert_status<>'rejected'
                         AND (nullif(expert_pest_name,'') IS NOT NULL OR detections<>'[]'::jsonb)) AS pending_real_count,

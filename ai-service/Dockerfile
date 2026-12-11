@@ -11,5 +11,6 @@ RUN --mount=type=cache,target=/root/.cache/pip python -m pip install --only-bina
 COPY rag ./rag
 COPY ndvi_processor ./ndvi_processor
 COPY pest_detection ./pest_detection
+COPY prescription ./prescription
 EXPOSE 8001
 CMD ["python", "-m", "uvicorn", "rag.main:app", "--host", "0.0.0.0", "--port", "8001"]

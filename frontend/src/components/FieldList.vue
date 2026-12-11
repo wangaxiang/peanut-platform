@@ -40,7 +40,7 @@ const area = value => Number(value).toLocaleString('zh-CN', { maximumFractionDig
       <el-input :model-value="keyword" :prefix-icon="Search" clearable
         placeholder="搜索地块或品种" aria-label="搜索地块或品种" @update:model-value="$emit('update:keyword', $event)" />
       <div class="field-list-filters">
-        <el-select :model-value="stage" aria-label="筛选生育期" @update:model-value="$emit('update:stage', $event)">
+        <el-select :model-value="stage ?? ''" placeholder="全部生育期" aria-label="筛选生育期" @update:model-value="$emit('update:stage', $event ?? '')">
           <el-option label="全部生育期" value="" />
           <el-option v-for="(_,name) in stages" :key="name" :label="name" :value="name" />
         </el-select>

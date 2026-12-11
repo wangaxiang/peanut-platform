@@ -72,10 +72,18 @@ public class FieldGeocoding {
         }
         double lon = Math.round(longitude * 100) / 100.0;
         double lat = Math.round(latitude * 100) / 100.0;
-        var found = resolve(new Key(null, lon, lat), () -> photon.get().uri(uri ->
-                uri.path("/reverse").queryParam("lon", lon).queryParam("lat", lat)
-                        .queryParam("limit", 1).build()).retrieve().body(JsonNode.class));
-        return ApiResult.ok(found.isEmpty() ? null : found.getFirst());
+        try {
+            var found = resolve(new Key(null, lon, lat), () -> photon.get().uri(uri ->
+                    uri.path("/reverse").queryParam("lon", lon).queryParam("lat", lat)
+                            .queryParam("limit", 1).build()).retrieve().body(JsonNode.class));
+            return ApiResult.ok(found.isEmpty() ? null : found.getFirst());
+        } catch (ResponseStatusException e) {
+            if (e.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE && e.getStatusCode() != HttpStatus.TOO_MANY_REQUESTS) {
+                throw e;
+            }
+            // Automatic region labels are optional. Keep map coordinates usable during an upstream outage.
+            return new ApiResult<>(200, e.getReason(), null);
+        }
     }
 
     public synchronized String cachedRegion(double longitude, double latitude) {

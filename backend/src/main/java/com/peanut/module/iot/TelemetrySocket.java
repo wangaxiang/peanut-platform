@@ -29,6 +29,7 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
     private static final Pattern FIELD=Pattern.compile("/topic/iot/field/([0-9]{1,18})/telemetry");
     private static final Pattern DEVICE=Pattern.compile("/topic/iot/device/([0-9]{1,18})/status");
     private static final Pattern FIELD_ALERTS=Pattern.compile("/topic/iot/field/([0-9]{1,18})/alerts");
+    private static final Pattern FIELD_STATUS=Pattern.compile("/topic/field/([0-9]{1,18})/status");
     private final IotAccess access;
     private final PatrolDeviceService devices;
     private record Session(String authorization) {}
@@ -44,7 +45,7 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
     }
 
     @Override public void configureMessageBroker(MessageBrokerRegistry registry) {
-        registry.enableSimpleBroker("/topic/iot");
+        registry.enableSimpleBroker("/topic/iot","/topic/field");
     }
 
     @Override public void configureClientInboundChannel(ChannelRegistration registration) {
@@ -98,6 +99,8 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
         if (field.matches()) return actor.fields()==null || actor.fields().contains(Long.valueOf(field.group(1)));
         var alerts=FIELD_ALERTS.matcher(destination);
         if (alerts.matches()) return actor.fields()==null || actor.fields().contains(Long.valueOf(alerts.group(1)));
+        var status=FIELD_STATUS.matcher(destination);
+        if (status.matches()) return actor.fields()==null || actor.fields().contains(Long.valueOf(status.group(1)));
         var device=DEVICE.matcher(destination);
         if (!device.matches()) return false;
         if (actor.fields()==null) return true;

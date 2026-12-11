@@ -1,0 +1,936 @@
+.irr-root {
+  --irr-water: #0e7490;
+  --irr-water-soft: #e6f6fa;
+  --irr-water-line: #b6e3ee;
+  --irr-water-deep: #0b5368;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.irr-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.irr-kpi {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  padding: 15px 16px;
+  min-height: 124px;
+}
+
+.irr-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.irr-kpi-label {
+  color: var(--ps-muted, #526b60);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.irr-kpi-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: #1f724d;
+  background: #eaf5ee;
+  flex: 0 0 auto;
+}
+
+.irr-kpi-icon.is-water {
+  color: var(--irr-water);
+  background: var(--irr-water-soft);
+}
+
+.irr-kpi-value {
+  font-size: clamp(1.15rem, 1.9vw, 1.55rem);
+  font-weight: 760;
+  line-height: 1.2;
+  color: var(--ps-ink, #17362a);
+}
+
+.irr-kpi-value small {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ps-muted, #526b60);
+  margin-left: 2px;
+}
+
+.irr-kpi-sub {
+  color: var(--ps-muted, #526b60);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.irr-kpi-action {
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.irr-kpi-action:hover {
+  border-color: #9ecbb2;
+  background: #fafdfb;
+}
+
+/* Soil Moisture %FC Range Gauge */
+.irr-fc-gauge {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: #e9f0ec;
+  margin-top: 2px;
+  overflow: visible;
+}
+
+.irr-fc-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #98d8b7, #48a875);
+}
+
+.irr-fc-pin {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #145b40;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(13, 41, 31, 0.35);
+  transform: translate(-50%, -50%);
+  
+}
+
+.irr-fc-pin.is-dry {
+  background: #c86d16;
+}
+
+.irr-fc-pin.is-wet {
+  background: var(--irr-water);
+}
+
+.irr-fc-scale {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.72rem;
+  color: var(--ps-muted, #526b60);
+}
+
+/* Empty & Field Picker States */
+.irr-empty {
+  padding: 36px 20px;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.irr-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--irr-water-soft);
+  color: var(--irr-water);
+}
+
+.irr-empty-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.irr-empty p {
+  max-width: 480px;
+  color: var(--ps-muted, #526b60);
+  font-size: 0.85rem;
+  line-height: 1.55;
+}
+
+.irr-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.irr-field-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* Main Split Grid */
+.irr-split {
+  display: grid;
+  grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
+  gap: 14px;
+  align-items: start;
+}
+
+/* Left Console Card */
+.irr-console {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+}
+
+.irr-device-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ps-line, #dce8e0);
+}
+
+.irr-device-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.irr-device-select {
+  width: min(240px, 100%);
+}
+
+.irr-device-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--ps-muted, #526b60);
+}
+
+
+.irr-online-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  background: #edf2ee;
+  color: #4f645b;
+}
+
+.irr-online-pill::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #879991;
+}
+
+.irr-online-pill.is-online {
+  background: #e3f5ea;
+  color: #135c3d;
+}
+
+.irr-online-pill.is-online::before {
+  background: #1ea362;
+}
+
+.irr-online-pill.is-fault {
+  background: #fff0ed;
+  color: #a62b26;
+}
+
+.irr-online-pill.is-fault::before {
+  background: #d9413b;
+}
+
+/* Live Telemetry Strip */
+.irr-telemetry-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f5f9f6;
+  border: 1px solid #e1ede5;
+}
+
+.irr-telemetry-item {
+  display: grid;
+  gap: 2px;
+}
+
+.irr-telemetry-item span {
+  font-size: 0.72rem;
+  color: var(--ps-muted, #526b60);
+}
+
+.irr-telemetry-item strong {
+  font-size: 0.92rem;
+  color: var(--ps-ink, #17362a);
+}
+
+/* 3-Stage Running Fertigation Banner */
+.irr-run-banner {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--irr-water-line);
+  background: linear-gradient(135deg, #f0fafd, #e7f6fa);
+  color: var(--irr-water-deep);
+}
+
+.irr-run-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.irr-run-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 720;
+  font-size: 0.92rem;
+}
+
+.irr-live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--irr-water);
+  animation: irr-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes irr-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(1.28); }
+}
+
+.irr-stage-track {
+  display: grid;
+  grid-template-columns: 15fr 70fr 15fr;
+  gap: 4px;
+}
+
+.irr-stage-seg {
+  display: grid;
+  gap: 4px;
+}
+
+.irr-stage-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(14, 116, 144, 0.16);
+  overflow: hidden;
+}
+
+.irr-stage-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #0ea5b7, #0e7490);
+  border-radius: 999px;
+  transition: width 320ms ease;
+}
+
+.irr-stage-seg span {
+  font-size: 0.72rem;
+  color: #467382;
+  white-space: nowrap;
+}
+
+.irr-stage-seg.is-active span {
+  color: var(--irr-water-deep);
+  font-weight: 720;
+}
+
+.irr-run-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.79rem;
+}
+
+.irr-estop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid #d9413b;
+  background: #c8332d;
+  color: #fff;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.irr-estop-btn:hover:not(:disabled) {
+  background: #a82620;
+}
+
+/* HomeKit-Style Zone Valve Cards */
+.irr-valves-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.irr-valves-head h3 {
+  font-size: 0.94rem;
+  font-weight: 720;
+}
+
+.irr-manual-dur {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--ps-muted, #526b60);
+}
+
+.irr-dur-pills {
+  display: inline-flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: #edf4ef;
+  border: 1px solid var(--ps-line, #dce8e0);
+}
+
+.irr-dur-pills button {
+  border: 0;
+  background: transparent;
+  color: #416254;
+  border-radius: 6px;
+  padding: 3px 8px;
+  min-height: 26px;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 650;
+}
+
+.irr-dur-pills button[aria-pressed='true'] {
+  background: #fff;
+  color: #145b40;
+  box-shadow: 0 1px 2px rgba(13, 41, 31, 0.08);
+}
+
+.irr-valves-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.irr-valve-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  border: 1px solid #dbe7df;
+  background: #fbfdfb;
+  text-align: left;
+  width: 100%;
+  font: inherit;
+  color: var(--ps-ink, #17362a);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.irr-valve-card:hover:not(:disabled) {
+  border-color: #a8cdb8;
+  background: #f4faf6;
+}
+
+.irr-valve-card.is-open {
+  border-color: #7ec8db;
+  background: linear-gradient(135deg, #f2fbfd, #e4f5fa);
+  box-shadow: 0 2px 10px rgba(14, 116, 144, 0.1);
+}
+
+.irr-valve-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.irr-valve-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.irr-valve-idx {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: #e8f1eb;
+  color: #2f5746;
+  font-size: 0.72rem;
+  font-weight: 740;
+}
+
+.irr-valve-card.is-open .irr-valve-idx {
+  background: var(--irr-water);
+  color: #fff;
+}
+
+.irr-valve-flow {
+  font-size: 0.77rem;
+  color: var(--ps-muted, #526b60);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.irr-valve-card.is-open .irr-valve-flow {
+  color: var(--irr-water-deep);
+  font-weight: 650;
+}
+
+/* HomeKit Toggle Track */
+.irr-switch {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: #d5e2da;
+  flex: 0 0 auto;
+  transition: background-color 180ms ease;
+}
+
+.irr-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(11, 28, 21, 0.22);
+  transition: transform 180ms ease;
+}
+
+.irr-valve-card.is-open .irr-switch {
+  background: var(--irr-water);
+}
+
+.irr-valve-card.is-open .irr-switch::after {
+  transform: translateX(18px);
+}
+
+/* Right Decision Panel */
+.irr-panel {
+  overflow: hidden;
+}
+
+.irr-console-column { display: grid; min-width: 0; gap: 12px; }
+.irr-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--ps-line); }
+.irr-panel-head h3, .irr-history h3 { margin: 0; font-size: 0.98rem; }
+.irr-history { display: grid; gap: 10px; padding: 13px 14px; }
+.irr-policy-guide { display: grid; gap: 6px; justify-items: start; }
+.irr-policy-guide .el-button { padding: 0; }
+.irr-serial-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.irr-serial-row code { overflow-wrap: anywhere; }
+.irr-panel-body {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+}
+
+/* Prescription Import Banner */
+.irr-rx-banner {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eff7f2;
+  border: 1px solid #d3e8da;
+  font-size: 0.8rem;
+  color: #204c38;
+}
+
+.irr-rx-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.irr-rx-banner small {
+  color: #466a59;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+/* Zone Multi-Select Pills */
+.irr-zone-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.irr-zone-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid #d5e4da;
+  background: #f9fcfa;
+  color: #2c5140;
+  font: inherit;
+  font-size: 0.79rem;
+  font-weight: 620;
+}
+
+.irr-zone-pill[aria-pressed='true'] {
+  background: #dff3e8;
+  border-color: #6ab58d;
+  color: #105536;
+  font-weight: 700;
+}
+
+/* Segmented Mode / Timing Switch */
+.irr-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #edf4ef;
+  border: 1px solid var(--ps-line, #dce8e0);
+}
+
+.irr-segmented button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #436455;
+  font: inherit;
+  font-size: 0.81rem;
+  font-weight: 650;
+}
+
+.irr-segmented button[aria-pressed='true'] {
+  background: #fff;
+  color: #145b40;
+  box-shadow: 0 1px 2px rgba(13, 41, 31, 0.08);
+}
+
+/* Nutrients 2x2 Grid & Concentration Indicator */
+.irr-nutrients-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.irr-conc-box {
+  display: grid;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #eff7f1;
+  border: 1px solid #d7e9dc;
+  font-size: 0.79rem;
+  color: #1b563a;
+}
+
+.irr-conc-box[data-level='warn'] {
+  background: #fff8e8;
+  border-color: #f1ddad;
+  color: #84540c;
+}
+
+.irr-conc-box[data-level='block'] {
+  background: #fff0ef;
+  border-color: #efc8c4;
+  color: #982b24;
+}
+
+.irr-conc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.irr-conc-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(23, 54, 42, 0.1);
+  overflow: hidden;
+}
+
+.irr-conc-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #238f5a;
+  transition: width 180ms ease;
+}
+
+.irr-conc-box[data-level='warn'] .irr-conc-track i {
+  background: #d88918;
+}
+
+.irr-conc-box[data-level='block'] .irr-conc-track i {
+  background: #cf3b32;
+}
+
+/* Duration & Water Estimate */
+.irr-duration-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.irr-water-chip {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #f4faf7;
+  border: 1px solid #dfece4;
+  font-size: 0.78rem;
+}
+
+.irr-water-feel {
+  font-size: 0.71rem;
+  color: #4b6c5d;
+  white-space: nowrap;
+}
+
+.irr-soluble-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f4faf7;
+  border: 1px solid #d9eae0;
+  font-size: 0.78rem;
+  color: #214e3a;
+}
+
+.irr-soluble-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.irr-soluble-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #e1ede6;
+}
+
+.irr-soluble-item span {
+  display: grid;
+  gap: 1px;
+  font-weight: 620;
+  color: #234737;
+}
+
+.irr-soluble-item small {
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: #627a6f;
+}
+
+.irr-soluble-item strong {
+  color: #135a3e;
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+
+/* Policy Summary Bar & History List */
+
+
+
+.irr-task-list {
+  display: grid;
+  gap: 8px;
+}
+
+.irr-task-card {
+  display: grid;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid #e0ebe4;
+  background: #fff;
+  font-size: 0.8rem;
+}
+
+.irr-task-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.irr-task-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.irr-task-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--ps-muted, #526b60);
+  font-size: 0.76rem;
+}
+
+.irr-task-nutrients {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.irr-nutrient-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f2f8f4;
+  border: 1px solid #dfece3;
+  color: #355849;
+  font-size: 0.72rem;
+}
+
+.irr-nutrient-pill strong {
+  color: #13583c;
+  font-weight: 700;
+}
+
+/* MQTT Credentials Box in Drawer */
+.irr-cred-box {
+  display: grid;
+  gap: 8px;
+  padding: 13px;
+  border-radius: 12px;
+  background: #f1f8f4;
+  border: 1px solid #cce3d4;
+  font-size: 0.8rem;
+}
+
+.irr-cred-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.irr-cred-row code {
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #fff;
+  border: 1px solid #d7e7dc;
+  font-size: 0.76rem;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.irr-zone-names-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+/* Responsive */
+@media (max-width: 1080px) {
+  .irr-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 960px) {
+  .irr-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
+@media (max-width: 720px) {
+  .irr-kpis {
+    gap: 8px;
+  }
+  .irr-telemetry-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .irr-valves-grid,
+  .irr-nutrients-grid,
+  .irr-zone-names-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .irr-live-dot {
+    animation: none;
+  }
+  .irr-fc-pin,
+  .irr-stage-bar i,
+  .irr-switch,
+  .irr-switch::after,
+  .irr-conc-track i {
+    transition: none;
+  }
+}
+
+.irr-conc-box > small { color: var(--ps-muted); line-height: 1.45; }
+.irr-time-mode { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+@media (max-width: 620px) { .irr-time-mode { grid-template-columns: 1fr; } }
+
+.irr-rx-notes summary { cursor:pointer; font-size:.75rem; }
+.irr-rx-notes p { margin:5px 0 0; font-size:.75rem; line-height:1.45; }
+.irr-volume-time { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:8px; align-items:end; }
+.irr-volume-time .irr-water-chip { display:grid; gap:1px; padding:5px 8px; }
+@media(max-width:620px) { .irr-volume-time { grid-template-columns:1fr; } }

@@ -12,7 +12,6 @@ import TelemetryChart from '../components/TelemetryChart.vue'
 import { formatMetricValue, telemetryGap } from '../composables/telemetryDisplay'
 
 const props=defineProps({fieldId:Number, fieldChoices:Array, embedded:Boolean, route:String})
-const emit=defineEmits(['copilot'])
 const droughtLine=ref(true), showRelativeFc=ref(true)
 const moistureCode='soil_moisture_vwc_pct', soilTemperatureCode='soil_temp_c'
 let serial=new URLSearchParams(location.hash.split('?')[1]).get('serial')
@@ -25,7 +24,7 @@ const qualityLabels={good:'正常',suspect:'可疑',bad:'异常'}
 const preferenceKey='peanut.telemetry.preferences'
 let initial={}
 try { initial=JSON.parse(sessionStorage.getItem(preferenceKey))??{} } catch { /* optional session preference */ }
-const mode=ref('device'), field=ref(props.fieldId ?? initial.field), source=ref(initial.source??'')
+const mode=ref('device'), field=computed(()=>props.fieldId), source=ref(initial.source??'')
 const selections=ref(initial.selections??[]), fields=ref([]), metricCodes=ref(initial.metrics??[])
 const preset=ref(initial.preset??'1h'), customStart=ref(initial.customStart??'')
 const customEnd=ref(initial.customEnd??''), interval=ref(initial.interval??'15m')
@@ -52,16 +51,17 @@ watch(linkedPreset,value=>{if(ranges.some(item=>item[0]===value)) preset.value=v
 watch([availableMetrics,linkedMetric],([metrics,code])=>{
   if(code&&metrics.some(metric=>metric.code===code)) metricCodes.value=[code]
 })
-function analyzeCurves() {
+function copilotPrompt() {
+  if (!ready.value || loading.value) return ''
   const names=metricCodes.value.map(code=>byCode.value[code]?.displayName).filter(Boolean)
-  const active=mode.value==='field'?fields.value[0]?.id:field.value??devices.value.find(row=>row.id===selections.value[0])?.fieldId
   const period=ranges.find(item=>item[0]===preset.value)?.[1]??'自定义时段'
   const context=samples.value.slice(-6).map(row=>[
     formatTime.format(new Date(row.time)),byCode.value[row.metric]?.displayName??row.metric,
     formatted(row.value,row.metric),nameSource(row.source),
   ].join(' ')).join('；')
-  emit('copilot',{fieldId:active,prompt:'请分析'+period+'内的'+(names.join('、')||'环境指标')+'，区分实测与演示，给出复核建议。\n'+context})
+  return '请分析'+period+'内的'+(names.join('、')||'环境指标')+'，区分实测与演示，给出复核建议。\n'+context
 }
+defineExpose({copilotPrompt})
 
 function queryRange() {
   if (preset.value==='custom') {
@@ -155,10 +155,6 @@ async function addField(id) {
     const item=await getField(id)
     if(fields.value.length<5&&!fields.value.some(row=>row.id===id)) fields.value=[...fields.value,item]
   } catch(error) { ElMessage.error(requestMessage(error,'无法读取地块')) }
-}
-function selectField(id) {
-  if (mode.value==='field') addField(id)
-  else field.value=id
 }
 
 function scheduleHistory() {
@@ -258,15 +254,18 @@ async function download() {
     ElMessage.success('已导出 CSV')
   } catch(error) { ElMessage.error(requestMessage(error,'导出失败')) }
 }
-watch(()=>props.fieldId,id=>{
-  field.value=id
-  if(mode.value==='field') { addField(id); return }
+watch(()=>props.fieldId,(id,previous)=>{
+  samples.value=[]
+  if(mode.value==='field') {
+    fields.value=fields.value.filter(item=>item.id!==previous)
+    addField(id)
+    return
+  }
   selections.value=[];metricCodes.value=[];initialized.value=false
 })
 watch(mode,value=>{ if(value==='field') addField(field.value) })
 watch([linkedMetric,()=>props.fieldId],([metric,id])=>{
   if(metric!==moistureCode||!id) return
-  field.value=id
   if(mode.value==='field') addField(id)
   else mode.value='field'
 },{immediate:true})
@@ -278,7 +277,7 @@ watch(availableMetrics,metrics=>{
 watch([mode,selections,fields,iotRole],connect)
 watch([mode,selections,fields,field,source,metricCodes,preset,customStart,customEnd,interval,view],()=>{
   if(mode.value==='device') sessionStorage.setItem(preferenceKey,JSON.stringify({
-    field:field.value,source:source.value,selections:selections.value,metrics:metricCodes.value,
+    source:source.value,selections:selections.value,metrics:metricCodes.value,
     preset:preset.value,customStart:customStart.value,customEnd:customEnd.value,interval:interval.value,
   }))
   if(page.value!==1) page.value=1
@@ -307,11 +306,10 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
       <div><h1>传感器监测</h1><p>查看田间实时指标、历史曲线和多地块对比。</p></div>
 
     </header>
-    <section class="monitor-panel telemetry-filters" aria-label="监测筛选">
+    <section class="monitor-panel telemetry-filters bp-filterbar" aria-label="监测筛选">
       <label>对比方式<el-select class="botanical-select" :persistent="false" v-model="mode" aria-label="对比方式"><el-option value="device" label="按设备" /><el-option value="field" label="按地块" /></el-select></label>
-      <label>{{ mode==='device'?'地块筛选':'添加对比地块' }}
-        <PatrolFieldSelect :model-value="mode==='device'?field:undefined" :label="mode==='device'?'全部地块':'添加对比地块'"
-          popper-class="telemetry-options" @update:model-value="selectField" />
+      <label v-if="mode==='field'">添加对比地块
+        <PatrolFieldSelect label="添加对比地块" popper-class="telemetry-options" @update:model-value="addField" />
       </label>
       <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select></label>
       <label v-if="mode==='device'">设备
@@ -325,7 +323,7 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
       <div v-else class="telemetry-field-tags">
         <el-tag v-for="item in fields" :key="item.id" closable @close="fields=fields.filter(row=>row.id!==item.id)">{{ item.name }}</el-tag>
       </div>
-      <label>监测指标
+      <label class="telemetry-metric-filter">监测指标
         <el-select v-model="metricCodes" multiple filterable collapse-tags :multiple-limit="8"
           popper-class="telemetry-options" aria-label="选择指标" placeholder="选择监测指标">
           <el-option v-for="metric in availableMetrics" :key="metric.code" :value="metric.code" :label="metric.displayName" />
@@ -335,7 +333,6 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
         <button v-for="[key,label] in ranges" :key="key" type="button" :aria-pressed="preset===key" @click="preset=key">{{ label }}</button>
         <button type="button" :aria-pressed="preset==='custom'" @click="preset='custom'">自定义</button>
       </div>
-      <el-button :disabled="!ready" @click="analyzeCurves">用 Copilot 分析曲线</el-button>
       <template v-if="preset==='custom'">
         <label>开始时间<el-date-picker v-model="customStart" type="datetime" value-format="YYYY-MM-DDTHH:mm" aria-label="开始时间（北京时间）" /></label>
         <label>结束时间<el-date-picker v-model="customEnd" type="datetime" value-format="YYYY-MM-DDTHH:mm" aria-label="结束时间（北京时间）" /></label>

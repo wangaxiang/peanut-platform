@@ -4,12 +4,15 @@ import { computed, ref } from 'vue'
 
 const role = ref('')
 const fields = ref(null)
+const accessRequired = ref(false)
+const usingStaticToken = ref(false)
 let accessToken = ''
 let sessionRequest
 let sessionKey
 let sessionVersion = 0
 export const iotRole = computed(() => role.value)
 export const iotFields = computed(() => fields.value)
+export const showIotAccess = computed(() => accessRequired.value || usingStaticToken.value)
 export const isIotAdmin = computed(() => role.value === 'ADMIN')
 export const canEditIot = computed(() => ['ADMIN', 'OPERATOR'].includes(role.value))
 export const iotConfig = () => ({ headers: telemetryHeaders() })
@@ -25,6 +28,8 @@ export function iotSession(token = accessToken) {
     if (version === sessionVersion) {
       role.value = session.role
       fields.value = session.fields
+      accessRequired.value = false
+      usingStaticToken.value = !useAuthStore().enabled && Boolean(accessToken)
     }
     return session
   }).catch(error => {
@@ -69,11 +74,18 @@ export const telemetryHeaders = () => {
   const token = useAuthStore().accessToken || accessToken
   return token ? { Authorization: 'Bearer ' + token } : {}
 }
+const iotEndpoint = /^\/(iot|patrol\/(devices|device-types|device-groups|maintenance|tasks|flights))(\/|$)/
 client.interceptors.request.use(config => {
-  if (!config.sessionRequest && new RegExp('^/(iot(/|$)|patrol/(devices|device-types|device-groups|maintenance)(/|$)|patrol/tasks(/|$))').test(config.url)) {
+  if (!config.sessionRequest && iotEndpoint.test(config.url)) {
     Object.assign(config.headers, telemetryHeaders())
   }
   return config
+})
+client.interceptors.response.use(undefined, error => {
+  if (!useAuthStore().enabled && iotEndpoint.test(error.config?.url) && [401, 403].includes(error.response?.status)) {
+    accessRequired.value = true
+  }
+  return Promise.reject(error)
 })
 
 export const getNotifications = params => client.get('/iot/notifications',{params}).then(data)
@@ -99,6 +111,8 @@ export function resetIotSession() {
   sessionRequest = undefined
   role.value = ''
   fields.value = null
+  accessRequired.value = false
+  usingStaticToken.value = false
   accessToken = ''
 }
 export const clearSimulatorKit = fieldId => client.delete('/iot/simulator/kits/' + fieldId).then(data)

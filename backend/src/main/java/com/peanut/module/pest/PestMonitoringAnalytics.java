@@ -35,7 +35,7 @@ class PestMonitoringAnalytics {
 
     record Daily(LocalDate date, long diseaseCount, long insectCount, long totalInstances,
                  double insectCountIot, double sporeCount) {}
-    record Counts(long disease, long insect, long instances) {}
+    record Counts(long disease, long insect, long instances, boolean includesSimulated) {}
     record Warning(boolean active, long recentCount, long baselineCount, Double increasePct) {}
 
     Map<String, Object> trend(List<Long> fields) {
@@ -45,9 +45,9 @@ class PestMonitoringAnalytics {
         var daily = new HashMap<LocalDate, Counts>();
         List<Long> visible = fields == null ? jdbc.sql("SELECT id FROM field").query(Long.class).list() : fields;
         jdbc.sql("""
-                SELECT day, count(*) FILTER (WHERE type='disease'),count(*) FILTER (WHERE type='insect'),count(*)
+                SELECT day, count(*) FILTER (WHERE type='disease'),count(*) FILTER (WHERE type='insect'),count(*),bool_or(is_simulated)
                 FROM (
-                    SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+                    SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date AS day,is_simulated,
                         CASE WHEN expert_boxes IS NULL AND expert_pest_name IS NOT NULL THEN
                             CASE WHEN expert_pest_name IN ('叶斑病','锈病','茎腐病','白绢病') THEN 'disease' ELSE 'insect' END
                         ELSE box->>'type' END AS type
@@ -55,13 +55,13 @@ class PestMonitoringAnalytics {
                         COALESCE(expert_boxes, CASE WHEN jsonb_typeof(detections)='array' THEN detections ELSE '[]'::jsonb END)
                     ) box
                 """ + scope.where() + """
-                    AND NOT is_simulated AND handling_status<>'ignored' AND expert_status<>'rejected'
+                    AND handling_status<>'ignored' AND expert_status<>'rejected'
                     AND created_at>=:start AND created_at<:end
                 ) instances GROUP BY day ORDER BY day
                 """).params(scope.params()).param("start", start.atStartOfDay(ZONE).toOffsetDateTime())
                 .param("end", today.plusDays(1).atStartOfDay(ZONE).toOffsetDateTime())
                 .query((rs, n) -> daily.put(rs.getObject(1, LocalDate.class),
-                        new Counts(rs.getLong(2),rs.getLong(3),rs.getLong(4)))).list();
+                        new Counts(rs.getLong(2),rs.getLong(3),rs.getLong(4),rs.getBoolean(5)))).list();
         var devices = new HashMap<LocalDate, Map<String, Double>>();
         for (long field : visible) {
             telemetry.pestDaily(field, start.atStartOfDay(ZONE).toInstant(), today.plusDays(1).atStartOfDay(ZONE).toInstant())
@@ -71,7 +71,7 @@ class PestMonitoringAnalytics {
         List<Daily> series = new ArrayList<>();
         for (int i=0; i<14; i++) {
             LocalDate date = start.plusDays(i);
-            var count = daily.getOrDefault(date, new Counts(0,0,0));
+            var count = daily.getOrDefault(date, new Counts(0,0,0,false));
             var device = devices.getOrDefault(date, Map.of());
             series.add(new Daily(date, count.disease, count.insect, count.instances,
                     device.getOrDefault("insect_count", 0.0), device.getOrDefault("spore_count", 0.0)));
@@ -81,7 +81,7 @@ class PestMonitoringAnalytics {
                 SELECT count(*) FILTER (WHERE created_at>=:recent), count(*) FILTER (WHERE created_at<:recent)
                 FROM pest_detection
                 """ + scope.where() + """
-                AND NOT is_simulated AND handling_status<>'ignored' AND expert_status<>'rejected'
+                AND handling_status<>'ignored' AND expert_status<>'rejected'
                 AND jsonb_array_length(COALESCE(expert_boxes, CASE WHEN jsonb_typeof(detections)='array' THEN detections ELSE '[]'::jsonb END))>0
                 AND created_at>=:baseline AND created_at<:end
                 """).params(scope.params()).param("recent", today.minusDays(2).atStartOfDay(ZONE).toOffsetDateTime())
@@ -90,6 +90,7 @@ class PestMonitoringAnalytics {
                 .query((rs,n) -> warning(rs.getLong(1), rs.getLong(2))).single();
         var report = new LinkedHashMap<String,Object>();
         report.put("dailySeries", series);
+        report.put("includesSimulated", daily.values().stream().anyMatch(Counts::includesSimulated));
         report.put("outbreakWarning", records);
         if (records.active()) {
             String dominant = jdbc.sql("""
@@ -98,7 +99,7 @@ class PestMonitoringAnalytics {
                         COALESCE(expert_boxes, CASE WHEN jsonb_typeof(detections)='array' THEN detections ELSE '[]'::jsonb END)
                     ) box
                     """ + scope.where() + """
-                    AND NOT is_simulated AND handling_status<>'ignored' AND expert_status<>'rejected'
+                    AND handling_status<>'ignored' AND expert_status<>'rejected'
                     AND created_at>=:recent AND created_at<:end
                     GROUP BY 1 HAVING COALESCE(CASE WHEN expert_boxes IS NULL THEN expert_pest_name END, box->>'name') IS NOT NULL
                     ORDER BY count(DISTINCT id) DESC,name LIMIT 1

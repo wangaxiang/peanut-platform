@@ -9,27 +9,29 @@
 .workbench-empty { display: grid; justify-items: center; gap: 6px; padding: 26px 14px; text-align: center; color: #345b47; }
 .workbench-empty svg { width: 22px; height: 22px; margin-bottom: 3px; }
 .workbench-empty p { margin: 0; color: #546a61; }
+.mission-empty { gap: 9px; padding: 32px 14px; }
+.mission-empty-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; color: #397a59; background: #eaf4ed; }
+.mission-empty-icon svg { margin: 0; }
+.mission-empty .el-button { margin-top: 3px; }
+@media (pointer: coarse) { .mission-empty .el-button { min-height: 44px; } }
 .alert-records .alert-row { padding-inline: 10px; }
 .alert-records .alert-list { margin: 0; }
 .alert-records .alert-row > :last-child { min-width: 58px; }
 .alert-list-head { font-size: .82rem; font-weight: 650; }
 @media (max-width:1050px) { .alert-records .alert-list-head { display:none; } }
-.knowledge-workspace .workbench-hero { margin-bottom: 14px; }
-.knowledge-workspace .workbench-hero .knowledge-field { margin:0; color:#eef7f0; }
-.knowledge-workspace .workbench-hero .knowledge-field .el-select { width:min(190px,100%); }
-.knowledge-workspace .workbench-hero .report-link { color:#154d36; }
-
 .iot-workbench { display:grid; align-content:start; gap:16px; min-width:0; min-height:0; padding:0; font-variant-numeric:tabular-nums; }
-.workbench-hero, .ops-page .workbench-hero.ops-hero { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
-  box-sizing:border-box; min-height:78px; padding:11px 20px; border-radius:16px; background:linear-gradient(112deg,#0f2e22,#19563c); color:#fff; }
-.workbench-hero h1, .ops-page .workbench-hero.ops-hero h1 { margin:0 0 4px; font-size:clamp(1.35rem,2.6vw,1.7rem); font-weight:760; letter-spacing:-.02em; }
-.workbench-hero p { margin:0; color:#d6e9dd; font-size:.94rem; }
-.workbench-hero .iot-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.workbench-hero .iot-actions a { display:inline-flex; align-items:center; gap:7px; border-radius:10px; padding:8px 13px;
-  background:#e7f6eb; color:#154d36; text-decoration:none; font-weight:700; }
-.workbench-hero .el-button+.el-button, .mission-waypoints .el-button+.el-button { margin-left:0; }
-.workbench-hero .kit-button { background:#f0e9fb!important; border-color:#e7d9f8!important; color:#6838a6!important; }
-.workbench-hero svg, .workbench-tabs svg, .mission-map-toolbar svg { width:16px; height:16px; flex:none; }
+.bp-grid .bp-filterbar {
+  --bp-filter-height:38px;
+}
+.bp-grid .bp-filterbar :is(.el-input__wrapper,.el-select__wrapper,.el-button,.field-map-link) {
+  min-height:var(--bp-filter-height); border-radius:11px;
+}
+.bp-grid .bp-filterbar :is(.el-button,.field-map-link) { height:var(--bp-filter-height); }
+.bp-grid .bp-filterbar .el-date-editor { width:100%; min-width:0; }
+.bp-grid .bp-filterbar .el-checkbox { display:inline-flex; align-items:center; gap:0; height:var(--bp-filter-height); margin:0; white-space:nowrap; }
+@media(max-width:760px) { .bp-grid .bp-filterbar { --bp-filter-height:44px; } }
+.mission-waypoints .el-button+.el-button { margin-left:0; }
+.workbench-tabs svg, .mission-map-toolbar svg { width:16px; height:16px; flex:none; }
 .workbench-tabs { display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:4px; border-radius:12px; background:#e8f0eb; width:max-content; max-width:100%; }
 .workbench-tabs button, .workbench-tabs>span { display:inline-flex; gap:6px; align-items:center; white-space:nowrap;
   border:0; min-height:34px; border-radius:9px; padding:5px 12px; background:transparent; color:#345443; font:inherit; font-size:.9rem; font-weight:680; }
@@ -45,14 +47,21 @@
 .device-workbench .iot-registry { display:grid; gap:12px; }
 .device-workbench .iot-registry-head { padding:14px 16px 0; margin:0; flex-wrap:wrap; }
 .device-workbench .iot-registry-meta { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; min-width:0; }
-.device-workbench .iot-registry-meta .el-switch { flex:none; min-width:max-content; }
 .device-workbench .iot-registry-head .workbench-tabs { flex-wrap:wrap; }
 .device-workbench .device-action-cell { white-space:nowrap; }
 .device-workbench .device-table-actions { display:inline-flex; align-items:center; flex-wrap:nowrap; gap:10px; }
+@media (min-width:761px) and (max-width:1120px) {
+  .device-workbench .iot-table { table-layout:fixed; }
+  .device-workbench .iot-table :is(th,td) { padding-inline:8px; white-space:normal; overflow-wrap:anywhere; }
+  .device-workbench .device-select-column { width:38px; }
+  .device-workbench .device-signal-column { width:86px; }
+  .device-workbench .device-action-column { width:176px; }
+  .device-workbench .device-table-actions { display:flex; flex-wrap:wrap; gap:4px; }
+}
 .device-workbench .action-pill { display:inline-flex; align-items:center; padding:4px 10px; border-radius:999px; border:1px solid transparent; font:inherit; font-size:.82rem; font-weight:650; cursor:pointer; white-space:nowrap; transition:transform 130ms ease, background 130ms ease; }
 .device-workbench .action-pill:active { transform:scale(.97); }
-.device-workbench .action-pill.is-sim { background:#f3ecff; border-color:#dfd0fb; color:#6d28d9; }
-.device-workbench .action-pill.is-sim:hover { background:#e9dcff; }
+.device-workbench .action-pill.is-sim { background:var(--simulation-bg); border-color:var(--simulation-line); color:var(--simulation-ink); }
+.device-workbench .action-pill.is-sim:hover { background:#edeaf1; }
 .device-workbench .action-pill.is-real { background:#e8f5ee; border-color:#c6e3d3; color:#156144; }
 .device-workbench .action-pill.is-real:hover { background:#d8eee2; }
 .device-workbench .device-row-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
@@ -63,7 +72,7 @@
 .connection-hero h2,.connection-hero h3,.connection-hero p { margin:0; }
 .connection-hero p { margin-top:4px; color:inherit; font-size:.88rem; }
 .connection-hero svg { width:27px; height:27px; flex:none; }
-.connection-hero.simulator-hero { background:#f2eafa; color:#6732a0; }
+.connection-hero.simulator-hero { background:var(--simulation-bg); color:var(--simulation-ink); }
 .connection-status { display:flex;align-items:center;gap:9px; padding:10px 13px; border-radius:10px; background:#fff6db;color:#715414; font-weight:700; }
 .connection-status.is-connected { background:#e3f6e9;color:#156144; }
 .connection-status svg { width:18px;height:18px; }
@@ -97,9 +106,9 @@
 .device-map-bubble ul { margin:8px 0; padding-left:15px; }
 .dashboard-map-legend { display:flex; align-items:center; gap:6px; margin:6px 0; font-size:.85rem; color:#355645; }
 .dashboard-map-legend span { display:inline-block; width:10px;height:10px;border-radius:50%;background:#008353; }
-.dashboard-map-legend .sim-dot { background:#7c3aed; margin-left:8px; }
+.dashboard-map-legend .sim-dot { background:var(--simulation-marker); margin-left:8px; }
 .iot-map-marker[data-access="real"]:not([data-online="false"]) { background:#087754; border-color:#bcead2; color:#fff; }
-.iot-map-marker[data-access="simulated"]:not([data-online="false"]) { background:#702aca; border-color:#eedbff; color:#fff; }
+.iot-map-marker[data-access="simulated"]:not([data-online="false"]) { background:var(--simulation-marker); border-color:var(--simulation-line); color:#fff; }
 .dashboard-workbench .ops-split { gap:16px; grid-template-columns:minmax(0,1.7fr) minmax(270px,1fr); }
 .dashboard-workbench .iot-location-canvas { min-height:430px; }
 .analytics-workbench .monitor-page { min-height:0; padding:0 0 16px; }
@@ -146,7 +155,6 @@
 .question-form .knowledge-primary { flex:none; min-width:76px; min-height:42px; border-radius:12px; white-space:nowrap; background:#156144; color:#fff; border-color:#156144; }
 .question-form .knowledge-primary:hover:not(:disabled) { background:#104d36; border-color:#104d36; }
 .bp-grid a:not(.bp-control) { color:#156144; text-decoration:none; }
-.bp-grid .workbench-hero a { color:#154d36; }
 .bp-grid .knowledge-heading a { color:inherit; }
 .bp-grid a:hover { text-decoration:none; }
 .el-button--primary { --el-button-bg-color:#156144; --el-button-border-color:#156144; }
@@ -171,6 +179,10 @@
 .flight-pill:active { transform:scale(.97); }
 .flight-pill.is-primary { background:#156144; border-color:#156144; color:#fff; }
 .flight-pill.is-primary:hover { background:#1d7a56; }
+a.flight-pill { text-decoration:none; }
+.alert-record-actions { display:grid; justify-items:start; align-content:center; gap:4px; min-width:0; }
+.alert-record-actions a { display:inline-flex; align-items:center; min-height:28px; color:#146444; font-size:.77rem; overflow-wrap:anywhere; }
+@media(max-width:720px){.alert-record-actions a,a.flight-pill { min-height:44px }}
 .flight-pill[aria-pressed="true"] { background:#fef3c7; border-color:#e5b961; color:#854d0e; }
 .ndvi-compare { padding:14px; margin-bottom:12px; overflow-x:auto; }
 .ndvi-compare h2 { margin:0; }
@@ -193,15 +205,16 @@
 .field-live-panel dd { margin:3px 0 0; font-weight:650; }
 .field-live-links { display:flex; flex-wrap:wrap; gap:6px; }
 .field-live-links a, .field-live-links button { display:inline-flex; align-items:center; padding:4px 9px; min-height:26px; border:1px solid #a5c7b3; border-radius:999px; color:#14543d; background:#edf7f0; font:inherit; font-size:.78rem; cursor:pointer; }
-.agronomy-experts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:auto 0; padding:8px 0; }
-.agronomy-experts article { display:grid; gap:8px; padding:12px; border:1px solid #e0ebe4; border-radius:16px; background:#fff; }
+.agronomy-experts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; max-width:860px; margin:0 auto; }
+.agronomy-experts article { display:grid; align-content:start; gap:6px; min-width:0; padding:10px; border:1px solid #e0ebe4; border-radius:12px; background:#fff; }
 .agronomy-experts article header { display:flex; align-items:center; gap:8px; }
 .agronomy-experts article h2 { font-size:1rem; margin:0; }
-.agronomy-experts header span { display:grid; place-items:center; width:32px; height:32px; padding:7px; border-radius:9px; background:#e7f2eb; color:#155b3f; }
+.agronomy-experts header span { display:grid; place-items:center; width:26px; height:26px; padding:5px; border-radius:8px; background:#e7f2eb; color:#155b3f; }
 .agronomy-experts [data-tone="blue"] header span { background:#edf3f9; color:#285d81; }
 .agronomy-experts [data-tone="amber"] header span { background:#fff2dc; color:#85490a; }
-.agronomy-experts [data-tone="violet"] header span { background:#f0eafa; color:#64458d; }
+.agronomy-experts [data-tone="violet"] header span { background:var(--simulation-bg); color:var(--simulation-ink); }
 .agronomy-experts button { min-height:32px; padding:5px 8px; text-align:left; color:#18543e; background:#f4f8f5; border:1px solid #e7eee9; border-radius:8px; cursor:pointer; transition:transform .14s; }
+.agronomy-experts button span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .agronomy-experts button:active,.field-live-links button:active { transform:scale(.98); }
 @media(max-width:620px) {
   .agronomy-experts { grid-template-columns:1fr; }
@@ -229,11 +242,6 @@
 .connection-facts dd .el-button { margin-left:0; }
 .simulator-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
 .simulator-actions .el-button + .el-button { margin:0; }
-.copilot-shortcuts { min-width:0; display:flex; flex-wrap:nowrap; gap:6px; padding:7px 14px 3px; overflow-x:auto;
-  scrollbar-width:thin; scrollbar-color:#c9ded1 transparent; }
-.copilot-shortcuts button { flex:none; min-height:24px; border:1px solid #dcece2; background:#f3f8f5; color:#156144; padding:7px 10px; border-radius:999px; font:inherit; font-size:.8rem; cursor:pointer; }
-@media (pointer:coarse) { .copilot-shortcuts button { min-height:44px; } }
-@media (prefers-reduced-motion:no-preference) {
-  .copilot-shortcuts button { transition:transform 140ms ease; }
-  .copilot-shortcuts button:active:not(:disabled) { transform:scale(.97); }
-}
+
+.device-workbench .iot-table { font-variant-numeric:tabular-nums; }
+.device-workbench .iot-table time { white-space:nowrap; }

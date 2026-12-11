@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
-import { Aim, Box, Close, FirstAidKit, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
+import { Aim, Box, Close, FirstAidKit, Grid, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
@@ -8,6 +8,8 @@ import { basemapName, imagery, labels, labelLayer, street, streetLabels } from '
 import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, getMapMetrics, lookupRegion, searchPlaces, updateEvent, updateField } from '../api/fields'
 import { getDeviceMap } from '../api/iot'
 import { getPestMap, getPestSpread, getPestStress, pestError } from '../api/pest'
+import { latestPrescription, levels, levelNames, palettes } from '../api/prescriptions'
+import { prescriptionOverlay } from '../composables/prescriptionOverlay'
 import { addPestSpread, addPestStressMarkers } from '../composables/pestRiskLayers'
 import { addPestMarkers } from '../composables/pestMapMarkers'
 import { useAuthStore } from '../stores/auth'
@@ -34,10 +36,10 @@ const orbDock = ref(null), orbTrigger = ref(null), toolsOpen = ref(false)
 const panelTop = ref(80), showLabels = ref(true)
 const basemap=ref('satellite'), mobileList=ref(true)
 const query = ref(''), results = ref([]), searching = ref(false), searchMessage = ref('')
-const center = ref(null), region = ref(''), regionMessage = ref('')
+const center = ref(null), region = ref('')
 let mapResizeObserver, regionTimer, regionRequest = 0, regionKey
 const { locatePosition, positionMessage, positionPending } = useMapPosition(() => map)
-const hasActiveLayers = computed(() => deviceLayer.value || pestLayer.value || theme.value !== 'standard' || props.dark || !showLabels.value)
+const hasActiveLayers = computed(() => deviceLayer.value || pestLayer.value || prescriptionLayer.value || theme.value !== 'standard' || props.dark || !showLabels.value)
 
 function toggleTools() {
   toolsOpen.value = !toolsOpen.value
@@ -78,20 +80,15 @@ function updateRegion() {
   if (key === regionKey) return
   regionKey = key
   region.value = ''
-  regionMessage.value = ''
   const request = ++regionRequest
   clearTimeout(regionTimer)
   regionTimer = setTimeout(async () => {
     try {
-      const place = await lookupRegion(Number(lng.toFixed(2)), Number(lat.toFixed(2)))
-      if (request === regionRequest) region.value = place?.label || ''
-    } catch (error) {
+      const {data:place} = await lookupRegion(Number(lng.toFixed(2)), Number(lat.toFixed(2)))
       if (request === regionRequest) {
-        regionKey = null
-        region.value = ''
-        regionMessage.value = error.response?.status===429?'区域定位已限流，请稍后再试。':'区域定位暂不可用。'
+        region.value = place?.label || ''
       }
-    }
+    } catch { /* Keep the coordinates visible when the region lookup fails. */ }
   }, 800)
 }
 
@@ -161,6 +158,11 @@ const keyword = ref('')
 const stageFilter = ref(''), alertsOnly = ref(false)
 const page = ref(0)
 const selected = ref(null)
+const prescriptionLayer = ref(false)
+const fieldPrescription = ref(null), prescriptionNotice = ref('')
+let zonesOverlay
+const showPrescription = computed(() => mapReady.value && prescriptionLayer.value && !drawing.value && !fieldForm.value
+  && fieldPrescription.value?.fieldId===selected.value?.id && fieldPrescription.value?.zones?.features?.length)
 const events = ref([])
 const eventTotal = ref(0)
 const eventPage = ref(0)
@@ -252,6 +254,7 @@ function applyTheme() {
   map.setPaintProperty('field-selected','fill-opacity',theme.value==='standard'?0.39:0)
 }
 async function moveHover(event) {
+  if (zonesOverlay?.hit(event.point)) { hover.value=null; return }
   if(drawing.value||fieldForm.value||devicePopup?.isOpen()||openPestPopups.size||pointerOverPopup||event.originalEvent?.pointerType==='touch') return
   const id=event.features?.[0]?.properties.id
   if(!id) return
@@ -397,8 +400,8 @@ onMounted(() => {
     addMetricScale(map)
     map.on('move', updateCenter)
     map.on('moveend', updateRegion)
-    map.on('click', () => closeTools())
-    map.on('dragstart', () => closeTools())
+    map.on('click', event => { closeTools(); if(!zonesOverlay?.hit(event.point)) zonesOverlay?.close() })
+    map.on('dragstart', () => { closeTools(); zonesOverlay?.close() })
     mapResizeObserver = new ResizeObserver(() => map.resize())
     mapResizeObserver.observe(mapElement.value)
     document.addEventListener('pointerdown', dismissTools, true)
@@ -411,8 +414,18 @@ onMounted(() => {
         return activePolygon
       } },
     } })
+    // MapLibre 4 requires a constant dash pattern. Keep Draw's active and inactive appearances.
+    draw.options.styles=draw.options.styles.flatMap(style=>{
+      if(!style.id.startsWith('gl-draw-lines.') || style.paint?.['line-dasharray']?.[0]!=='case')return [style]
+      return [
+        {...style,filter:['all',style.filter,['==','active','true']],
+          paint:{...style.paint,'line-dasharray':[0.2,2]}},
+        {...style,id:style.id+'-solid',filter:['all',style.filter,['!=','active','true']],
+          paint:{...style.paint,'line-dasharray':[2,0]}},
+      ]
+    })
     map.addControl(draw, 'top-right')
-    map.on('load', () => {
+    map.once('style.load', () => {
       map.addSource('fields', { type: 'geojson', data: fieldCollection() })
       const transition={duration:matchMedia('(prefers-reduced-motion: reduce)').matches?0:220}
       for (const [key,{legend}] of Object.entries(themes)) {
@@ -428,6 +441,7 @@ onMounted(() => {
         paint: { 'fill-color': '#ffe77d', 'fill-opacity': 0.39, 'fill-opacity-transition':transition } })
       map.addLayer({ id: 'field-selected-line', type: 'line', source: 'fields', filter: selectedFilter(),
         paint: { 'line-color': '#ffe77d', 'line-width': 3 } })
+      zonesOverlay=prescriptionOverlay(map)
       map.addSource('field-labels',{type:'geojson',data:{type:'FeatureCollection',features:[]}})
       map.addLayer({id:'field-labels',type:'symbol',source:'field-labels',
         layout:{'icon-image':['get','label'],'icon-padding':3,'icon-anchor':'center'}})
@@ -439,7 +453,7 @@ onMounted(() => {
         hover.value=null
       })
       map.on('click', 'field-fill', event => {
-        if (drawing.value || fieldForm.value || (map.getLayer('pest-spread-fill') &&
+        if (drawing.value || fieldForm.value || zonesOverlay?.hit(event.point) || (map.getLayer('pest-spread-fill') &&
           map.queryRenderedFeatures(event.point, { layers: ['pest-spread-fill'] }).length)) return
         const row = fields.mapRows.find(field => field.id === event.features?.[0]?.properties.id)
         if (row) selectField(row, false)
@@ -519,6 +533,23 @@ watch(listTotal,total=>{
   if (isFiltered.value) page.value=Math.min(page.value,Math.max(0,Math.ceil(total/20)-1))
 })
 watch([mapReady, deviceLayer, drawing, fieldForm, () => selected.value?.id], loadDevices)
+watch([()=>selected.value?.id,prescriptionLayer],async ([field],_,cleanup)=>{
+  fieldPrescription.value=null
+  prescriptionNotice.value=''
+  if(!field)return
+  const request=new AbortController()
+  cleanup(()=>request.abort())
+  try {
+    const data=await latestPrescription(field,request.signal)
+    if(!request.signal.aborted){
+      fieldPrescription.value=data
+      if(!data?.zones?.features?.length)prescriptionNotice.value='此地块暂无可叠加的处方。'
+    }
+  } catch {
+    if(!request.signal.aborted)prescriptionNotice.value='暂时无法读取最新处方。'
+  }
+},{immediate:true})
+watch([showPrescription,fieldPrescription],()=>zonesOverlay?.update(showPrescription.value?fieldPrescription.value:null))
 watch([mapReady, pestLayer, drawing, fieldForm, () => selected.value?.id], async () => {
   const version = ++pestRequest
   pestMarkers.forEach(marker => marker.remove())
@@ -984,7 +1015,7 @@ async function saveEvent(values) {
 <template>
   <div class="command-map" :class="{ 'is-dark': dark }">
     <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}"
-      :class="{ 'field-device-layer': deviceLayer, 'has-detail':selected, 'has-mobile-list':mobileList&&!selected }"
+      :class="{ 'field-device-layer': deviceLayer, 'has-detail':selected, 'has-mobile-list':mobileList&&!selected, 'has-tools':toolsOpen }"
       aria-label="地块地图" @pointerover="mapPointerOver">
         <div ref="mapElement" class="map-canvas"></div>
         <div ref="orbDock" class="map-orb-dock">
@@ -1005,7 +1036,7 @@ async function saveEvent(values) {
           <button v-if="canDelete" class="map-primary map-orb-draw" type="button" :disabled="!canDraw" @click="startDrawing">
             <Plus aria-hidden="true" /> 绘制地块
           </button>
-          <button v-if="!selected" class="map-primary map-mobile-list-toggle" type="button" :aria-expanded="mobileList"
+          <button v-if="!selected && !toolsOpen" class="map-primary map-mobile-list-toggle" type="button" :aria-expanded="mobileList"
             @click="mobileList=!mobileList">{{ mobileList?'收起地块':'查看地块' }}</button>
           <Transition name="map-orb-pop">
             <section v-if="toolsOpen" id="map-toolbox-panel" class="map-orb-panel" role="group" aria-label="地图工具">
@@ -1024,14 +1055,18 @@ async function saveEvent(values) {
                     @click="jumpToPlace(place.longitude, place.latitude)">{{ place.label }}</button>
                 </div>
               </form>
+              <p v-if="searchMessage" class="map-search-message" role="status">{{ searchMessage }}</p>
               <div class="map-orb-section">
                 <span class="map-orb-label">图层与定位</span>
                 <small v-if="spreadNotice" role="status" class="pest-spread-notice">{{ spreadNotice }}</small>
+                <small v-if="prescriptionLayer && prescriptionNotice" role="status" class="pest-spread-notice">{{ prescriptionNotice }}</small>
                 <div class="map-orb-grid">
                   <button type="button" :aria-pressed="deviceLayer" :disabled="!mapReady || drawing || fieldForm"
                     @click="deviceLayer = !deviceLayer"><Box aria-hidden="true" /> 设备图层</button>
                   <button type="button" :aria-pressed="pestLayer" :disabled="!mapReady || drawing || fieldForm"
                     @click="pestLayer = !pestLayer"><FirstAidKit aria-hidden="true" /> 病虫害图层</button>
+                  <button type="button" :aria-pressed="prescriptionLayer" :disabled="!mapReady || drawing || fieldForm || !selected"
+                    @click="prescriptionLayer = !prescriptionLayer"><Grid aria-hidden="true" /> 处方分区</button>
                   <button v-if="pestLayer" type="button" :aria-pressed="spreadLayer" :disabled="!mapReady || drawing || fieldForm"
                     @click="spreadLayer = !spreadLayer"><MapLocation aria-hidden="true" /> 风向传播扇区</button>
                   <button type="button" :disabled="!mapReady" :aria-pressed="showLabels" @click="showLabels = !showLabels">
@@ -1065,7 +1100,7 @@ async function saveEvent(values) {
           v-model:keyword="keyword" v-model:stage="stageFilter" v-model:alerts-only="alertsOnly"
           @update:page="changePage" @select="selectField" @draw="startDrawing" />
         <div class="map-bottom-stack">
-        <p v-if="positionMessage || searchMessage || regionMessage" class="map-position-message" role="status">{{ searchMessage || positionMessage || regionMessage }}</p>
+        <p v-if="positionMessage" class="map-position-message" role="status">{{ positionMessage }}</p>
         <div v-if="deviceLoading || deviceNotice || deviceError" class="field-device-tools">
           <span v-if="deviceLoading" role="status">正在读取设备…</span>
           <span v-else-if="deviceNotice" role="status">{{ deviceNotice }}</span>
@@ -1083,9 +1118,12 @@ async function saveEvent(values) {
           <span v-if="theme==='moisture'">按当前生育期评估</span>
           <span v-if="theme==='moisture'||theme==='ndvi'">浅色表示采样过期或时效未知</span>
           <span v-if="selected"><i style="background:#ffe77d"></i>已选中</span>
+          <template v-if="showPrescription">
+            <span v-for="(level,i) in levels" :key="level"><i :style="{background:palettes[fieldPrescription.mapType][i]}"></i>{{ levelNames[fieldPrescription.mapType][level] }}</span>
+          </template>
           <template v-if="deviceLayer">
             <span><i style="background:#087754"></i>在线设备</span><span><i style="background:#475467"></i>离线设备</span>
-            <span><i style="background:#702aca"></i>在线模拟</span>
+            <span><i style="background:var(--simulation-marker)"></i>在线模拟</span>
           </template>
           <template v-if="pestLayer">
             <span><i style="background:#dc2626"></i>病害</span><span><i style="background:#d97706"></i>虫害</span>
@@ -1094,8 +1132,8 @@ async function saveEvent(values) {
           </template>
         </div>
         <div class="map-caption map-region">
-          <span class="map-dot"></span><span>{{ region || (basemap==='street'?'矢量底图':basemapName) }}</span>
-          <span v-if="center">{{ center.lng.toFixed(5) }}, {{ center.lat.toFixed(5) }}</span>
+          <span class="map-dot"></span><span v-if="region || !center" class="map-region-label" :title="region">{{ region || (basemap==='street'?'矢量底图':basemapName) }}</span>
+          <span v-if="center" class="map-region-coords">{{ center.lng.toFixed(5) }}, {{ center.lat.toFixed(5) }}</span>
         </div>
         </div>
         <div v-if="drawing" class="map-notice drawing-notice" role="status">
@@ -1105,7 +1143,7 @@ async function saveEvent(values) {
           <button type="button" @click="finishDrawing">{{ adjusting?'完成微调':'完成绘制' }}</button>
           <button type="button" @click="cancelDrawing">取消绘制</button>
         </div>
-        <FieldDetail @copilot="emit('copilot',$event)" :field="selected" :events="events" :total="eventTotal" :page="eventPage"
+        <FieldDetail @copilot="emit('copilot',$event)" :field="selected" :prescription="fieldPrescription" :events="events" :total="eventTotal" :page="eventPage"
           :loading="eventsLoading" :error="eventLoadError" @close="closeDetails" @edit="editField"
           @add-event="openEventForm()" @edit-event="openEventForm" @delete-event="removeEvent" @delete="removeField"
           :can-write="canWrite" :can-delete="canDelete" @change-page="loadEventPage" />
@@ -1184,6 +1222,7 @@ async function saveEvent(values) {
 .map-orb-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; }
 .map-search { position:relative; display:flex; gap:6px; width:100%; min-width:0; }
 .map-search > button[type=submit] { flex:0 0 38px; padding:0; }
+.map-search-message { margin:0; color:var(--command-ink); font-size:.8rem; }
 .map-search-results {
   position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:3;
   display:grid; gap:4px; max-height:200px; overflow-y:auto; padding:6px;
@@ -1204,9 +1243,10 @@ async function saveEvent(values) {
   transition:opacity 180ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .map-orb-pop-enter-from, .map-orb-pop-leave-to { opacity:0; transform:translateY(-6px) scale(0.94); }
-.map-region { gap:6px; font-variant-numeric:tabular-nums; white-space:nowrap; max-width:calc(100% - 36px); }
-.map-region span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; }
-.map-region a { color:inherit; font-size:.68rem; }
+.map-region { gap:6px; font-variant-numeric:tabular-nums; white-space:nowrap; max-width:100%; }
+.map-region .map-dot { flex:none; }
+.map-region-label { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.map-region-coords { flex-shrink:0; white-space:nowrap; overflow:visible; }
 .map-position-message { margin:0; padding:8px 12px; border-radius:12px; background:var(--command-frost); color:var(--command-ink); }
 .command-map .map-key { flex-wrap:wrap; border-radius:14px; gap:6px 12px; }
 .command-map .map-key i { flex:none; margin-inline-end:4px; border:1px solid var(--command-line); }

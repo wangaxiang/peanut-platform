@@ -78,7 +78,7 @@ function submit() {
 
 <template>
   <el-dialog :model-value="modelValue" :title="field ? '编辑地块' : '登记地块'"
-    width="min(480px, calc(100vw - 32px))" :close-on-click-modal="false"
+    width="min(620px, calc(100vw - 32px))" align-center :close-on-click-modal="false"
     :close-on-press-escape="!saving" :show-close="!saving" append-to-body
     @update:model-value="emit('update:modelValue', $event)">
     <form class="dialog-form" @submit.prevent="submit">

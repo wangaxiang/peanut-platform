@@ -14,7 +14,10 @@
   --botanical-canvas: #f4f7f5;
   --botanical-card: #fff;
   --botanical-line: #e5ece8;
-  --botanical-purple: #7c3aed;
+  --simulation-ink: #595265;
+  --simulation-bg: #f5f4f7;
+  --simulation-line: #e1dde7;
+  --simulation-marker: #786b89;
   --botanical-ink: #17332a;
   --botanical-muted: #52655d;
   --botanical-radius: 16px;
@@ -33,7 +36,7 @@
   --command-ink: #153b2a;
   --command-muted: #456253;
   --command-top-height: 64px;
-  --panel-shadow: 0 10px 30px #1539260a;
+  --panel-shadow: 0 4px 16px rgba(18, 56, 38, 0.05);
   --table-cell-padding: 10px 12px;
 }
 *, *::before, *::after { box-sizing: border-box; }

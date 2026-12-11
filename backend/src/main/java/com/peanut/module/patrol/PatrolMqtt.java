@@ -11,6 +11,7 @@ import java.util.Set;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.peanut.module.iot.TelemetryMqtt;
+import com.peanut.module.irrigation.IrrigationProtocol;
 import org.eclipse.paho.client.mqttv3.MqttCallback;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
@@ -21,13 +22,16 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PreDestroy;
 
 @Component
-class PatrolMqtt implements MqttCallback {
+public class PatrolMqtt implements MqttCallback {
+    public record PrescriptionReceipt(String serial, JsonNode payload) {}
+    public record IrrigationReceipt(String serial, JsonNode payload) {}
     private static final Logger LOG = LoggerFactory.getLogger(PatrolMqtt.class);
     private final MqttClient client;
     private final int qos;
@@ -35,6 +39,7 @@ class PatrolMqtt implements MqttCallback {
     private final PatrolRepository repository;
     private final PatrolDeviceService devices;
     private final TelemetryMqtt telemetry;
+    private final ApplicationEventPublisher events;
     private final Path imageDirectory;
     private final Set<String> subscriptions = new HashSet<>();
     private final MqttConnectOptions options = new MqttConnectOptions();
@@ -42,13 +47,15 @@ class PatrolMqtt implements MqttCallback {
     PatrolMqtt(@Value("${mqtt.broker-url}") String broker, @Value("${mqtt.client-id}") String id,
             @Value("${mqtt.qos}") int qos, @Value("${mqtt.username:}") String user,
             @Value("${mqtt.password:}") String password, @Value("${patrol.image-directory}") String imageDirectory,
-            ObjectMapper json, PatrolRepository repository, PatrolDeviceService devices, TelemetryMqtt telemetry)
+            ObjectMapper json, PatrolRepository repository, PatrolDeviceService devices, TelemetryMqtt telemetry,
+            ApplicationEventPublisher events)
             throws MqttException {
         this.qos = qos;
         this.json = json;
         this.repository = repository;
         this.devices = devices;
         this.telemetry = telemetry;
+        this.events = events;
         this.imageDirectory = Path.of(imageDirectory).toAbsolutePath().normalize();
         client = new MqttClient(broker, id, new MemoryPersistence());
         client.setTimeToWait(4000);
@@ -72,20 +79,38 @@ class PatrolMqtt implements MqttCallback {
             subscribe("sensor/+/data");
             subscribe("iot/+/telemetry");
             subscribe("iot/+/status");
+            subscribe("prescription/+/status",1);
+            subscribe(IrrigationProtocol.STATUS_TOPIC,1);
         } catch (MqttException e) {
             LOG.warn("MQTT patrol subscriptions unavailable ({})", e.getReasonCode());
         }
     }
 
     private void subscribe(String topic) throws MqttException {
+        subscribe(topic,qos);
+    }
+
+    private void subscribe(String topic,int level) throws MqttException {
         if (!subscriptions.contains(topic)) {
-            client.subscribe(topic, qos);
+            client.subscribe(topic, level);
             subscriptions.add(topic);
         }
     }
 
     boolean connected() {
         return client.isConnected();
+    }
+
+    public void publishPrescription(String serial,JsonNode data)
+            throws MqttException, com.fasterxml.jackson.core.JsonProcessingException {
+        if (!serial.matches(PatrolDeviceService.SERIAL)) throw new IllegalArgumentException("Invalid execution device serial");
+        client.publish("prescription/"+serial+"/cmd",json.writeValueAsBytes(data),1,false);
+    }
+
+    public void publishIrrigation(String serial, JsonNode data)
+            throws MqttException, com.fasterxml.jackson.core.JsonProcessingException {
+        if (!serial.matches(IrrigationProtocol.SERIAL)) throw new IllegalArgumentException("Invalid irrigation device serial");
+        client.publish("irrigation/" + serial + "/cmd", json.writeValueAsBytes(data), 1, false);
     }
 
     void publish(PatrolTask task, String serial, long flightId) throws Exception {
@@ -109,6 +134,14 @@ class PatrolMqtt implements MqttCallback {
         }
         String[] parts = topic.split("/");
         if (data == null || parts.length != 3 || !parts[1].matches(PatrolDeviceService.SERIAL)) {
+            return;
+        }
+        if ("irrigation".equals(parts[0])) {
+            if ("status".equals(parts[2]) && data.isObject()) events.publishEvent(new IrrigationReceipt(parts[1], data));
+            return;
+        }
+        if ("prescription".equals(parts[0])) {
+            if ("status".equals(parts[2]) && data.isObject()) events.publishEvent(new PrescriptionReceipt(parts[1],data));
             return;
         }
         if ("iot".equals(parts[0]) || "sensor".equals(parts[0])) {

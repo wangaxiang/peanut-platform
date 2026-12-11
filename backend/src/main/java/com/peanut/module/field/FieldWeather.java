@@ -78,6 +78,16 @@ public class FieldWeather {
                 .query(Double.class).optional().orElse(null);
     }
 
+    public record StationWeather(Double windMs, Double rainfallMm) {}
+
+    public StationWeather stationWeather(long id) {
+        Instant now=clock.instant();
+        var localRain=stationMetric(id,now,"rainfall_mm");
+        var remote=remote(id,now);
+        return new StationWeather(stationMetric(id,now,"wind_speed_m_s"),
+                localRain!=null ? localRain : fresh(remote,now) ? remote.rainMm() : null);
+    }
+
     public Forecast daily(long id,String stage,Double relativeFcPct) {
         Instant now=clock.instant();
         Cache remote=remote(id,now);
@@ -92,6 +102,17 @@ public class FieldWeather {
         var rain = fresh(remote,now) ? remote.rainMm() : null;
         return new Forecast(days,tips(days,stage,relativeFcPct),remote.fetchedAt(),cached(remote,now),
                 flightConditions(todayForecast,wind,rain),assessSpray(todayForecast,wind,rain));
+    }
+
+    public Double maxPrecipitationProbability48h(long id) {
+        Instant now=clock.instant();
+        return maxPrecipitationProbability48h(remote(id,now).hours(),LocalDateTime.ofInstant(now,ZONE));
+    }
+
+    static Double maxPrecipitationProbability48h(List<Hour> hours,LocalDateTime now) {
+        LocalDateTime end=now.plusHours(48);
+        return values(hours.stream().filter(hour -> hour.time().isAfter(now) && !hour.time().isAfter(end)).toList(),
+                Hour::probability).filter(value -> value>=0 && value<=100).max().stream().boxed().findFirst().orElse(null);
     }
 
     public record SprayWindow(String status, Double windKmh, Double rainProbabilityPct, Double forecastRainMm,

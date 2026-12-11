@@ -1,6 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Location, MapLocation, Menu, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Guide, Location, MapLocation, Menu, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
 import { alertStats, iotSession, resetIotSession } from './api/iot'
@@ -20,6 +20,7 @@ const tabs = [
   { href: '#/fields', title: '农田一张图', component: MapView },
   { href: '#/patrol/overview', title: '巡田与物联网' },
   { href: '#/pest', title: '病虫害防控', component: defineAsyncComponent(() => import('./views/PestWorkbench.vue')) },
+  { href: '#/operations', title: '精准作业', component: defineAsyncComponent(() => import('./views/OperationsWorkbench.vue')) },
   { href: '#/knowledge', title: '知识问答', component: defineAsyncComponent(() => import('./views/KnowledgeChat.vue')) },
   { href: '#/knowledge/chunks', title: '知识库管理', component: defineAsyncComponent(() => import('./views/ChunkAdmin.vue')) },
 ]
@@ -43,6 +44,8 @@ const selectedField = ref('')
 const fieldChoices = ref([])
 const copilotField = computed(() => fieldChoices.value.find(field => field.id === selectedField.value))
 const copilotDraft = ref(null)
+const activePage = ref(null)
+const copilotPagePrompt = ref('')
 const drawerField = computed(()=>copilotDraft.value
   ? fieldChoices.value.find(field=>field.id===copilotDraft.value.fieldId)??copilotDraft.value.field
   : copilotField.value)
@@ -50,13 +53,14 @@ const weather = ref(null)
 const weatherField = computed(() => copilotField.value ?? fieldChoices.value[0])
 const alertCount = ref(null)
 const drawer = ref(null)
+const copilotOpen = ref(false)
 const copilotButton = ref(null)
 const iotAccessPanel = ref(null)
 let returnFocus
 let drawerCloseTimer
 let headerRequest = 0
 
-const icons = [Location, DataBoard, FirstAidKit, ChatDotRound, Document]
+const icons = [Location, DataBoard, FirstAidKit, Guide, ChatDotRound, Document]
 async function initialize() {
   bootError.value = ''
   try {
@@ -124,13 +128,23 @@ function fieldDeleted(id) {
   fieldChoices.value = fieldChoices.value.filter(field => field.id !== id)
   if (selectedField.value === id) selectedField.value = ''
 }
-function chooseField() {
-  if (!patrolPage.value && current.value.component === MapView) {
-    const params = new URLSearchParams(location.hash.split('?')[1])
-    for (const key of ['fieldId', 'lng', 'lat']) params.delete(key)
-    if (selectedField.value) params.set('fieldId', selectedField.value)
-    window.location.hash = '#/fields' + (params.size ? '?' + params : '')
+async function chooseField(id) {
+  if ((id ?? '') === selectedField.value) return
+  const route = hash.value
+  if (await activePage.value?.canChangeField?.() === false || route !== hash.value) return
+  selectedField.value = id ?? ''
+  const [path,query]=route.split('?')
+  const stale = {
+    '#/fields': ['lng','lat'],
+    '#/operations': ['prescriptionId','fromPrescriptionId','flightId','create','targetPestCode','mapType'],
+    '#/pest': ['detectionId','lat','lng','capture'],
+    '#/patrol/analytics': ['alertId','deviceId','serial'],
+    '#/patrol/devices': ['deviceId','tab'],
+    '#/patrol/missions': ['flightId','ndvi','draft'],
   }
+  const changes=Object.fromEntries((stale[path] ?? []).map(key=>[key,null]))
+  if (path==='#/patrol/analytics' && new URLSearchParams(query).has('alertId')) changes.view='alerts'
+  replaceHashParams({...changes,fieldId:id || null})
 }
 function openCopilot() {
   if (drawer.value?.open) {
@@ -140,6 +154,7 @@ function openCopilot() {
   if (!drawer.value) return
   returnFocus = document.activeElement
   drawer.value.showModal()
+  copilotOpen.value=true
 }
 function openPestCopilot({ field, fieldId, prompt }) {
   const id=field?.id??fieldId??null
@@ -148,6 +163,7 @@ function openPestCopilot({ field, fieldId, prompt }) {
 }
 function openGlobalCopilot() {
   copilotDraft.value=null
+  copilotPagePrompt.value=activePage.value?.copilotPrompt?.() ?? ''
   openCopilot()
 }
 function closeCopilot() {
@@ -164,6 +180,7 @@ function closeCopilot() {
   }, 160)
 }
 function restoreFocus() {
+  copilotOpen.value=false
   clearTimeout(drawerCloseTimer)
   drawer.value?.classList.remove('leaving')
   const target = returnFocus?.isConnected && returnFocus !== document.body ? returnFocus : copilotButton.value
@@ -210,7 +227,12 @@ function compatibleRoute(value) {
   const ndvi = /^#\/patrol\/ndvi\/(\d+)$/.exec(path)
   const sensor = /^#\/sensors\/([A-Za-z0-9_-]{1,64})$/.exec(path)
   let target = path
-  if (device) {
+  if (path === '#/prescriptions') {
+    target = '#/operations'
+  } else if (path === '#/irrigation') {
+    target = '#/operations'
+    params.set('tab', 'irrigation')
+  } else if (device) {
     target = '#/patrol/devices'
     params.set('deviceId', device[1])
   } else if (path === '#/patrol/simulator') {
@@ -300,12 +322,14 @@ onBeforeUnmount(() => {
       <header class="bp-top">
         <span class="bp-breadcrumb">{{ current.title }}<template v-if="patrolPage"> / {{ patrolPage.title }}</template></span>
         <div class="bp-controls">
-          <IotAccessPanel v-if="!auth.enabled" ref="iotAccessPanel" />
-          <el-select v-if="current.component===MapView" v-model="selectedField" class="bp-field-chooser" aria-label="全局地块"
+          <IotAccessPanel v-if="!auth.enabled" ref="iotAccessPanel" @changed="loadHeader" />
+          <el-select v-if="current.href!=='#/knowledge/chunks'" :model-value="selectedField" class="bp-field-chooser" aria-label="全局地块"
                      placeholder="全部地块" filterable :persistent="false" @change="chooseField">
             <el-option label="全部地块" value="" />
             <el-option v-for="field in fieldChoices" :key="field.id" :value="field.id" :label="field.name" />
           </el-select>
+          <a v-if="selectedField && current.component!==MapView && current.href!=='#/knowledge/chunks'" class="bp-control bp-field-map"
+             :href="'#/fields?fieldId='+selectedField" aria-label="在农田一张图定位此地块" title="在农田一张图定位此地块"><MapLocation aria-hidden="true" /></a>
           <WeatherCapsule :field="weatherField" :weather="weather" />
           <NotificationCapsule :field-id="selectedField || undefined" :count="alertCount" />
           <button ref="copilotButton" class="bp-control" type="button" aria-haspopup="dialog" @click="openGlobalCopilot">
@@ -318,15 +342,18 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
-      <div class="bp-grid" :class="{ 'is-map': current.component === MapView }">
-        <component v-if="patrolPage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPestCopilot" />
+      <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
+        <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPestCopilot" />
         <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :dark="dark"
                  @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
-                   :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" @update:field-id="selectedField = $event ?? ''" />
+                   :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" />
         <component v-else-if="current.href === '#/knowledge/chunks'" :is="current.component" :route="hash" />
         <component v-else-if="current.href === '#/pest'" :is="current.component" :route="hash"
                    :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot" />
+        <component v-else-if="current.href === '#/operations'" ref="activePage" :is="current.component" :route="hash"
+                   :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot"
+                   @update:field-id="selectedField = $event ?? ''" />
         <component v-else :is="current.component" />
       </div>
     </div>
@@ -337,7 +364,7 @@ onBeforeUnmount(() => {
         <div class="copilot-title"><h2 id="copilot-title">Agri-Copilot</h2><p>结合地块画像、实时监测与权威文献库提供精准农艺决策</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Copilot" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <CopilotConversation :field="drawerField" :route="patrolPage?.href ?? current.href" :draft="copilotDraft" />
+      <CopilotConversation :open="copilotOpen" :field="drawerField" :route="hash" :draft="copilotDraft" :page-prompt="copilotDraft ? undefined : copilotPagePrompt" />
     </dialog>
   </div>
 </template>

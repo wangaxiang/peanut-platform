@@ -12,12 +12,12 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 @Service
-class FieldOverview {
-    record Metrics(long fieldId, Double relativeFcPct, String moistureSource, OffsetDateTime moistureAt,
+public class FieldOverview {
+    public record Metrics(long fieldId, Double relativeFcPct, String moistureSource, OffsetDateTime moistureAt,
                    Double soilTempC, String soilTempSource, OffsetDateTime soilTempAt,
                    JsonNode ndviStats, OffsetDateTime ndviAt, boolean ndviSimulated, long onlineDeviceCount,
                    long activeAlertCount, long unclosedAlertCount, boolean moistureStale,
-                   boolean soilTempStale, boolean ndviStale) {
+                   boolean soilTempStale, boolean ndviStale, Double moistureVwc) {
         Double currentMoisture() {
             return !moistureStale && "real".equals(moistureSource) ? relativeFcPct : null;
         }
@@ -34,7 +34,7 @@ class FieldOverview {
         this.clock = clock;
     }
 
-    List<Metrics> metrics(List<Long> ids) {
+    public List<Metrics> metrics(List<Long> ids) {
         if (ids != null && ids.isEmpty()) return List.of();
         var query = jdbc.sql("""
                 SELECT f.id, f.field_capacity_vwc::double precision AS field_capacity_vwc, moisture.value AS moisture_vwc,
@@ -91,7 +91,7 @@ class FieldOverview {
                 rs.getBoolean("ndvi_simulated"),rs.getLong("online_count"), rs.getLong("active_count"), rs.getLong("unclosed_count"),
                 stale(rs.getObject("moisture_at",OffsetDateTime.class),cutoff),
                 stale(rs.getObject("soil_at",OffsetDateTime.class),cutoff),
-                stale(rs.getObject("ndvi_at",OffsetDateTime.class),cutoff))).list();
+                stale(rs.getObject("ndvi_at",OffsetDateTime.class),cutoff),rs.getObject("moisture_vwc",Double.class))).list();
     }
 
     private static boolean stale(OffsetDateTime sampledAt,Instant cutoff) {

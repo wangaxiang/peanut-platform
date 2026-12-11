@@ -2,32 +2,17 @@
   --pest-green: #156144;
   --pest-amber: #d97706;
   --pest-red: #dc2626;
-  --pest-purple: #6d28d9;
   color: var(--botanical-ink);
   font-variant-numeric: tabular-nums;
 }
-.pest-workbench { display: grid; gap: 14px; min-width: 0; width: 100%; padding: 4px 0 22px; }
+.pest-workbench { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; min-width: 0; max-width: 100%; width: 100%; padding: 4px 0 22px; }
 .pest-workbench h1, .pest-workbench h2, .pest-workbench h3, .pest-drawer h2, .pest-drawer h3 { margin: 0; }
 .pest-workbench h2, .pest-drawer h2 { font-size: 17px; letter-spacing: .01em; }
-.pest-hero.workbench-hero {
-  display: flex; justify-content: space-between; align-items: center; gap: 18px; flex-wrap: wrap;
-  min-height: 126px; padding: clamp(18px, 2.2vw, 34px); border-radius: 16px; border: 1px solid #1d6f50;
-  color: #fff; background: radial-gradient(ellipse at 92% 4%, #338965 0, transparent 55%), linear-gradient(118deg,#134a36,#156144);
-}
-.pest-hero h1 { font-size: clamp(24px, 2.4vw, 36px); line-height: 1.25; letter-spacing: -.025em; }
-.pest-hero p { margin: 0 0 8px; color: #d7eee1; font-size: 13px; }
-.pest-hero .el-button.pest-hero-primary { background: #f4fbf6; color: #14583e; border-color: #f4fbf6; font-weight: 700; }
-.pest-hero .el-button.pest-hero-sample { background: #eee7fa; color: #5b21b6; border-color: #eee7fa; }
-.pest-hero .el-button.pest-hero-clear { background: #ffffff13; color: #fff; border-color: #ffffff70; }
-.bp-grid .pest-hero a.pest-hero-map {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 11px;
-  border: 1px solid #ffffff70; border-radius: 8px; color: #fff; background: #ffffff13; font-weight: 650; font-size: 13px;
-}
-.pest-hero-map svg, .pest-detail-meta a svg, .pest-file > svg { width: 16px; height: 16px; }
+.pest-detail-meta a svg, .pest-file > svg { width: 16px; height: 16px; }
 .pest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .pest-actions .el-button + .el-button { margin-left: 0; }
-.pest-card { min-width: 0; padding: 18px; border: 1px solid var(--botanical-line); border-radius: 16px; background: white; box-shadow: 0 5px 16px #14382608; }
-.pest-kpis { display: grid; grid-template-columns: .85fr .85fr 1.25fr 1.25fr; gap: 12px; }
+.pest-card { min-width: 0; padding: 18px; border: 1px solid var(--botanical-line); border-radius: var(--botanical-radius); background: white; box-shadow: var(--panel-shadow); }
+.pest-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); grid-auto-rows:1fr; gap:12px; }
 .pest-kpis .pest-card { display: flex; align-items: flex-start; gap: 12px; min-height: 92px; padding: 15px; }
 .pest-kpis h2 { color: #465f54; font-size: 13px; margin-bottom: 5px; }
 .pest-kpis svg { width: 33px; height: 33px; flex: 0 0 33px; padding: 7px; border-radius: 10px; color: var(--pest-green); background: #e8f4ed; }
@@ -38,6 +23,7 @@
 .pest-structure-bar { height: 5px; min-width: 68px; overflow: hidden; border-radius: 8px; background: var(--pest-amber); }
 .pest-structure-bar span { display: block; width: var(--disease-share); height: 100%; background: var(--pest-red); }
 .pest-structure small { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.pest-count-note { margin-top:4px; color:var(--botanical-muted); }
 .pest-structure small span::before {
   display: inline-block; width: 6px; height: 6px; margin-inline-end: 4px; border-radius: 50%; background: var(--pest-red); content: '';
 }
@@ -57,8 +43,8 @@
 .pest-sampling-title .el-button.pest-model-badge[data-ready=true], .pest-badge.pest-model-badge[data-ready=true] {
   color: var(--pest-green); background: #e9f4ed; border-color: #c5dfcd;
 }
+.pest-model-dot { display:inline-block; width:6px; height:6px; margin-inline-end:6px; border-radius:50%; background:currentColor; }
 .pest-sampling section:focus-visible { outline: 2px solid var(--pest-green); outline-offset: 4px; border-radius: 6px; }
-.pest-label { color: #455f54; font-size: 13px; }
 .pest-upload .el-upload-dragger {
   display: grid; place-items: center; gap: 4px; min-height: 112px; padding: 12px; overflow-wrap: anywhere;
   color: #2e5c48; background: #f1f8f3; border: 1px dashed #8ab69b; border-radius: 13px;
@@ -74,10 +60,16 @@
 .pest-upload-guide .el-button { display: inline; color: #784506; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
 .pest-upload small, .pest-muted, .pest-location small { color: var(--botanical-muted); }
 .pest-location { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.pest-strategy { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:10px; }
+.pest-strategy .el-select { justify-self:end; width:min(100%,185px); }
 .pest-picker { overflow: hidden; border: 1px solid #dce9df; padding: 6px; border-radius: 12px; }
 .pest-picker .iot-location-canvas { height: 210px; min-height: 0; }
 .pest-picker p { margin: 7px 0 1px; font-size: 12px; }
-.pest-samples { padding-top: 15px; margin-top: 15px; border-top: 1px solid var(--botanical-line); }
+.pest-samples { padding-top: 8px; margin-top: 9px; border-top: 1px solid var(--botanical-line); }
+.pest-sample-toggle { display:flex; width:100%; align-items:center; justify-content:space-between; gap:8px; min-height:32px;
+  padding:0; border:0; background:none; color:inherit; font:inherit; font-size:.9rem; cursor:pointer; }
+.pest-sample-toggle svg { width:16px; height:16px; transition:transform 150ms ease; }
+.pest-sample-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
 .pest-sample-grid { display: grid; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pest-sample-grid button { display: flex; align-items: center; gap: 7px; text-align: left; min-height: 50px; min-width: 0; padding: 7px 9px; border: 1px solid #eadff6; border-radius: 11px; color: #42266e; background: #faf7fe; cursor: pointer; }
 .pest-sample-grid button[data-kind=insect] { color: #784510; background: #fff9ef; border-color: #f0e5cf; }
@@ -112,7 +104,7 @@
 .pest-box-list button.insect { border-color: #f1dcb8; background: #fff5e4; color: #7d490c; }
 .pest-box-list button.is-active { outline: 2px solid currentColor; outline-offset: 1px; }
 .pest-badge { display: inline-flex; align-items: center; border-radius: 999px; background: #eef6ef; color: #245840; padding: 3px 8px; font-size: 12px; font-weight: 650; white-space: nowrap; }
-.pest-badge.is-simulated { background: #f0e8fc; color: var(--pest-purple, #6d28d9); }
+.pest-badge.is-simulated { background:var(--simulation-bg); color:var(--simulation-ink); border-color:var(--simulation-line); }
 .pest-badge.is-revised { background: #e8f4ed; color: var(--pest-green); }
 .pest-badge.is-ignored { background: #eef0ef; color: #4d5853; }
 .pest-badge[data-severity=high] { color: #9f1919; background: #fff0ef; }
@@ -135,7 +127,15 @@
 .pest-filters label { display: grid; align-content: start; gap: 4px; min-width: 0; font-size: 13px; }
 .pest-date-filter { grid-column: span 2; }
 .pest-date-filter .el-date-editor { width: 100%; }
-.pest-ledger .el-table { width: 100%; }
+.pest-workbench > *, .pest-ledger, .pest-ledger-scroll { min-width: 0; max-width: 100%; }
+.pest-ledger-scroll { overflow-x:auto; }
+.pest-ledger .el-table { width:100%; min-width:766px; }
+.pest-ledger .el-table .cell { overflow-wrap: anywhere; }
+.pest-ledger .el-table .pest-time { white-space:nowrap; }
+.pest-ledger-actions { flex-wrap:nowrap; gap:5px; }
+.pest-ledger-actions .el-button { white-space:nowrap; }
+.pest-confidence { display:flex; align-items:center; flex-wrap:wrap; gap:3px 5px; }
+.pest-confidence > * { white-space:nowrap; }
 .pest-ledger .el-pagination { margin-top: 12px; justify-content: flex-end; }
 .pest-ledger .cell small { display: block; color: #52655d; }
 .pest-table-image { display: grid; grid-template-columns: 54px minmax(0,1fr); gap: 8px; align-items: center; }
@@ -215,7 +215,7 @@
   .pest-map-marker::after { inset: 8px; }
   .pest-map-popup-shell .maplibregl-popup-content { padding-top: 55px; }
   .pest-map-popup-shell .maplibregl-popup-close-button { width: 44px; height: 44px; }
-  .bp-grid .pest-hero a.pest-hero-map, .pest-detail-meta a { min-height: 44px; }
+  .pest-detail-meta a { min-height: 44px; }
   .pest-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -286,3 +286,5 @@
 @media (prefers-reduced-motion: reduce) {
   .pest-inspector-tools button, .pest-keyframes button, .pest-queue-item button, .pest-stress-marker::after { transition: none; animation: none; }
 }
+
+.pest-ledger-scroll .el-table { font-variant-numeric:tabular-nums; }

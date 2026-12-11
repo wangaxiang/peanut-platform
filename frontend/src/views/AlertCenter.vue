@@ -6,18 +6,23 @@ import { useStompClient } from '../composables/useStompClient'
 import { replaceHashParams } from '../composables/hashRoute'
 import { createMaintenance, getDevices } from '../api/devices'
 import { createEvent } from '../api/fields'
+import { alertPrescriptionLink } from '../api/prescriptions'
+import { alertIrrigationLink } from '../api/irrigation'
+import { useAuthStore } from '../stores/auth'
 import { streamQuestion } from '../api/knowledge'
 import AnswerContent from '../components/AnswerContent.vue'
 import FarmEventForm from '../components/FarmEventForm.vue'
 import { actOnAlert, alertStats, canEditIot, getAlert, getAlertRules, getAlerts, getDeviceTypes,
   getMetricDefinitions, iotFields, iotRole, isIotAdmin, toggleAlertRule } from '../api/iot'
 import { requestMessage } from '../api/patrol'
-import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import TelemetryChart from '../components/TelemetryChart.vue'
 import AlertRuleForm from '../components/AlertRuleForm.vue'
 
 const props=defineProps({fieldId:Number, embedded:Boolean})
 const emit=defineEmits(['copilot'])
+const auth=useAuthStore()
+const remedyLink = row => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role) ? alertPrescriptionLink(row) : undefined
+const irrigationLink = row => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role) ? alertIrrigationLink(row) : undefined
 const kinds={metric_threshold:'指标阈值',offline:'设备离线',low_battery:'设备低电量',low_signal:'设备低信号',
   data_timeout:'上报超时',fault:'设备故障',sensor_stuck:'传感器卡死',data_anomaly:'遥测异常'}
 const severities={info:'提示',warning:'警告',critical:'严重'}
@@ -357,31 +362,30 @@ onBeforeUnmount(()=>{
 
 <template>
   <main class="monitor-page iot-page alert-page">
-    <header v-if="!embedded" class="workbench-hero">
+    <header v-if="!embedded" class="bp-page-bar">
       <div><h1>阈值告警中心</h1><p>查看设备异常、处置记录与告警规则。</p></div>
-      <div class="iot-actions"><el-button @click="openRules">规则管理</el-button></div>
+      <div class="iot-actions"><el-button class="bp-page-action is-primary" @click="openRules">规则管理</el-button></div>
     </header>
     <dl class="alert-stats">
       <div class="monitor-panel"><dt>活动告警</dt><dd>{{ stats?.open ?? '—' }}</dd></div>
-      <div class="monitor-panel"><dt>严重告警</dt><dd class="alert-critical">{{ stats?.critical ?? '—' }}</dd></div>
+      <div class="monitor-panel"><dt>严重告警</dt><dd :class="{ 'alert-critical': stats?.critical > 0 }">{{ stats?.critical ?? '—' }}</dd></div>
     </dl>
     <section class="monitor-panel alert-board" aria-label="告警记录">
       <div class="alert-heading">
         <h2>告警记录</h2>
       </div>
-      <div class="alert-form-grid alert-filters" aria-label="筛选告警">
-        <label>地块<PatrolFieldSelect v-model="filters.fieldId" label="筛选地块" popper-class="alert-options" /></label>
+      <div class="alert-form-grid alert-filters bp-filterbar" aria-label="筛选告警">
         <label>设备<el-select class="botanical-select" :persistent="false" v-model="filters.deviceId" aria-label="筛选设备" placeholder="全部设备"><el-option :value="null" label="全部设备" /><el-option v-for="device in availableDevices" :key="device.id" :value="device.id" :label="device.deviceName" /></el-select></label>
         <label>告警类型<el-select class="botanical-select" :persistent="false" v-model="filters.kind" aria-label="告警类型" placeholder="全部类型"><el-option value="" label="全部类型" /><el-option v-for="(name,key) in kinds" :key="key" :value="key" :label="name" /></el-select></label>
         <label>严重级别<el-select class="botanical-select" :persistent="false" v-model="filters.severity" aria-label="严重级别" placeholder="全部级别"><el-option value="" label="全部级别" /><el-option v-for="(name,key) in severities" :key="key" :value="key" :label="name" /></el-select></label>
         <label>状态<el-select class="botanical-select" :persistent="false" v-model="filters.status" aria-label="状态" placeholder="全部状态"><el-option value="" label="全部状态" /><el-option value="open" label="活动告警" /><el-option v-for="(name,key) in statuses" :key="key" :value="key" :label="name" /></el-select></label>
-        <label>设备类型<el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="筛选设备类型">
+        <label>设备类型<el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="筛选设备类型" placeholder="全部类型">
           <el-option value="" label="全部设备类型" /><el-option v-for="type in types" :key="type.code" :value="type.code" :label="type.name" />
         </el-select></label>
         <label>开始时间（北京时间）<el-date-picker v-model="filters.start" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择开始时间" aria-label="开始时间（北京时间）" /></label>
         <label>结束时间（北京时间）<el-date-picker v-model="filters.end" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择结束时间" aria-label="结束时间（北京时间）" /></label>
       </div>
-      <div class="alert-actions">
+      <div class="alert-actions bp-filterbar alert-filter-actions">
         <ElCheckbox v-model="includeSimulated">包含模拟演示数据</ElCheckbox>
         <el-button @click="resetFilters">重置筛选</el-button>
         <ElTag v-if="includeSimulated" type="warning" role="status">当前告警包含模拟演示数据</ElTag>
@@ -411,7 +415,11 @@ onBeforeUnmount(()=>{
             <p v-if="row.threshold!==null">阈值 {{ number.format(row.threshold) }}</p>
           </div>
           <div><time :datetime="row.triggeredAt">{{ formatTime(row.triggeredAt) }}</time><p>{{ duration(row) }} · {{ row.handler ?? '待处理' }}</p></div>
-          <el-button :aria-label="'查看 '+row.title" @click="show(row.id)">详情</el-button>
+          <div class="alert-record-actions">
+            <el-button :aria-label="'查看 '+row.title" @click="show(row.id)">详情</el-button>
+            <a v-if="irrigationLink(row)" :href="irrigationLink(row)">去水肥控制补灌</a>
+            <a v-if="remedyLink(row)" :href="remedyLink(row)">去生成补救处方</a>
+          </div>
         </li>
         </TransitionGroup>
       </div>
@@ -443,6 +451,8 @@ onBeforeUnmount(()=>{
               {{ diagnosis ? '重新诊断' : 'AI 诊断与处置建议' }}
             </el-button>
             <el-button @click="emit('copilot',{fieldId:detail.alert.fieldId,prompt:diagnosisPrompt()})">在 Copilot 中分析</el-button>
+            <a v-if="irrigationLink(detail.alert)" :href="irrigationLink(detail.alert)">去水肥控制补灌</a>
+            <a v-if="remedyLink(detail.alert)" :href="remedyLink(detail.alert)">去生成补救处方</a>
             <template v-if="agronomyAlert&&detail.alert.fieldId">
               <el-button v-if="canEditIot" @click="openFarmEvent">记入地块农事</el-button>
               <a v-if="canEditIot" :href="'#/patrol/missions?fieldId='+detail.alert.fieldId+'&draft=1'">发起无人机巡田</a>
@@ -512,6 +522,7 @@ onBeforeUnmount(()=>{
 <style scoped>
 .alert-response { display: grid; gap: 12px; }
 .alert-response .alert-actions { flex-wrap: wrap; }
+.alert-filter-actions { gap:8px 16px; margin-top:6px; }
 .alert-diagnosis { padding: 14px; background: #f4f7f5; }
 .alert-diagnosis h3 { margin: 0 0 8px; }
 </style>

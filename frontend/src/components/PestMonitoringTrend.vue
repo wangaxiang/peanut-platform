@@ -34,6 +34,7 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 <template>
   <section class="pest-trend">
     <h2>近 14 天动态监测趋势图</h2>
+    <p v-if="trend?.includesSimulated" class="pest-muted">检出趋势与早预警包含演示记录</p>
     <div v-if="trend?.outbreakWarning?.active" class="pest-warning pest-outbreak" role="status">
       <strong>爆发趋势早预警</strong>
       <p>近 3 日 {{ trend.outbreakWarning.recentCount }} 条

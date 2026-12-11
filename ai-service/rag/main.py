@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ndvi_processor.api import router as ndvi_router
 from pest_detection.api import router as pest_router
+from prescription.api import router as prescription_router
 from rag.document_io import router as document_router
 
 log = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Peanut Knowledge Service", lifespan=lifespan)
 app.include_router(ndvi_router)
 app.include_router(pest_router)
+app.include_router(prescription_router)
 app.include_router(document_router)
 
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]

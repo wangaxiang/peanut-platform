@@ -9,5 +9,8 @@ ndvi_processor/**/__pycache__/
 !pest_detection/
 !pest_detection/**
 pest_detection/**/__pycache__/
+!prescription/
+!prescription/**
+prescription/**/__pycache__/
 !iot_writer.py
 !Dockerfile

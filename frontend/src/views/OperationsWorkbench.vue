@@ -1,0 +1,596 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { Aim, ArrowRight, CircleCheck, Coin, Connection, CopyDocument, Delete, Download, Grid, MagicStick, Plus, Printer, Warning } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox, ElProgress, ElSelectV2 } from 'element-plus'
+import { useAuthStore } from '../stores/auth'
+import { useStompClient } from '../composables/useStompClient'
+import PrescriptionMapCanvas from '../components/PrescriptionMapCanvas.vue'
+import PrescriptionCreateDrawer from '../components/PrescriptionCreateDrawer.vue'
+import PrescriptionPrintSheet from '../components/PrescriptionPrintSheet.vue'
+import OperationsLedgerPanel from '../components/OperationsLedgerPanel.vue'
+import IrrigationControlPanel from '../components/IrrigationControlPanel.vue'
+import {
+  cancelPrescription, completePrescription, confirmPrescription, copyPrescription, dateTime, deletePrescription,
+  downloadPrescription, errorMessage, getPrescription, getPrescriptionContext, levels, levelNames, listPrescriptions, number,
+  palettes, previewSummary, rateFields, resetPrescription, savePrescription, statuses, zoneGroups,
+} from '../api/prescriptions'
+import { displayActor } from '../api/irrigation'
+import '../styles/prescription-studio.css'
+
+const props = defineProps({ route:String, fieldId:Number, fieldChoices:{type:Array,default:()=>[]} })
+const emit = defineEmits(['copilot','update:field-id'])
+const auth = useAuthStore()
+const writable = computed(()=>!auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
+const admin = computed(()=>!auth.enabled || auth.user?.role==='ADMIN')
+const params = computed(()=>new URLSearchParams(props.route?.split('?')[1]))
+const numeric = name => { const value=params.value.get(name); return value && /^\d+$/.test(value) ? Number(value) : undefined }
+const activeTab = computed(() => {
+  const tab = params.value.get('tab')
+  return tab === 'ledger' ? 'ledger' : tab === 'irrigation' ? 'irrigation' : 'studio'
+})
+const fieldId = computed(()=>props.fieldId)
+const currentId = computed(()=>numeric('prescriptionId'))
+const fromPrescriptionId = computed(()=>numeric('fromPrescriptionId'))
+const irrigationPanel = ref(null)
+const createOpen=ref(false), printOpen=ref(false), completeOpen=ref(false)
+const createInitial=ref(null), context=shallowRef(null), record=shallowRef(null), zones=shallowRef(null)
+const list=shallowRef([]), listPage=ref(0), listTotal=ref(0), listBusy=ref(false), loading=ref(false), error=ref(''), contextError=ref('')
+const revision=ref(0), busy=ref(''), progress=ref(0)
+const decision=ref('formula'), highlighted=ref(), selected=ref(), undoStack=shallowRef([])
+const executionMode=ref('mqtt_device'), deviceId=ref(), acknowledged=ref(false), override=ref('')
+const completion=ref({ actualAmount:undefined, operator:'', remark:'', writeFarmEvent:true })
+const fieldName = computed(()=>context.value?.field?.id===record.value?.fieldId ? context.value?.field?.name :
+  props.fieldChoices.find(f=>f.id===record.value?.fieldId)?.name || (record.value ? '地块 #'+record.value.fieldId : ''))
+const editable=computed(()=>writable.value && record.value?.status==='draft')
+const dirty=computed(()=>Boolean(record.value && zones.value!==record.value.zones))
+const spray=computed(()=>record.value?.mapType==='spray')
+const groups=computed(()=>record.value ? zoneGroups(zones.value,record.value.mapType):[])
+const printGroups=computed(()=>record.value ? zoneGroups(record.value.zones,record.value.mapType):[])
+const summary=computed(()=>record.value ? (dirty.value ? previewSummary(record.value,groups.value) : record.value.summary || {}) : {})
+const area=computed(()=>groups.value.reduce((sum,g)=>sum+g.area,0))
+const colors=computed(()=>palettes[record.value?.mapType || 'fertilize'])
+const totalNutrients=computed(()=>['n','p2o5','k2o','cao'].every(key=>Number.isFinite(summary.value['total_'+key+'_kg']))
+  ? ['n','p2o5','k2o','cao'].reduce((sum,key)=>sum+summary.value['total_'+key+'_kg'],0) : undefined)
+const doseUnit=computed(()=>summary.value.dose_unit?.split('/')[0])
+const gridOptions=computed(()=>zones.value?.features.map(f=>({value:f.properties.zone_id,label:'分区 #'+f.properties.zone_id})) || [])
+const selectedZone=computed(()=>zones.value?.features.find(f=>f.properties.zone_id===selected.value)?.properties)
+const guards=computed(()=>record.value?.guardrails || [])
+const hasWarn=computed(()=>guards.value.some(g=>g.level==='warn'))
+const hasBlock=computed(()=>guards.value.some(g=>g.level==='block'))
+const safety=computed(()=>hasBlock.value?['block','存在阻断条件']:hasWarn.value?['warn','有作业提醒']:['ok','未触发安全阈值'])
+const capability=computed(()=>spray.value?'prescription_spray':'prescription_fertilize')
+const devices=computed(()=>(context.value?.devices || []).filter(d=>d.capabilities?.[capability.value]))
+const eligibleDevice=computed(()=>devices.value.some(d=>d.id===deviceId.value && d.online))
+const readyToConfirm=computed(()=>editable.value && !dirty.value && (!hasWarn.value || acknowledged.value)
+  && (!hasBlock.value || (admin.value && override.value.trim())) && (executionMode.value!=='mqtt_device' || eligibleDevice.value))
+const steps=[['draft','草稿'],['confirmed','已确认'],['executing','执行中'],['executed','已完成']]
+const stepIndex=computed(()=>{
+  const index=steps.findIndex(([id])=>id===record.value?.status)
+  if(index>=0)return index
+  return record.value?.executionLogs?.some(log=>log.statusTo==='executing')?2:record.value?.confirmedAt?1:0
+})
+const modes=[['mqtt_device','在线农机下发','MQTT · 实时回执',Connection],
+  ['offline_export','导出给农机','Shapefile ZIP 或 GeoJSON',Download],['manual_record','打印后人工执行','A4 配料施工单',Printer]]
+const reviewLink=computed(()=>record.value?'#/pest?fieldId='+record.value.fieldId:'#/pest')
+const farmlandLink=computed(()=>record.value?'#/fields?fieldId='+record.value.fieldId:'#/fields')
+
+function updateRoute(values) {
+  const next=new URLSearchParams(window.location.hash.split('?')[1])
+  for(const [key,value] of Object.entries(values)) {
+    if(value===undefined || value===null || value==='') next.delete(key)
+    else next.set(key,String(value))
+  }
+  const full='#/operations'+(next.size?'?'+next:'')
+  if(window.location.hash!==full) window.location.hash=full
+}
+function selectTab(tab) {
+  updateRoute({
+    tab: tab === 'studio' ? undefined : tab,
+    fromPrescriptionId: tab === 'irrigation' ? params.value.get('fromPrescriptionId') || undefined : undefined,
+  })
+}
+async function discard() {
+  if (!dirty.value) return true
+  try { await ElMessageBox.confirm('切换后将放弃尚未保存的分区修改。','放弃未保存修改？',{type:'warning',confirmButtonText:'放弃修改',cancelButtonText:'继续编辑'});return true }
+  catch { return false }
+}
+async function selectRecord(id) {
+  if (id===currentId.value || !await discard()) return
+  updateRoute({prescriptionId:id})
+}
+async function sendToIrrigation() {
+  if (!record.value || spray.value) return
+  if (dirty.value && !await discard()) return
+  updateRoute({ fieldId: record.value.fieldId, tab: 'irrigation', fromPrescriptionId: record.value.id })
+}
+async function openFromLedger(row) {
+  if (row.mapType === 'irrigation') {
+    if (!await discard()) return
+    emit('update:field-id', row.fieldId)
+    updateRoute({ fieldId: row.fieldId, tab: 'irrigation', create: undefined })
+    return
+  }
+  if (row.id!==currentId.value && !await discard()) return
+  emit('update:field-id',row.fieldId)
+  updateRoute({fieldId:row.fieldId,prescriptionId:row.id,tab:undefined,create:undefined})
+}
+function openCreator(fromRoute=false) {
+  if (!writable.value) return
+  createInitial.value={fieldId:fieldId.value,flightId:fromRoute?numeric('flightId'):undefined,
+    mapType:fromRoute?params.value.get('mapType'):undefined,targetPestCode:fromRoute?params.value.get('targetPestCode'):undefined}
+  createOpen.value=true
+}
+watch([()=>params.value.get('create'),writable],([value])=>{if(['1','true'].includes(value)) openCreator(true)},{immediate:true})
+watch(createOpen,open=>{if(!open && params.value.has('create')) updateRoute({create:undefined})})
+function applyRecord(row) {
+  const changed=row.id!==record.value?.id
+  record.value=row
+  zones.value=row.zones
+  progress.value=row.executionProgress || 0
+  undoStack.value=[]
+  if(changed){ selected.value=undefined;highlighted.value=undefined;decision.value='formula';acknowledged.value=false;override.value='';deviceId.value=undefined }
+  executionMode.value=row.executionMode || 'mqtt_device'
+}
+
+watch([fieldId,revision],async ([field],_,cleanup)=>{
+  listPage.value=0
+  list.value=[]
+  listTotal.value=0
+  context.value=null
+  contextError.value=''
+  error.value=''
+  if (!field) { listBusy.value=false; return }
+  const ctl=new AbortController();cleanup(()=>ctl.abort())
+  listBusy.value=true
+  const identity=field
+  await Promise.all([
+    getPrescriptionContext(identity,ctl.signal).then(value=>{if(!ctl.signal.aborted) context.value=value})
+      .catch(async cause=>{if(!ctl.signal.aborted) contextError.value=await errorMessage(cause)}),
+    listPrescriptions({fieldId:identity,size:30},ctl.signal).then(page=>{
+      if(ctl.signal.aborted)return
+      list.value=page.content;listTotal.value=page.totalElements
+      if (!currentId.value && page.content.length && activeTab.value==='studio')
+        updateRoute({fieldId:identity,prescriptionId:page.content[0].id})
+    }).catch(async cause=>{if(!ctl.signal.aborted) error.value=await errorMessage(cause)})
+      .finally(()=>{if(!ctl.signal.aborted)listBusy.value=false}),
+  ])
+},{immediate:true})
+watch([currentId,revision],async ([id],_,cleanup)=>{
+  if(!id){record.value=null;zones.value=null;loading.value=false;return}
+  const ctl=new AbortController();cleanup(()=>ctl.abort())
+  loading.value=true;error.value=''
+  try {
+    const row=await getPrescription(id,ctl.signal)
+    if(ctl.signal.aborted)return
+    if(row.fieldId!==fieldId.value){ emit('update:field-id',row.fieldId);updateRoute({fieldId:row.fieldId}) }
+    applyRecord(row)
+  } catch(cause){
+    if(!ctl.signal.aborted){record.value=null;zones.value=null;error.value=await errorMessage(cause)}
+  } finally {if(!ctl.signal.aborted)loading.value=false}
+},{immediate:true})
+watch(activeTab,value=>{
+  if(value==='studio' && !currentId.value && list.value.length) updateRoute({fieldId:fieldId.value,prescriptionId:list.value[0].id})
+})
+const historyLabel = row => row.title?.trim() ||
+  (props.fieldChoices.find(field => field.id === row.fieldId)?.name ?? '地块 #' + row.fieldId)
+    + ' · 变量' + (row.mapType === 'spray' ? '施药' : '施肥') + ' (#' + row.id + ')'
+const historyOptions=computed(()=>record.value && !list.value.some(row=>row.id===record.value.id) ? [record.value,...list.value] : list.value)
+async function loadMore() {
+  if(listBusy.value || list.value.length>=listTotal.value)return
+  const field=fieldId.value, page=listPage.value+1
+  listBusy.value=true
+  try {
+    const result=await listPrescriptions({fieldId:field,page,size:30})
+    if(field===fieldId.value){list.value=[...list.value,...result.content];listPage.value=page}
+  } catch(cause){ElMessage.error(await errorMessage(cause))}
+  finally{listBusy.value=false}
+}
+function created(row) {
+  if (row.fieldId!==fieldId.value) emit('update:field-id',row.fieldId)
+  applyRecord(row)
+  updateRoute({fieldId:row.fieldId,prescriptionId:row.id,tab:undefined,mapType:undefined,targetPestCode:undefined,flightId:undefined,create:undefined})
+  revision.value++
+  ElMessage.success('处方草稿已生成')
+}
+function selectZone(id){
+  selected.value=id
+  if(id!==undefined && id!==null)decision.value='adjust'
+}
+function remember() { undoStack.value=[...undoStack.value.slice(-19),zones.value] }
+function undo() {
+  if(!editable.value || busy.value || !undoStack.value.length)return
+  zones.value=undoStack.value.at(-1)
+  undoStack.value=undoStack.value.slice(0,-1)
+}
+function alter(match, edit, rememberChange=true) {
+  if(!editable.value || busy.value || !zones.value?.features)return
+  let changed=false
+  const features=zones.value.features.map(f=>{
+    if(!match(f.properties))return f
+    const p=edit(f.properties)
+    if(p===f.properties || Object.keys(p).every(k=>p[k]===f.properties[k]))return f
+    changed=true
+    return {...f,properties:p}
+  })
+  if(changed){if(rememberChange)remember();zones.value={...zones.value,features}}
+}
+const recommendedZones=computed(()=>new Map((record.value?.originalZones?.features || record.value?.zones?.features || []).map(f=>[f.properties.zone_id,f.properties])))
+const fertilizeReference=computed(()=>[...recommendedZones.value.values()].find(x=>x.rate_level==='medium') ||
+  [...recommendedZones.value.values()].find(x=>x.rate_level!=='skip'))
+const rates={skip:0,low:0.4,medium:0.85,high:1.15}
+const rounding = value => Math.round(value*1000)/1000
+function setLevel(p,level) {
+  if(level===p.rate_level)return p
+  const next={...p,rate_level:level}
+  if(spray.value){
+    const base=summary.value.recommendedChemical?.base_dose_per_mu ?? (rates[p.rate_level] ? p.dose_per_mu/rates[p.rate_level] : 0)
+    next.dose_per_mu=rounding(base*rates[level])
+    const usualWater=record.value.applicatorMode==='drone'?2:30
+    next.water_l_per_mu=level==='skip'?0:p.water_l_per_mu || record.value.waterVolumeLPerMu || usualWater
+  }else{
+    const original=recommendedZones.value.get(p.zone_id)
+    const base=original?.rate_level!=='skip' && original ? original : fertilizeReference.value
+    for(const [key] of rateFields.fertilize){
+      const nutrient=base?.[key]
+      next[key]=level==='skip' || (key==='amount_n' && original?.advisory) ? 0 :
+        Number.isFinite(nutrient) ? rounding(nutrient*rates[level]/rates[base.rate_level]) : p[key]
+    }
+  }
+  return next
+}
+let firstBrush=true
+function paint(ids,level){
+  const before=zones.value, subset=new Set(ids)
+  alter(p=>subset.has(p.zone_id),p=>setLevel(p,level),firstBrush)
+  if(before!==zones.value)firstBrush=false
+}
+function boundary(action){alter(p=>p.is_boundary,p=>setLevel(p,action==='skip'?'skip':levels[Math.max(0,levels.indexOf(p.rate_level)-1)]))}
+function multiply(factor){
+  if(factor===1)return
+  const keys=spray.value?['dose_per_mu']:rateFields.fertilize.map(([key])=>key)
+  alter(p=>p.rate_level!=='skip',p=>({...p,...Object.fromEntries(keys.map(key=>[key,rounding(p[key]*factor)]))}))
+}
+function exact(key,value){
+  if(!Number.isFinite(value))return
+  alter(p=>p.zone_id===selected.value,p=>({...p,[key]:rounding(value)}))
+}
+function batch(){
+  const zone=selectedZone.value
+  if(!zone)return
+  const values=Object.fromEntries(rateFields[record.value.mapType].map(([key])=>[key,zone[key]]))
+  alter(p=>p.rate_level===zone.rate_level && p.zone_id!==zone.zone_id,p=>({...p,...values}))
+}
+function toggleLevel(level){highlighted.value=highlighted.value===level?undefined:level}
+function groupRate(group, key){
+  if(!group.area) return null
+  const val = group.sums[key] / group.area
+  return Number.isFinite(val) ? val : null
+}
+async function action(key, task, message) {
+  if(busy.value)return
+  busy.value=key
+  try {const result=await task();if(message)ElMessage.success(message);return result}
+  catch(cause){ElMessage.error(await errorMessage(cause))}
+  finally{busy.value=''}
+}
+function updateRow(row) {
+  if(!row || record.value?.id!==row.id)return
+  applyRecord(row)
+  list.value=list.value.map(item=>item.id===row.id?{...item,status:row.status,summary:row.summary}:item)
+}
+async function save(){if(editable.value && dirty.value)updateRow(await action('save',()=>savePrescription(record.value.id,{zones:zones.value}),'修改已保存并重算'))}
+async function reset(){
+  if(!editable.value || !record.value.originalZones)return
+  try{await ElMessageBox.confirm('分区将恢复为首次生成的推荐用量，并重新计算全田用量。','恢复推荐用量',{type:'warning'})}catch{return}
+  updateRow(await action('reset',()=>resetPrescription(record.value.id),'已恢复算法推荐'))
+}
+async function duplicate(){
+  if(!writable.value || !await discard())return
+  const row=await action('duplicate',()=>copyPrescription(record.value.id))
+  if(row) created(row)
+}
+async function remove(){
+  if(!record.value || !writable.value)return
+  try{await ElMessageBox.confirm('删除后无法恢复。','删除处方草稿？',{type:'warning',confirmButtonText:'删除',cancelButtonText:'保留'})}catch{return}
+  const success=await action('delete',async()=>{await deletePrescription(record.value.id);return true},'处方已删除')
+  if(success){updateRoute({prescriptionId:undefined});revision.value++}
+}
+async function confirm(){
+  if(!readyToConfirm.value)return
+  const row=await action('confirm',()=>confirmPrescription(record.value.id,{
+    executionMode:executionMode.value,deviceId:executionMode.value==='mqtt_device'?deviceId.value:undefined,
+    acknowledgeWarnings:acknowledged.value,overrideBlockReason:override.value.trim() || undefined,
+  }),'已确认处方')
+  updateRow(row)
+}
+async function cancelWork(){
+  try{await ElMessageBox.confirm('取消后该处方将退出当前执行流程。','取消处方？',{type:'warning'})}catch{return}
+  updateRow(await action('cancel',()=>cancelPrescription(record.value.id),'已取消处方'))
+}
+function openComplete(){
+  completion.value={actualAmount:undefined,operator:auth.user?.username || '',remark:'',writeFarmEvent:true}
+  completeOpen.value=true
+}
+async function complete(){
+  const row=await action('complete',()=>completePrescription(record.value.id,completion.value),'处方已完工')
+  if(row){updateRow(row);completeOpen.value=false}
+}
+function download(format){
+  if(dirty.value){ElMessage.warning('请先保存修改再导出');return}
+  action('export',()=>downloadPrescription(record.value.id,format))
+}
+function openPrint(){
+  if(dirty.value){ElMessage.warning('请先保存修改再打印');return}
+  printOpen.value=true
+}
+function copilotPrompt(){
+  if (activeTab.value === 'irrigation') return irrigationPanel.value?.copilotPrompt?.() || ''
+  if(!record.value || activeTab.value!=='studio')return ''
+  const row=record.value, s=summary.value
+  const amounts=spray.value
+    ? '总药量 '+number(s.total_dose)+' '+(doseUnit.value || '')+'，总兑水 '+number(s.total_water_l)+' L'
+    : '纯养分合计 '+number(totalNutrients.value)+' kg，钙 '+number(s.total_cao_kg)+' kg CaO'
+  return '请审核花生变量'+(spray.value?'施药':'施肥')+'处方。地块：'+fieldName.value+'；生育期：'+(row.growthStage || '未记录')+
+    '；'+amounts+'；预计节省 '+number(s.saving_pct)+'%；护栏：'+(guards.value.map(g=>'['+g.level+'] '+g.message).join('；') || '未记录')+
+    '。请逐项核对用量、作业窗口与防漂移风险，并列出下发前需现场确认的项目。'
+}
+function reviewCopilot(){
+  emit('copilot',{field:context.value?.field,fieldId:record.value.fieldId,prompt:copilotPrompt()})
+}
+function irrigationCopilot(){
+  const prompt = irrigationPanel.value?.copilotPrompt?.()
+  emit('copilot', {
+    field: props.fieldChoices.find(f => f.id === fieldId.value),
+    fieldId: fieldId.value,
+    prompt: prompt || '请结合当前地块的生育期与墒情，给出花生滴灌和水肥一体执行建议。',
+  })
+}
+defineExpose({copilotPrompt,canChangeField:discard})
+watch(()=>[record.value?.id,record.value?.fieldId,record.value?.status,record.value?.executionMode],([id,field,status,mode],_,cleanup)=>{
+  if(!id || !field || mode!=='mqtt_device' || !['confirmed','executing'].includes(status))return
+  let active=true
+  const refresh=async()=>{
+    try{
+      const row=await getPrescription(id)
+      if(active && record.value?.id===id){progress.value=Math.max(progress.value,row.executionProgress || 0);if(row.status!==record.value.status)updateRow(row)}
+    }catch{/* 实时连接恢复后继续同步 */}
+  }
+  const socket=useStompClient(['/topic/field/'+field+'/status'],frame=>{
+    let message
+    try { message=JSON.parse(frame.body) } catch { return }
+    if(message.prescriptionId!==id)return
+    progress.value=Math.max(progress.value,message.executionProgress || 0)
+    refresh()
+  })
+  socket.activate()
+  const timer=setInterval(refresh,5000)
+  cleanup(()=>{active=false;clearInterval(timer);socket.deactivate()})
+})
+function preventLoss(event){if(dirty.value){event.preventDefault();event.returnValue=''}}
+onMounted(()=>window.addEventListener('beforeunload',preventLoss))
+onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
+</script>
+
+<template>
+  <main class="ps-workbench">
+    <header class="bp-page-bar">
+      <div><h1>精准作业与水肥控制</h1>
+        <p>从变量处方设计、水肥一体滴灌到作业台账与节本增效闭环。</p></div>
+      <div class="iot-actions">
+        <button v-if="record && fieldId && activeTab==='studio'" type="button" class="bp-page-action is-quiet" @click="reviewCopilot"><MagicStick aria-hidden="true" />AI 审处方</button>
+        <button v-if="writable && record && fieldId && activeTab==='studio'" type="button" class="bp-page-action" :disabled="!!busy" @click="duplicate"><CopyDocument />复制为新草稿</button>
+        <button v-if="writable && fieldId && activeTab==='studio'" type="button" class="bp-page-action is-primary" :disabled="!fieldChoices.length" @click="openCreator()"><Plus />新建处方图</button>
+        <button v-if="activeTab==='irrigation' && fieldId" type="button" class="bp-page-action is-quiet" @click="irrigationCopilot"><MagicStick aria-hidden="true" />AI 水肥建议</button>
+        <button v-if="writable && activeTab==='irrigation' && fieldId" type="button" class="bp-page-action is-primary" @click="irrigationPanel?.openRegister()"><Plus aria-hidden="true" />登记水肥控制器</button>
+      </div>
+    </header>
+    <div class="ps-workbench-nav">
+        <nav class="ps-top-tabs" aria-label="精准作业视图">
+          <button type="button" :aria-current="activeTab==='studio'?'page':undefined" @click="selectTab('studio')">变量处方工作室</button>
+          <button type="button" :aria-current="activeTab==='irrigation'?'page':undefined" @click="selectTab('irrigation')">水肥一体控制</button>
+          <button type="button" :aria-current="activeTab==='ledger'?'page':undefined" @click="selectTab('ledger')">作业台账与效益</button>
+        </nav>
+          <el-select v-if="activeTab==='studio' && fieldId && historyOptions.length" class="botanical-select ps-history-picker" :model-value="currentId" aria-label="历史处方" placeholder="历史处方" filterable :loading="listBusy" @change="selectRecord">
+            <el-option v-for="row in historyOptions" :key="row.id" :value="row.id" :label="historyLabel(row)">
+              <span class="ps-history-option"><span class="ps-status-dot" :data-status="row.status"></span><span>{{ historyLabel(row) }}</span>
+                <small class="ps-type-tag">{{ row.mapType==='spray'?'施药':'施肥' }}</small><small>{{ statuses[row.status] }}</small></span>
+            </el-option>
+            <template v-if="list.length<listTotal" #footer><el-button text :loading="listBusy" @click="loadMore">载入更多历史处方</el-button></template>
+          </el-select>
+    </div>
+
+    <Transition name="ps-fade" mode="out-in">
+      <OperationsLedgerPanel v-if="activeTab==='ledger'" key="ledger" :field-id="fieldId" :field-choices="fieldChoices" :can-create="writable && fieldChoices.length>0"
+        @open="openFromLedger" @start="tab => { selectTab(tab); if (tab === 'studio' && fieldId) openCreator() }" />
+      <IrrigationControlPanel v-else-if="activeTab==='irrigation'" ref="irrigationPanel" key="irrigation"
+        :field-id="fieldId" :field-choices="fieldChoices" :from-prescription-id="fromPrescriptionId"
+        @update:field-id="emit('update:field-id', $event); updateRoute({ fieldId: $event, tab: 'irrigation' })"
+        @consumed-prescription="updateRoute({ fromPrescriptionId: undefined })" />
+      <section v-else key="studio" class="ps-studio" aria-label="变量处方工作室">
+        <div v-if="error" role="alert" class="ps-card ps-error ps-inline">{{ error }} <el-button text @click="revision++">重试</el-button></div>
+        <div v-if="contextError" class="ps-card ps-inline ps-muted" role="status">地块图层与设备暂不可用 · {{ contextError }} <el-button text @click="revision++">重试</el-button></div>
+        <div v-if="loading || (listBusy && !record)" class="ps-card ps-placeholder" role="status">正在读取处方图…</div>
+        <div v-else-if="!record" class="ps-card ps-placeholder">
+          <Grid /><h2>{{ fieldId?'此地块暂无处方':'选择作业地块' }}</h2>
+          <p>{{ fieldId?'生成处方后即可查看分区用量和安全护栏。':'选择地块以查看处方和执行记录。' }}</p>
+          <div v-if="!fieldId && fieldChoices.length" class="irr-field-pills">
+            <el-button v-for="field in fieldChoices.slice(0,8)" :key="field.id" @click="emit('update:field-id', field.id); updateRoute({ fieldId:field.id })">{{ field.name }}</el-button>
+          </div>
+        </div>
+        <template v-else>
+          <div class="ps-kpis">
+            <article class="ps-card ps-kpi"><Grid /><span>全田预计总用量</span>
+              <strong v-if="spray">{{ number(summary.total_dose) }} <small>{{ doseUnit }}</small></strong>
+              <strong v-else>{{ number(totalNutrients) }} <small>kg 纯养分</small></strong>
+              <small v-if="spray">兑水 {{ number(summary.total_water_l) }} L · 约 {{ number(summary.tank_count,0) }} 箱／架次</small>
+              <small v-else>覆盖 {{ number(summary.total_area_mu,2) }} 亩</small>
+            </article>
+            <article class="ps-card ps-kpi ps-kpi-green"><Coin /><span>减量增效收益</span><strong>{{ spray?'减药':'节肥' }} {{ number(summary.saving_pct) }}%</strong>
+              <small>估算节约 ¥{{ number(summary.estimated_saving_yuan,0) }}</small></article>
+            <article class="ps-card ps-kpi"><Aim /><span>分区负荷分布</span>
+              <div class="ps-load-bar" :aria-label="'覆盖面积 '+number(area,2)+' 亩'">
+                <span v-for="(g,i) in groups" :key="g.level" :title="levelNames[record.mapType][g.level]+' '+number(g.area,2)+' 亩'"
+                      :style="{flexGrow:g.area,background:colors[i]}"></span>
+              </div>
+              <div class="ps-kpi-levels"><small v-for="g in groups" :key="g.level">{{ levelNames[record.mapType][g.level] }} {{ number(area?g.area*100/area:0,0) }}%</small></div>
+            </article>
+            <article class="ps-card ps-kpi"><CircleCheck /><span>执行状态与安全红绿灯</span>
+              <strong><span class="ps-status" :data-status="record.status">{{ statuses[record.status] }}</span></strong>
+              <small class="ps-safety" :data-level="safety[0]">{{ safety[1] }}</small></article>
+          </div>
+          <div class="ps-studio-grid">
+            <PrescriptionMapCanvas :key="record.id" :record="record" :zones="zones" :context="context" :editable="editable" :dirty="dirty"
+                :busy="!!busy" :can-undo="undoStack.length>0" :highlight="highlighted" :selected="selected" :progress="progress"
+                @select="selectZone" @paint="paint" @brush-start="firstBrush=true" @boundary="boundary" @multiply="multiply"
+                @undo="undo" @reset="reset" @save="save" @highlight="highlighted=$event" />
+            <aside class="ps-card ps-decision" aria-label="处方决策工作栏">
+              <div class="ps-decision-title"><h2>{{ record.title || '处方 #'+record.id }}</h2><span class="ps-type-tag">{{ spray?'变量施药':'变量施肥' }}</span></div>
+              <div class="ps-decision-tabs" role="group" aria-label="决策视图">
+                <button v-for="[id,label] in [['formula','配方与护栏'],['adjust','分区微调'],['execute','审核与执行']]" :key="id"
+                        type="button" :aria-pressed="decision===id" @click="decision=id">{{ label }}</button>
+              </div>
+              <Transition name="ps-fade" mode="out-in">
+                <section v-if="decision==='formula'" key="formula" class="ps-decision-body">
+                  <div class="ps-guards">
+                    <div v-for="(g,i) in guards" :key="i" class="ps-guard" :data-level="g.level">
+                      <component :is="g.level==='ok'?CircleCheck:Warning" /><div><strong>{{ {ok:'通过',warn:'注意',block:'阻断'}[g.level] }}</strong><p>{{ g.message }}</p>
+                        <small v-if="g.rotationAlternatives?.length">备选轮换药剂：{{ g.rotationAlternatives.map(a=>a.name).join('、') }}</small></div>
+                    </div>
+                    <p v-if="!guards.length" class="ps-muted">暂无护栏记录</p>
+                  </div>
+                  <div class="ps-mix-card">
+                    <h3>{{ spray?'配药与兑水':'每田配肥清单' }}</h3>
+                    <template v-if="spray">
+                      <p v-if="record.chemicalName"><strong>{{ record.chemicalName }}</strong></p>
+                      <dl><div><dt>总药量</dt><dd>{{ number(summary.total_dose,2) }} {{ doseUnit }}</dd></div>
+                        <div><dt>总兑水</dt><dd>{{ number(summary.total_water_l,2) }} L</dd></div>
+                        <div><dt>每 {{ number(summary.tank_capacity_l,0) }} L 箱平均加药</dt><dd>{{ number(summary.dose_per_tank,2) }} {{ doseUnit }}</dd></div>
+                        <div><dt>估算架次／箱数</dt><dd>{{ number(summary.tank_count,0) }}</dd></div></dl>
+                    </template>
+                    <dl v-else><div v-for="p in (summary.commercial_fertilizers ?? []).filter(item => item.total_kg > 0)" :key="p.name"><dt>{{ p.name }}</dt>
+                      <dd>{{ number(p.total_kg,2) }} kg · {{ p.reference_bags }} 袋</dd></div></dl>
+                    <p v-if="dirty" class="ps-muted">编辑预览 · 保存后以空间引擎重算为准</p>
+                  </div>
+                  <div class="ps-table-scroll">
+                    <p class="ps-load-unit">{{ spray ? `亩药量（${summary.dose_unit || 'mL/亩'}）· 亩兑水（L/亩）` : '各档位均值单位：kg/亩（纯养分）' }}</p>
+                    <table class="ps-table ps-load-table">
+                      <thead>
+                        <tr>
+                          <th>档位</th>
+                          <th>面积（亩）</th>
+                          <template v-if="spray"><th>亩药量</th><th>亩兑水</th></template>
+                          <template v-else><th>氮 N</th><th>磷 P₂O₅</th><th>钾 K₂O</th><th>钙 CaO</th></template>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="(g,i) in groups" :key="g.level" :class="{chosen:highlighted===g.level}">
+                          <td><button type="button" class="ps-text-button" :aria-pressed="highlighted===g.level" @click="toggleLevel(g.level)"><i :style="{background:colors[i]}"></i>{{ levelNames[record.mapType][g.level] }}</button></td>
+                          <td :class="{'is-zero':!g.area}">{{ number(g.area,2) }}</td>
+                          <td v-for="[key] in rateFields[record.mapType]" :key="key" :class="{'is-zero':!groupRate(g,key)}">
+                            {{ groupRate(g,key) ? number(groupRate(g,key),2) : '—' }}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <details v-if="summary.dataQualityNotes?.length" class="ps-details"><summary>数据质量</summary><p v-for="n in summary.dataQualityNotes" :key="n">{{ n }}</p></details>
+                </section>
+                <section v-else-if="decision==='adjust'" key="adjust" class="ps-decision-body">
+                  <label class="ps-control-label">定位网格
+                    <el-select-v2 :model-value="selected" :options="gridOptions" filterable placeholder="点选地图或搜索分区号" aria-label="定位网格" @change="selectZone" />
+                  </label>
+                  <template v-if="selectedZone">
+                    <div class="ps-grid-diagnostic"><strong>#{{ selectedZone.zone_id }} · {{ number(selectedZone.area_mu,3) }} 亩</strong>
+                      <span>NDVI {{ number(selectedZone.ndvi_mean,2) }} · {{ selectedZone.is_boundary?'地边网格':'内部网格' }}</span>
+                      <p>{{ selectedZone.reason }}</p><p v-if="selectedZone.advisory" class="ps-review">{{ selectedZone.advisory }}</p></div>
+                    <div class="ps-rate-buttons" role="group" aria-label="快捷档位">
+                      <button v-for="(l,i) in levels" :key="l" type="button" :aria-pressed="selectedZone.rate_level===l" :disabled="!editable || !!busy"
+                              @click="alter(p=>p.zone_id===selected,p=>setLevel(p,l))"><i :style="{background:colors[i]}"></i>{{ levelNames[record.mapType][l] }}</button>
+                    </div>
+                    <label v-for="[key,label] in rateFields[record.mapType]" :key="key" class="ps-step-field">
+                      <span>{{ label }} <small>{{ key==='dose_per_mu'?selectedZone.dose_unit:key==='water_l_per_mu'?'L/亩':'kg/亩' }}</small></span>
+                      <el-input-number :model-value="selectedZone[key]" :min="0" :step="0.1" :precision="2" :aria-label="label"
+                                       :disabled="!editable || !!busy || selectedZone.rate_level==='skip'" @change="value=>exact(key,value)" />
+                    </label>
+                    <el-button v-if="editable" :disabled="!!busy || selectedZone.rate_level==='skip'" @click="batch">应用到全部同档位网格</el-button>
+                  </template>
+                  <p v-else class="ps-muted">选择一个网格查看诊断与亩用量。</p>
+                </section>
+                <section v-else key="execute" class="ps-decision-body">
+                  <ol class="ps-timeline"><li v-for="([id,label],i) in steps" :key="id" :class="{reached:i<=stepIndex}" :aria-current="i===stepIndex?'step':undefined">
+                    <i><CircleCheck v-if="i<stepIndex" /><span v-else>{{ i+1 }}</span></i><span>{{ label }}</span></li></ol>
+                  <div v-if="record.status==='failed'" class="ps-guard" data-level="block" role="status">{{ record.failureReason || '设备报告执行失败' }}</div>
+                  <div class="ps-execution-modes">
+                    <button v-for="[id,label,hint,icon] in modes" :key="id" type="button" :disabled="!editable || !!busy" :aria-pressed="executionMode===id"
+                            @click="executionMode=id"><component :is="icon" /><span><strong>{{ label }}</strong><small>{{ hint }}</small></span></button>
+                  </div>
+                  <template v-if="executionMode==='mqtt_device'">
+                    <label v-if="editable" class="ps-control-label">地块执行设备
+                      <el-select v-model="deviceId" aria-label="地块执行设备" placeholder="选择在线设备">
+                        <el-option v-for="d in devices" :key="d.id" :value="d.id" :label="d.deviceName" :disabled="!d.online">
+                          <span>{{ d.deviceName }} · {{ d.online?'在线':'离线' }}</span><span v-if="d.accessMode==='simulated'" class="ps-sim">模拟设备</span>
+                        </el-option>
+                      </el-select>
+                      <div v-if="!devices.some(d => d.online)" class="ps-device-help">
+                        <span class="ps-muted">暂无匹配的在线农机</span>
+                        <a class="ps-text-button" href="#/patrol/devices">去接入农机设备 <ArrowRight /></a>
+                      </div>
+                    </label>
+                    <p v-else-if="record.device" class="ps-inline">{{ record.device.deviceName }} <span v-if="record.device.accessMode==='simulated'" class="ps-sim">模拟设备</span></p>
+                  </template>
+                  <div v-if="editable" class="ps-review-actions">
+                    <label v-if="hasWarn" class="ps-check"><input v-model="acknowledged" type="checkbox">已核对气象、农艺提醒与产品标签</label>
+                    <label v-if="hasBlock && admin" class="ps-control-label">管理员特批理由
+                      <el-input v-model="override" type="textarea" aria-label="管理员特批理由" :maxlength="2000" />
+                    </label>
+                    <p v-if="hasBlock && !admin" class="ps-review">存在阻断条件，须由管理员复核和特批。</p>
+                    <p v-if="dirty" class="ps-review">请先保存分区修改，再审核执行。</p>
+                    <el-button type="primary" :loading="busy==='confirm'" :disabled="!readyToConfirm || !!busy" @click="confirm">
+                      {{ executionMode==='mqtt_device'?'审核并下发':'审核确认' }}</el-button>
+                  </div>
+                  <div v-if="record.status==='executed' || (record.executionMode==='mqtt_device' && ['confirmed','executing'].includes(record.status))" class="ps-execution-progress">
+                    <span>{{ statuses[record.status] }} · {{ progress }}%</span><el-progress :percentage="progress" :status="record.status==='executed'?'success':undefined" :show-text="false" />
+                  </div>
+                  <p v-if="record.status==='draft'" class="ps-muted">当前为草稿预览，建议先审核确认以锁定台账。</p>
+                  <div class="ps-output-actions">
+                    <el-button v-if="writable && !spray && ['draft','confirmed','executed'].includes(record.status)" type="primary" plain :icon="Connection" :disabled="!!busy" @click="sendToIrrigation">转入水肥一体机执行</el-button>
+                    <el-button :icon="Download" :disabled="!!busy" @click="download('shapefile')">Shapefile ZIP</el-button>
+                    <el-button :icon="Download" :disabled="!!busy" @click="download('geojson')">GeoJSON</el-button>
+                    <el-button :icon="Printer" :disabled="!!busy" @click="openPrint">打印施工单</el-button>
+                  </div>
+                  <el-button v-if="writable && record.status==='confirmed' && record.executionMode!=='mqtt_device'" type="primary" @click="openComplete">标记完工并写入农事台账</el-button>
+                  <a v-if="record.status==='executed' && spray" class="ps-text-button" :href="reviewLink">7 天后复查防效 <ArrowRight /></a>
+                  <a v-if="record.farmEventId" class="ps-text-button" :href="farmlandLink">查看农事记录 #{{ record.farmEventId }}</a>
+                  <details v-if="record.executionLogs?.length" class="ps-details">
+                    <summary>审计日志（{{ record.executionLogs.length }}）</summary>
+                    <ol class="ps-audit"><li v-for="log in record.executionLogs" :key="log.id"><strong>{{ ({
+                      created:'生成处方',zones_edited:'编辑网格',zones_reset:'恢复推荐',duplicated:'复制处方',confirmed:'确认',
+                      command_sent:'指令已发送',accepted:'设备已接收',executing:'执行进度',executed:'完工',failed:'执行失败',cancelled:'取消',
+                    })[log.eventType] || log.eventType }}</strong> · {{ dateTime(log.createdAt) }} · {{ displayActor(log.actor) }}
+                      <span v-if="log.payload?.simulated" class="ps-sim">模拟执行</span><small v-if="log.payload?.overrideBlockReason">特批：{{ log.payload.overrideBlockReason }}</small>
+                      <small v-if="Number.isFinite(log.payload?.progress)">进度 {{ log.payload.progress }}%</small></li></ol>
+                  </details>
+                  <div v-if="writable" class="ps-inline">
+                    <el-button v-if="['draft','confirmed'].includes(record.status)" text :disabled="!!busy" @click="cancelWork">取消处方</el-button>
+                    <el-button v-if="record.status==='draft' || (record.status==='cancelled' && !record.confirmedAt)" text type="danger" :icon="Delete" :disabled="!!busy" @click="remove">删除草稿</el-button>
+                  </div>
+                </section>
+              </Transition>
+            </aside>
+          </div>
+        </template>
+      </section>
+    </Transition>
+    <PrescriptionCreateDrawer v-if="writable" v-model="createOpen" :fields="fieldChoices" :initial="createInitial" @created="created" />
+    <PrescriptionPrintSheet v-model="printOpen" :record="record" :context="context" :groups="printGroups" :field-name="fieldName" />
+    <el-dialog v-model="completeOpen" title="完工与农事回写" width="min(92vw, 580px)" align-center class="ps-dialog">
+      <form class="ps-drawer-body" @submit.prevent="complete">
+        <label class="ps-control-label">实际总用量（{{ spray?doseUnit:'kg' }}）<el-input-number v-model="completion.actualAmount" :min="0" :max="99999999.99" :precision="2" aria-label="实际总用量" /></label>
+        <label class="ps-control-label">作业人<el-input v-model="completion.operator" :maxlength="50" aria-label="作业人" /></label>
+        <label class="ps-control-label">完工备注<el-input v-model="completion.remark" :maxlength="4000" type="textarea" aria-label="完工备注" /></label>
+        <label class="ps-check"><input v-model="completion.writeFarmEvent" type="checkbox">同时写入农事台账</label>
+        <div class="ps-drawer-actions"><el-button @click="completeOpen=false">取消</el-button><el-button type="primary" native-type="submit" :loading="busy==='complete'">标记完工</el-button></div>
+      </form>
+    </el-dialog>
+  </main>
+</template>

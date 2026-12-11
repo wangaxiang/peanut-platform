@@ -8,6 +8,17 @@ import org.junit.jupiter.api.Test;
 
 class FieldWeatherTest {
     @Test
+    void usesOnlyForecastHoursWithinTheNext48Hours() {
+        var now=LocalDateTime.of(2026,12,10,20,0);
+        assertThat(FieldWeather.maxPrecipitationProbability48h(List.of(
+                new FieldWeather.Hour(now.minusHours(1),71,-2d,100d,null,null),
+                new FieldWeather.Hour(now.plusHours(1),71,-1.4d,null,null,null),
+                new FieldWeather.Hour(now.plusHours(24),71,-1.4d,70d,null,null),
+                new FieldWeather.Hour(now.plusHours(48),71,0d,75d,null,null),
+                new FieldWeather.Hour(now.plusHours(49),71,-2d,99d,null,null)),now)).isEqualTo(75d);
+        assertThat(FieldWeather.maxPrecipitationProbability48h(List.of(),now)).isNull();
+    }
+    @Test
     void usesRemainingHoursAndDistinguishesSprayAndFlightWindLimits() {
         var start=LocalDateTime.of(2026,5,1,8,0);
         var today=FieldWeather.remainingToday(List.of(
