@@ -28,11 +28,13 @@ public class FieldController {
     private final PeanutAgronomyRadar radar;
     private final SeasonStoryboardService storyboard;
     private final FieldEconomicsService economics;
+    private final PeanutYieldService yieldService;
 
     public FieldController(FieldService fields, FieldWeather weather, FieldOverview overview,PeanutAgronomyRadar radar,
-                           SeasonStoryboardService storyboard, FieldEconomicsService economics) {
+                           SeasonStoryboardService storyboard, FieldEconomicsService economics, PeanutYieldService yieldService) {
         this.storyboard = storyboard;
         this.economics = economics;
+        this.yieldService = yieldService;
         this.radar=radar;
         this.fields = fields;
         this.weather = weather;
@@ -81,6 +83,19 @@ public class FieldController {
             @RequestBody FieldEconomicsService.Profile profile, HttpServletRequest request) {
         AuthHttp.requireField(request,id,true);
         return ApiResult.ok(economics.save(id,profile));
+    }
+
+    @GetMapping("/{id}/yield-evaluation")
+    public ApiResult<PeanutYieldEngine.Evaluation> yieldEvaluation(@PathVariable long id, HttpServletRequest request) {
+        AuthHttp.requireField(request, id, false);
+        return ApiResult.ok(yieldService.evaluate(id));
+    }
+
+    @PostMapping("/{id}/yield-calibration")
+    public ApiResult<PeanutYieldEngine.Evaluation> yieldCalibration(@PathVariable long id,
+            @RequestBody PeanutYieldService.CalibrationRequest body, HttpServletRequest request) {
+        AuthHttp.requireField(request, id, true);
+        return ApiResult.ok(yieldService.calibrate(id, body));
     }
 
     @GetMapping("/{id}/summary")

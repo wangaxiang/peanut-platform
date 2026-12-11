@@ -47,6 +47,67 @@ def test_modes_count_calls_and_merge_duplicate_boxes():
     assert rows[1][2][0] == pytest.approx(1/3)
 
 
+def test_zero_blindspot_laas_slicing_efficiency_and_non_green_recovery():
+    # 1. Zero-blindspot coverage on 16MP (4624x3472) phone photo in <= 9 overlapping tiles
+    grid = slicing.coverage_windows(4624, 3472)
+    assert 4 <= len(grid) <= 9
+    # Verify center & corners are covered with zero gaps
+    for px, py in ((0, 0), (2312, 1736), (4623, 3471), (1540, 1150), (3100, 2300)):
+        assert any(x1 <= px < x2 and y1 <= py < y2 for x1, y1, x2, y2 in grid)
+
+    # 2. Adaptive strictly uses fewer tiles than fixed_sahi on large green canopy image
+    canopy = Image.new("RGB", (4624, 3472), (38, 128, 42))
+    predict_empty = Mock(return_value=[])
+    _, fixed_calls, _ = slicing.scan(canopy, predict_empty, "fixed_sahi", {})
+    _, adaptive_calls, _ = slicing.scan(canopy, predict_empty, "adaptive", {})
+    assert adaptive_calls < fixed_calls
+
+    # 3. Non-green soil background with localized white-mold/grub contrast patch is recovered
+    soil = Image.new("RGB", (1800, 1200), (130, 82, 42))
+    soil.paste((235, 226, 200), (80, 80, 150, 150))
+
+    def detect_spot(frame):
+        if frame.size != soil.size and frame.getpixel((110, 110)) == (235, 226, 200):
+            return [(6, .82, [80, 80, 150, 150])]
+        return []
+
+    boxes, calls, mode = slicing.scan(soil, detect_spot, "auto", {})
+    assert mode == "adaptive" and 1 < calls <= 4
+    assert boxes == [(6, .82, [80, 80, 150, 150])]
+
+    # 4. Clipped fragment at interior tile boundary inside a full-image box is suppressed
+    full_box = (7, .88, [600, 300, 900, 520])
+    img_frag = Image.new("RGB", (1800, 1200), (40, 130, 45))
+    img_frag.paste((220, 40, 40), (620, 320, 680, 400))  # marker visible only in the top-left tile cutting full_box
+
+    def detect_with_fragment(frame):
+        if frame.size == (1800, 1200):
+            return [full_box]
+        w, h = frame.size
+        if w > 640 and h > 360 and frame.getpixel((640, 360)) == (220, 40, 40):
+            return [(7, .60, [w - 80, 310, w - 1, 510])]
+        return []
+
+    merged, _, _ = slicing.scan(img_frag, detect_with_fragment, "fixed_sahi", {})
+    assert len(merged) == 1 and merged[0][0] == 7
+
+
+def test_peanut_sdnet_custom_modules_register_and_forward():
+    import torch
+    from pest_detection.peanut_sdnet import BiFPNConcat, EMAAttention, SPDConv, register_peanut_sdnet, wasserstein_nwd
+
+    register_peanut_sdnet()
+    x = torch.randn(1, 32, 32, 32)
+    y = SPDConv(32, 64, k=3)(x)
+    assert y.shape == (1, 64, 16, 16)
+    z = BiFPNConcat(dimension=1, num_inputs=2)([y, y])
+    assert z.shape == (1, 128, 16, 16)
+    a = EMAAttention(128, factor=8)(z)
+    assert a.shape == (1, 128, 16, 16)
+    nwd = wasserstein_nwd(torch.tensor([[10.0, 10.0, 20.0, 20.0]]), torch.tensor([[10.0, 10.0, 20.0, 20.0]]))
+    assert float(nwd.item()) == pytest.approx(1.0, abs=1e-4)
+
+
 def test_uncertainty_and_hash():
     image = Image.new("RGB", (64, 64), "green")
     rows = [(0, .5, [0, 0, 10, 10]), (1, .49, [0, 0, 10, 10])]

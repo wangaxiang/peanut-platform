@@ -22,3 +22,5 @@ export const createEvent = (id, body) => client.post(`/fields/${id}/events`, bod
 export const getFieldStoryboard = (id, signal) => client.get(`/fields/${id}/storyboard`, { signal }).then(data)
 export const getFieldEconomics = (params, signal) => client.get('/fields/economics', { params, signal }).then(data)
 export const updateFieldEconomicsProfile = (id, body) => client.put(`/fields/${id}/economics-profile`, body).then(data)
+export const getFieldYieldEvaluation = (id, signal) => client.get(`/fields/${id}/yield-evaluation`, { signal }).then(data)
+export const submitFieldYieldCalibration = (id, body) => client.post(`/fields/${id}/yield-calibration`, body).then(data)

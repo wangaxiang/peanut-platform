@@ -7,6 +7,7 @@ from threading import RLock
 from PIL import Image
 
 from .catalog import LABEL_MAP
+from .peanut_sdnet import register_peanut_sdnet
 from .slicing import MIN_CONF
 
 MODEL_LOCK = RLock()
@@ -15,6 +16,7 @@ LOG = logging.getLogger(__name__)
 
 @lru_cache(maxsize=4)
 def load_model(path, modified):
+    register_peanut_sdnet()
     from ultralytics import YOLO
 
     model = YOLO(str(path), task="detect")
