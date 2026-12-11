@@ -2,12 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDown, PartlyCloudy } from '@element-plus/icons-vue'
 import { getFieldSummary } from '../api/fields'
+import { useScenarioStore } from '../stores/scenario'
 
 const props=defineProps({field:Object,weather:Object})
+const scenarios=useScenarioStore()
 const container=ref(null), trigger=ref(null)
 const open=ref(false), pinned=ref(false), forecast=ref(null), loading=ref(false), failed=ref(false)
 const days=computed(()=>forecast.value?.days.slice(0,3)??[])
-const source=computed(()=>props.weather?.source==='open-meteo'?'Open-Meteo':'地块气象站')
+const source=computed(()=>props.weather?.source==='scenario'?'演练气象':props.weather?.source==='open-meteo'?'Open-Meteo':'地块气象站')
 const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
 let request=0, refreshedAt=0
 
@@ -51,7 +53,7 @@ async function load() {
   }
 }
 watch(open,load)
-watch(()=>props.field?.id,()=>{
+watch([()=>props.field?.id,()=>scenarios.revision],()=>{
   request++; refreshedAt=0; loading.value=false; failed.value=false; forecast.value=null
   load()
 })
@@ -88,7 +90,7 @@ const reading=(value,unit,digits=0)=>Number.isFinite(value)?value.toFixed(digits
           <ul v-if="days.length" class="weather-days">
             <li v-for="day in days" :key="day.date">
               <time :datetime="day.date">{{ day.date.slice(5) }}</time>
-              <strong>{{ day.condition }}</strong><span>{{ reading(day.lowC,'') }} / {{ reading(day.highC,' °C') }}</span>
+              <strong>{{ day.condition }}</strong><span>{{ reading(day.lowC,'') }}–{{ reading(day.highC,' °C') }}</span>
               <small>降水 {{ reading(day.precipitationProbabilityPct,'%') }}</small>
             </li>
           </ul>

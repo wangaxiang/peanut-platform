@@ -76,7 +76,7 @@ public class IrrigationCommands {
         requireAvailable(device);
         ensureIdle(device);
         var plan=plan(device,input.zoneIds(),input.durationMin(),input.mode(),input.waterAmountM3(),input.fertilizer());
-        var guards=guard.evaluate(input.fieldId(),plan.agronomy());
+        var guards=guard.evaluateForDevice(input.fieldId(),plan.agronomy(),device.simulated());
         String override=access.admin(request) && input.overrideBlockReason()!=null ? input.overrideBlockReason().strip() : "";
         checkGuards(guards,input.acknowledgeWarnings(),override);
         String actor=access.actor(request);
@@ -162,7 +162,7 @@ public class IrrigationCommands {
         List<IrrigationAgronomyGuard.Guardrail> guards=List.of();
         if (open) {
             if (duration==null || duration<1 || duration>180) throw bad("手动开阀时长须为 1–180 分钟");
-            guards=guard.evaluate(original.fieldId(),new IrrigationAgronomyGuard.Task("water_only",duration,null,null));
+            guards=guard.evaluateForDevice(original.fieldId(),new IrrigationAgronomyGuard.Task("water_only",duration,null,null),original.simulated());
             checkGuards(guards,confirmed,override);
         }
         var blockedCodes=blocked(guards);
@@ -229,6 +229,7 @@ public class IrrigationCommands {
     }
 
     void runSensor(IrrigationPolicyService.Policy observed,IrrigationContext.Observation observation) {
+        if ("scenario".equals(observation.moisture().source())) return;
         Long id=transactions.execute(tx->{
             var policy=policies.get(observed.fieldId(),true);
             if (!policy.equals(observed) || !policy.active() || !policy.autoIrrigationEnabled()) return null;

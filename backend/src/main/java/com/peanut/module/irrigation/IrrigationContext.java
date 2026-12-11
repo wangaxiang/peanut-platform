@@ -41,7 +41,7 @@ class IrrigationContext {
     record Observation(Field field,Moisture moisture,IrrigationAgronomyGuard.Weather weather) {
         List<IrrigationAgronomyGuard.Guardrail> guards(IrrigationAgronomyGuard.Task task) {
             return IrrigationAgronomyGuard.evaluate(new IrrigationAgronomyGuard.Profile(field.growthStage(),moisture.relativeFcPct(),
-                    !moisture.fresh() || !"real".equals(moisture.source())),weather,task);
+                    !moisture.fresh() || !IrrigationAgronomyGuard.trustedForAdvice(moisture.source())),weather,task);
         }
     }
 
@@ -86,7 +86,7 @@ class IrrigationContext {
         var reading=overview.metrics(List.of(fieldId)).stream().findFirst().orElseThrow();
         var moisture=new Moisture(reading.moistureVwc(),reading.relativeFcPct(),
                 reading.relativeFcPct()==null?null:range.status(reading.relativeFcPct()),reading.moistureAt(),
-                fresh(reading.moistureAt(),clock.instant()),reading.moistureSource());
+                "scenario".equals(reading.moistureSource()) || fresh(reading.moistureAt(),clock.instant()),reading.moistureSource());
         var now=weather.current(fieldId);
         var station=weather.stationWeather(fieldId);
         return new Observation(new Field(f.id(),f.name(),f.areaMu(),f.currentGrowthStage(),f.fieldCapacityVwc(),range),

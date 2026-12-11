@@ -18,3 +18,7 @@ export const deleteField = id => client.delete(`/fields/${id}`).then(data)
 export const updateEvent = (id, eventId, body) => client.put(`/fields/${id}/events/${eventId}`, body).then(data)
 export const deleteEvent = (id, eventId) => client.delete(`/fields/${id}/events/${eventId}`).then(data)
 export const createEvent = (id, body) => client.post(`/fields/${id}/events`, body).then(data)
+
+export const getFieldStoryboard = (id, signal) => client.get(`/fields/${id}/storyboard`, { signal }).then(data)
+export const getFieldEconomics = (params, signal) => client.get('/fields/economics', { params, signal }).then(data)
+export const updateFieldEconomicsProfile = (id, body) => client.put(`/fields/${id}/economics-profile`, body).then(data)

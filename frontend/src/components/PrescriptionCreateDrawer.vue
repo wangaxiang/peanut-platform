@@ -2,8 +2,10 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Aim, Crop, Location, MapLocation, Plus, Sunny } from '@element-plus/icons-vue'
 import { ElDrawer } from 'element-plus'
+import { useScenarioStore } from '../stores/scenario'
 import { createPrescription, errorMessage, getPrescriptionContext, number, pestNames, dateTime } from '../api/prescriptions'
 
+const scenarios = useScenarioStore()
 const props = defineProps({ modelValue: Boolean, fields: Array, initial: Object })
 const emit = defineEmits(['update:modelValue', 'created'])
 const ctx = ref(null), error = ref(''), loading = ref(false), saving = ref(false)
@@ -27,7 +29,7 @@ watch([() => props.modelValue, () => props.fields?.[0]?.id], ([open], previous) 
     flightId: undefined, targetPestCode: undefined, title: '', growthStage: '', gridSizeM: 15,
     targetYieldKgMu: 350, applicatorMode: props.initial?.mapType === 'spray' ? 'drone' : 'spreader', chemicalName: '', waterVolumeLPerMu: undefined })
 }, { immediate:true })
-watch([() => props.modelValue, () => form.fieldId], async ([open, id], _, cleanup) => {
+watch([() => props.modelValue, () => form.fieldId, () => scenarios.revision], async ([open, id], _, cleanup) => {
   ctx.value = null
   error.value = ''
   if (!open || !id) { loading.value=false; return }

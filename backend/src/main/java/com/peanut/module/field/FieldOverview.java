@@ -27,8 +27,10 @@ public class FieldOverview {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final Clock clock;
+    private final DemoScenarioService scenarios;
 
-    FieldOverview(JdbcClient jdbc, ObjectMapper json, Clock clock) {
+    FieldOverview(JdbcClient jdbc, ObjectMapper json, Clock clock,DemoScenarioService scenarios) {
+        this.scenarios=scenarios;
         this.jdbc = jdbc;
         this.json = json;
         this.clock = clock;
@@ -82,7 +84,8 @@ public class FieldOverview {
                 """ + (ids == null ? "" : " WHERE f.id IN (:ids)") + " ORDER BY f.id");
         if (ids != null) query.param("ids", ids);
         Instant cutoff = clock.instant().minus(24,ChronoUnit.HOURS);
-        return query.query((rs, row) -> new Metrics(rs.getLong("id"),
+        var scenario=scenarios.snapshot();
+        return query.query((rs, row) -> scenarios.metrics(scenario,new Metrics(rs.getLong("id"),
                 Agronomy.relativeFc(Agronomy.VWC_METRIC,rs.getObject("moisture_vwc",Double.class),
                         rs.getObject("field_capacity_vwc",Double.class)).stream().boxed().findFirst().orElse(null),
                 rs.getString("moisture_source"), rs.getObject("moisture_at", OffsetDateTime.class),
@@ -91,7 +94,7 @@ public class FieldOverview {
                 rs.getBoolean("ndvi_simulated"),rs.getLong("online_count"), rs.getLong("active_count"), rs.getLong("unclosed_count"),
                 stale(rs.getObject("moisture_at",OffsetDateTime.class),cutoff),
                 stale(rs.getObject("soil_at",OffsetDateTime.class),cutoff),
-                stale(rs.getObject("ndvi_at",OffsetDateTime.class),cutoff),rs.getObject("moisture_vwc",Double.class))).list();
+                stale(rs.getObject("ndvi_at",OffsetDateTime.class),cutoff),rs.getObject("moisture_vwc",Double.class)),rs.getObject("field_capacity_vwc",Double.class),json)).list();
     }
 
     private static boolean stale(OffsetDateTime sampledAt,Instant cutoff) {

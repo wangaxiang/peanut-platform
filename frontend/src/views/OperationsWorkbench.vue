@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { Aim, ArrowRight, CircleCheck, Coin, Connection, CopyDocument, Delete, Download, Grid, MagicStick, Plus, Printer, Warning } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElProgress, ElSelectV2 } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
+import { useScenarioStore } from '../stores/scenario'
 import { useStompClient } from '../composables/useStompClient'
 import PrescriptionMapCanvas from '../components/PrescriptionMapCanvas.vue'
 import PrescriptionCreateDrawer from '../components/PrescriptionCreateDrawer.vue'
@@ -20,6 +21,7 @@ import '../styles/prescription-studio.css'
 const props = defineProps({ route:String, fieldId:Number, fieldChoices:{type:Array,default:()=>[]} })
 const emit = defineEmits(['copilot','update:field-id'])
 const auth = useAuthStore()
+const scenarios = useScenarioStore()
 const writable = computed(()=>!auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
 const admin = computed(()=>!auth.enabled || auth.user?.role==='ADMIN')
 const params = computed(()=>new URLSearchParams(props.route?.split('?')[1]))
@@ -132,11 +134,13 @@ function applyRecord(row) {
   executionMode.value=row.executionMode || 'mqtt_device'
 }
 
-watch([fieldId,revision],async ([field],_,cleanup)=>{
-  listPage.value=0
-  list.value=[]
-  listTotal.value=0
-  context.value=null
+watch([fieldId,revision,()=>scenarios.revision],async ([field,refresh],[previousField,previousRefresh],cleanup)=>{
+  if (field!==previousField || refresh!==previousRefresh) {
+    listPage.value=0
+    list.value=[]
+    listTotal.value=0
+    context.value=null
+  }
   contextError.value=''
   error.value=''
   if (!field) { listBusy.value=false; return }
@@ -400,7 +404,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
     </div>
 
     <Transition name="ps-fade" mode="out-in">
-      <OperationsLedgerPanel v-if="activeTab==='ledger'" key="ledger" :field-id="fieldId" :field-choices="fieldChoices" :can-create="writable && fieldChoices.length>0"
+      <OperationsLedgerPanel v-if="activeTab==='ledger'" key="ledger" :field-id="fieldId" :field-choices="fieldChoices" :can-create="writable && fieldChoices.length>0" :writable="writable"
         @open="openFromLedger" @start="tab => { selectTab(tab); if (tab === 'studio' && fieldId) openCreator() }" />
       <IrrigationControlPanel v-else-if="activeTab==='irrigation'" ref="irrigationPanel" key="irrigation"
         :field-id="fieldId" :field-choices="fieldChoices" :from-prescription-id="fromPrescriptionId"

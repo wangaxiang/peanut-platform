@@ -61,6 +61,7 @@ public class AuthHttp implements WebMvcConfigurer {
                 if (path.indexOf(';') >= 0 || path.indexOf('%') >= 0) {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无效的资源路径");
                 }
+                if (path.equals("/api/demo/scenario") && "GET".equals(request.getMethod())) return true;
                 if (path.equals("/api/prescriptions") || path.startsWith("/api/prescriptions/")
                         || path.startsWith("/api/irrigation/")
                         || path.startsWith("/api/pest/")
@@ -74,8 +75,13 @@ public class AuthHttp implements WebMvcConfigurer {
                     user.checkField(Long.parseLong(path.split("/")[4]));
                     return true;
                 }
-                if (path.matches("/api/fields(?:/stats|/map-metrics|/geocode(?:/reverse)?)?") && "GET".equals(request.getMethod())) return true;
-                if (path.matches("/api/fields/[0-9]{1,18}(?:/events(?:/[0-9]{1,18})?|/weather|/summary)?")) {
+                if (path.matches("/api/fields(?:/stats|/map-metrics|/economics|/geocode(?:/reverse)?)?") && "GET".equals(request.getMethod())) return true;
+                if ("PUT".equals(request.getMethod()) && "OPERATOR".equals(user.role())
+                        && path.matches("/api/fields/[0-9]{1,18}/economics-profile")) {
+                    user.checkField(Long.parseLong(path.split("/")[3]));
+                    return true;
+                }
+                if (path.matches("/api/fields/[0-9]{1,18}(?:/events(?:/[0-9]{1,18})?|/weather|/summary|/agronomy-radar|/storyboard)?")) {
                     user.checkField(Long.parseLong(path.split("/")[3]));
                     if ("GET".equals(request.getMethod()) || ("OPERATOR".equals(user.role()) && (!"DELETE".equals(request.getMethod()) || path.contains("/events/")))) return true;
                 }

@@ -1,6 +1,7 @@
 package com.peanut.module.irrigation;
 
 import com.peanut.module.field.Agronomy;
+import com.peanut.module.field.DemoScenarioService;
 import com.peanut.module.field.FieldOverview;
 import com.peanut.module.field.FieldService;
 import com.peanut.module.field.FieldWeather;
@@ -21,11 +22,17 @@ public class IrrigationAgronomyGuard {
     private final FieldService fields;
     private final FieldOverview overview;
     private final FieldWeather weather;
+    private final DemoScenarioService scenarios;
 
-    IrrigationAgronomyGuard(FieldService fields, FieldOverview overview, FieldWeather weather) {
+    IrrigationAgronomyGuard(FieldService fields, FieldOverview overview, FieldWeather weather,DemoScenarioService scenarios) {
+        this.scenarios=scenarios;
         this.fields = fields;
         this.overview = overview;
         this.weather = weather;
+    }
+
+    List<Guardrail> evaluateForDevice(long fieldId,Task task,boolean simulated) {
+        return simulated ? evaluate(fieldId,task) : scenarios.live(()->evaluate(fieldId,task));
     }
 
     public List<Guardrail> evaluate(long fieldId, Task task) {
@@ -34,10 +41,14 @@ public class IrrigationAgronomyGuard {
         var current = weather.current(fieldId);
         var station = weather.stationWeather(fieldId);
         var profile = new Profile(field.currentGrowthStage(), metrics.relativeFcPct(),
-                metrics.moistureStale() || !"real".equals(metrics.moistureSource()));
+                metrics.moistureStale() || !trustedForAdvice(metrics.moistureSource()));
         var conditions = new Weather(current == null ? null : current.value(), station.rainfallMm(),
                 weather.maxPrecipitationProbability48h(fieldId));
         return evaluate(profile, conditions, task);
+    }
+
+    static boolean trustedForAdvice(String source) {
+        return "real".equals(source) || "scenario".equals(source);
     }
 
     public static List<Guardrail> evaluate(Profile field, Weather weather, Task task) {

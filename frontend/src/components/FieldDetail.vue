@@ -2,6 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Aim, Box, CircleCheck, Close, Collection, Crop, Delete, EditPen, MagicStick, PartlyCloudy, Sunny, Umbrella } from '@element-plus/icons-vue'
 import { getFieldSummary } from '../api/fields'
+import { useScenarioStore } from '../stores/scenario'
+import PeanutAgronomyRadar from './PeanutAgronomyRadar.vue'
+import SeasonStoryboardDrawer from './SeasonStoryboardDrawer.vue'
 import { alertStats } from '../api/iot'
 import { getPestOverview } from '../api/pest'
 import { operationsLink, statuses } from '../api/prescriptions'
@@ -11,21 +14,23 @@ import { isStaleSample, moistureStatusFromFc, sampleAge, shanghaiDate } from '..
 const props=defineProps({ field: Object, prescription:Object, events: Array, total: Number, page: Number, loading: Boolean, error: String, canWrite: Boolean, canDelete: Boolean })
 const emit=defineEmits(['close', 'edit', 'add-event', 'change-page', 'delete', 'edit-event', 'delete-event', 'copilot'])
 
+const scenarios=useScenarioStore()
 const snapshot=ref(null)
+const storyboardOpen=ref(false)
 const unavailable=ref(false)
 const pestCount=ref(null), iotCount=ref(null)
 let request=0, timer
 const stages=['出苗期','苗期','花针期','结荚期','饱果期','收获期']
 const sourceLabels={ gdd:'有效积温推算', days:'播后天数推算', manual:'人工校正',
-  calibration_floor:'校正已到期 · 按上一校正生育期保底', harvest:'已记录收获' }
+  calibration_floor:'校正已到期 · 按上一校正生育期保底', harvest:'已记录收获', scenario:'演练生育期' }
 const now=ref(Date.now())
 const stageIndex=computed(()=>props.field?.growthStageSource==='harvest'?stages.length-1:stages.indexOf(props.field?.currentGrowthStage))
 const metrics=computed(()=>snapshot.value?.metrics)
 const forecast=computed(()=>snapshot.value?.forecast)
-const days=computed(()=>forecast.value?.days??[])
-const today=computed(()=>{ void now.value;return shanghaiDate() })
+const days=computed(()=>forecast.value?.days?.slice(0,3)??[])
+const today=computed(()=>{ void now.value;return scenarios.scenario?.simulatedDate ?? shanghaiDate() })
 const moisture=computed(()=>moistureStatusFromFc(metrics.value?.relativeFcPct,props.field?.currentGrowthStage))
-const sampleText = time => sampleAge(time,now.value)+(time && isStaleSample(time,now.value)?' · 数据已过期':'')
+const sampleText = time => scenarios.scenario?.active ? '演练采样' : sampleAge(time,now.value)+(time && isStaleSample(time,now.value)?' · 数据已过期':'')
 const ndvi=computed(()=>metrics.value?.ndviStats)
 const ndviRing=computed(()=>{
   const {red_pct:red,yellow_pct:yellow,green_pct:green}=ndvi.value??{}
@@ -51,19 +56,19 @@ async function refresh() {
 }
 function diagnose() {
   const row=metrics.value
-  const source=(value,time)=>[value==='simulated'?'模拟数据':'实测',sampleText(time)].filter(Boolean).join(' · ')
+  const source=(value,time)=>[value==='scenario'?'演练情景':value==='simulated'?'模拟数据':'实测',sampleText(time)].filter(Boolean).join(' · ')
   const context=[
     '地块：'+props.field.name+'，生育期：'+props.field.currentGrowthStage,
     row?.relativeFcPct!=null?'最新墒情：'+display(row.relativeFcPct,1)+'% FC（'+source(row.moistureSource,row.moistureAt)+'）':'最新墒情暂无',
     row?.soilTempC!=null?'最新地温：'+display(row.soilTempC,1)+' °C（'+source(row.soilTempSource,row.soilTempAt)+'）':'最新地温暂无',
-    ndvi.value?.mean!=null?'NDVI：'+display(ndvi.value.mean,2)+'（'+source(row.ndviSimulated?'simulated':'real',row.ndviAt)+'）':'NDVI 暂无',
+    ndvi.value?.mean!=null?'NDVI：'+display(ndvi.value.mean,2)+'（'+source(row.moistureSource==='scenario'?'scenario':row.ndviSimulated?'simulated':'real',row.ndviAt)+'）':'NDVI 暂无',
     '活动 IoT 告警：'+(iotCount.value??'暂无')+'，待处置病虫害：'+(pestCount.value??'暂无'),
     days.value.length?'天气摘要：'+days.value.map(day=>day.date+' '+day.condition+' '+display(day.lowC)+'～'+display(day.highC)+' °C').join('；'):'天气预报暂无',
     ...(forecast.value?.tips?.length?['天气提示：'+forecast.value.tips.join('；')]:[]),
   ]
   emit('copilot',{field:props.field,prompt:'请诊断此地块，优先给出现场核查和近期农事建议，区分模拟与实测。\n'+context.join('\n')})
 }
-watch([()=>props.field?.id,()=>props.field?.updatedAt,()=>props.field?.currentGrowthStage],([id],[previous])=>{
+watch([()=>props.field?.id,()=>props.field?.updatedAt,()=>props.field?.currentGrowthStage,()=>scenarios.revision],([id],[previous])=>{
   if (id!==previous) { snapshot.value=null; pestCount.value=null; iotCount.value=null }
   unavailable.value=false
   refresh()
@@ -156,20 +161,25 @@ const types = {
         </nav>
       </section>
       <section class="field-stage" aria-label="花生生育进度">
-        <div><strong>生育进度</strong><span>{{ field.daysAfterSow < 0 ? '计划播种 · 距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage==='未播种'?'待播种':field.currentGrowthStage }}</span></div>
+        <div class="field-stage-head">
+          <div class="field-stage-title"><strong>生育进度</strong><span>{{ field.daysAfterSow < 0 ? '计划播种 · 距播期 '+(-field.daysAfterSow)+' 天' : field.currentGrowthStage==='未播种'?'待播种':field.currentGrowthStage }}</span></div>
+          <button type="button" class="field-story-button" @click="storyboardOpen=true">一季故事线 ›</button>
+        </div>
         <small v-if="sourceLabels[field.growthStageSource]">{{ sourceLabels[field.growthStageSource] }}<template v-if="field.growthStageSource==='manual'"> · 剩余 {{ field.calibrationDaysRemaining }} 天</template></small>
         <ol>
           <li v-for="(stage,index) in stages" :key="stage" :class="{ reached:index<=stageIndex }"
             :aria-current="index===stageIndex?'step':undefined"><i aria-hidden="true" />{{ stage }}</li>
         </ol>
       </section>
+      <PeanutAgronomyRadar :field-id="field.id" />
+      <SeasonStoryboardDrawer v-model="storyboardOpen" :field-id="field.id" />
       <dl class="field-facts">
         <div><dt>面积</dt><dd>{{ Number(field.areaMu).toLocaleString('zh-CN') }} 亩</dd></div>
         <div><dt>土壤</dt><dd>{{ field.soilType || '未填写' }}</dd></div>
         <div><dt>品种</dt><dd>{{ field.variety || '未填写' }}</dd></div>
         <div v-if="field.ownerName?.trim()" class="field-fact-text"><dt>负责人</dt><dd>{{ field.ownerName }}</dd></div>
         <div v-if="field.remark?.trim()" class="field-fact-text"><dt>备注</dt><dd>{{ field.remark }}</dd></div>
-        <div><dt>播种日期</dt><dd>{{ field.sowDate || '未填写' }}</dd></div>
+        <div><dt>{{ scenarios.scenario?.active ? '档案播种日期' : '播种日期' }}</dt><dd>{{ field.sowDate || '未填写' }}</dd></div>
         <div v-if="field.fieldCapacityVwc!=null"><dt>田间持水量</dt><dd>{{ field.fieldCapacityVwc }}% VWC</dd></div>
         <div v-if="field.varietyCycleDays!=null"><dt>品种周期</dt><dd>{{ field.varietyCycleDays }} 天</dd></div>
         <div v-if="!(field.daysAfterSow < 0)"><dt>生育期</dt><dd>{{ field.currentGrowthStage }}</dd></div>
@@ -224,8 +234,13 @@ const types = {
 
 <style scoped>
 .field-stage { margin: 8px 0 14px; }
-.field-stage > div { display:flex; justify-content:space-between; gap:4px; font-size:.85rem; }
-.field-stage > div span { color:var(--command-muted,#486354); }
+.field-stage-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:.85rem; }
+.field-stage-title { display:inline-flex; align-items:baseline; gap:8px; }
+.field-story-button { color:#186145; border:1px solid #d5e6dc; border-radius:999px; background:#eff7f2; font:inherit; font-size:.74rem; font-weight:650; min-height:26px; cursor:pointer; padding:2px 9px; }
+.field-story-button:hover { background:#e2f1e8; border-color:#b8d7c5; }
+@media (prefers-reduced-motion:no-preference) { .field-story-button { transition:transform 120ms ease; } .field-story-button:active { transform:scale(.97); } }
+@media (pointer:coarse) { .field-story-button { min-height:44px; } }
+.field-stage-title span { color:var(--command-muted,#486354); }
 .field-stage ol { list-style:none; display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:3px; padding:0; margin:6px 0 0; }
 .field-operation-tags { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px; font-size:.72rem; }
 .field-operation-tags span { padding:2px 7px; border-radius:12px; background:#fbefd9; color:#764c13; }

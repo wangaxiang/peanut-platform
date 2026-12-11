@@ -4,9 +4,10 @@ import { ArrowRight, Coin, DataAnalysis, Finished, Location, Plus, Refresh } fro
 import { errorMessage, getOperationsLedger, number, statuses } from '../api/prescriptions'
 import { displayActor, estimateSolubleFertilizers, formatFarmRemark, formatWaterFeel, parseFarmRemark } from '../api/irrigation'
 import { tableTime } from '../composables/tableTime'
-const props = defineProps({ fieldId:Number, fieldChoices:{type:Array,default:()=>[]}, canCreate:Boolean })
+import FieldEconomicsPanel from './FieldEconomicsPanel.vue'
+const props = defineProps({ fieldId:Number, fieldChoices:{type:Array,default:()=>[]}, canCreate:Boolean, writable:Boolean })
 const emit = defineEmits(['open','start'])
-const type = ref(''), days = ref(90), revision = ref(0)
+const type = ref(''), days = ref(180), revision = ref(0)
 const ledger = ref(null), loading = ref(false), error = ref(''), event = ref(null), eventRow = ref(null), eventOpen = ref(false)
 const fieldAreaById = computed(() => new Map(props.fieldChoices.map(f => [f.id, Number(f.areaMu)])))
 const parsedEvent = computed(() => parseFarmRemark(event.value?.remark))
@@ -60,6 +61,7 @@ const reviewLink = id => '#/pest?fieldId='+id
         <el-button :icon="Refresh" :disabled="loading" @click="revision++">刷新</el-button>
       </div>
     </div>
+    <FieldEconomicsPanel :field-id="fieldId" :days="days" :revision="revision" :writable="writable" />
     <div v-if="error" class="ps-card ps-error" role="alert">{{ error }}</div>
     <p v-if="loading" class="ps-card ps-muted" role="status">正在汇总作业台账…</p>
     <section v-if="ledger && kpis.executedCount===0 && !(kpis.irrigationExecutedCount > 0) && !kpis.rainSkipCount && !ledger.timeline.length" class="ps-card ps-placeholder ps-ledger-empty">
@@ -68,13 +70,13 @@ const reviewLink = id => '#/pest?fieldId='+id
       <el-button v-if="canCreate" type="primary" :icon="Plus" @click="emit('start', irrigationOnly ? 'irrigation' : 'studio')">{{ irrigationOnly ? '前往水肥一体控制' : '前往变量处方工作室' }}</el-button>
     </section>
     <template v-else-if="ledger">
-      <div v-if="irrigationOnly" class="ps-kpis">
+      <div v-if="irrigationOnly" class="ps-kpis ps-ledger-kpis">
         <article class="ps-card ps-kpi"><Finished /><span>累计水肥作业</span><strong>{{ number(kpis.irrigationExecutedCount,0) }} <small>次</small></strong><small>所选时段已完工</small></article>
         <article class="ps-card ps-kpi"><Location /><span>累计灌溉用水</span><strong>{{ number(kpis.totalWaterM3,2) }} <small>m³</small></strong><small>按控制器实测回执统计</small></article>
-        <article class="ps-card ps-kpi"><DataAnalysis /><span>降雨智能避灌</span><strong>{{ number(kpis.rainSkipCount,0) }} <small>次</small></strong><small>预计节水 {{ number(kpis.rainSkipSavedWaterM3,2) }} m³</small></article>
-        <article class="ps-card ps-kpi ps-kpi-green"><Coin /><span>已回写农事记录</span><strong>{{ number(recordedFarmEvents,0) }} <small>条</small></strong><small>关联到已完工水肥作业</small></article>
+        <article class="ps-card ps-kpi"><DataAnalysis /><span>降雨智能避灌</span><strong :class="{ 'is-muted': !kpis.rainSkipCount }">{{ number(kpis.rainSkipCount,0) }} <small>次</small></strong><small>预计节水 {{ number(kpis.rainSkipSavedWaterM3,2) }} m³</small></article>
+        <article class="ps-card ps-kpi" :class="{ 'ps-kpi-green': recordedFarmEvents > 0 }"><Coin /><span>已回写农事记录</span><strong :class="{ 'is-muted': !recordedFarmEvents }">{{ number(recordedFarmEvents,0) }} <small>条</small></strong><small>关联到已完工水肥作业</small></article>
       </div>
-      <div v-else class="ps-kpis">
+      <div v-else class="ps-kpis ps-ledger-kpis">
         <article class="ps-card ps-kpi"><Finished /><span>累计精准作业</span><strong>{{ number(kpis.executedCount + kpis.irrigationExecutedCount,0) }} <small>单</small></strong><small>处方 {{ kpis.executedCount }} 单<span v-if="kpis.irrigationExecutedCount"> · 水肥 {{ kpis.irrigationExecutedCount }} 次</span></small></article>
         <article class="ps-card ps-kpi"><Location /><span>{{ waterPrimary ? '累计灌溉用水' : '处方覆盖亩次' }}</span>
           <strong v-if="waterPrimary">{{ number(kpis.totalWaterM3,2) }} <small>m³</small></strong>
@@ -86,9 +88,9 @@ const reviewLink = id => '#/pest?fieldId='+id
           <dl v-if="savingsRates.some(([,value])=>Number.isFinite(value))" class="ps-savings-rates">
             <div v-for="[label,value] in savingsRates" :key="label"><dt>{{ label }}</dt><dd>{{ Number.isFinite(value) ? number(value)+'%' : '暂无' }}</dd></div>
           </dl>
-          <strong v-else>暂无</strong>
+          <strong v-else class="is-muted">暂无</strong>
         </article>
-        <article class="ps-card ps-kpi ps-kpi-green"><Coin /><span>累计估算节约</span><strong>¥{{ number(kpis.estimatedSavingYuan,0) }}</strong><small v-if="kpis.pendingEfficacyReviewCount">{{ kpis.pendingEfficacyReviewCount }} 单待复查防效</small></article>
+        <article class="ps-card ps-kpi" :class="{ 'ps-kpi-green': kpis.estimatedSavingYuan > 0 }"><Coin /><span>累计估算节约</span><strong :class="{ 'is-muted': !kpis.estimatedSavingYuan }">¥{{ number(kpis.estimatedSavingYuan,0) }}</strong><small v-if="kpis.pendingEfficacyReviewCount">{{ kpis.pendingEfficacyReviewCount }} 单待复查防效</small><small v-else-if="!kpis.estimatedSavingYuan">暂无处方节本记录</small></article>
       </div>
       <section class="ps-card ps-section">
         <h2>地块作业对比</h2>

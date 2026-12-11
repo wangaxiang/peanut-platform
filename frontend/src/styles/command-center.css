@@ -74,7 +74,7 @@
 .command-map .field-detail { inset:var(--map-panels-top,88px) 18px auto auto; width:min(310px,31%); padding:0;
   display:flex; flex-direction:column; overflow:hidden; }
 .command-map .field-detail .detail-header { flex:none; }
-.command-map .field-detail .detail-body { min-height:0; overflow:auto; overscroll-behavior:contain; }
+.command-map .field-detail .detail-body { min-height:0; overflow:auto; overscroll-behavior:contain; contain:paint; background:var(--command-frost); }
 .command-map .has-tools .field-sidebar { display:none; }
 @media (max-width:1120px) {
   .command-map .has-detail .field-sidebar { display:none; }
@@ -142,7 +142,7 @@
 .command-map.is-dark .stage-tag.pod { color:#ffe4aa; background:#4c3b20; }
 .command-map.is-dark .stage-tag.mature { color:#ffd9d2; background:#542f32; }
 .command-map.is-dark .field-live-panel { background:#163328; border-color:var(--command-line); }
-.command-map.is-dark :is(.field-live-links a,.field-live-links button,.field-device-tools button,.field-device-tools > span) {
+.command-map.is-dark :is(.field-live-links a,.field-live-links button,.field-story-button,.field-device-tools button,.field-device-tools > span) {
   color:#d7f4e0; background:#204836; border-color:var(--command-line);
 }
 .command-map.is-dark :is(.field-alert-card a,.field-device-popup a,.pest-map-popup a,.text-button) { color:#a9edbf; }

@@ -65,6 +65,85 @@ class FieldPermissionsPostgisTest {
     }
 
     @Test
+    void scopesSeasonAndEconomicsAndDeduplicatesLinkedActuals() throws Exception {
+        long own=field("季内授权田");
+        long other=field("季内隔离田");
+        jdbc.update("UPDATE field SET area_mu=10,sow_date=(now() AT TIME ZONE 'Asia/Shanghai')::date-48 WHERE id=?",own);
+        long waterEvent=jdbc.queryForObject("""
+                INSERT INTO farm_event(field_id,event_type,event_date,operator,remark)
+                VALUES (?,'irrigate',(now() AT TIME ZONE 'Asia/Shanghai')::date,'local-admin','1.234567/2.345678')
+                RETURNING id
+                """,Long.class,own);
+        long sprayEvent=jdbc.queryForObject("""
+                INSERT INTO farm_event(field_id,event_type,event_date) VALUES (?,'spray',(now() AT TIME ZONE 'Asia/Shanghai')::date)
+                RETURNING id
+                """,Long.class,own);
+        jdbc.update("""
+                INSERT INTO farm_event(field_id,event_type,event_date) VALUES (?,'spray',(now() AT TIME ZONE 'Asia/Shanghai')::date)
+                """,own);
+        long fert=jdbc.queryForObject("""
+                INSERT INTO prescription_map(field_id,map_type,zones,status,executed_at,summary)
+                VALUES (?,'fertilize','{}','executed',now(),'{"total_n_kg":10,"estimated_saving_yuan":30}') RETURNING id
+                """,Long.class,own);
+        jdbc.update("""
+                INSERT INTO prescription_map(field_id,map_type,zones,status,executed_at,farm_event_id,summary)
+                VALUES (?,'spray','{}','executed',now(),?,'{"total_area_mu":3}')
+                """,own,sprayEvent);
+        long device=jdbc.queryForObject("""
+                INSERT INTO irrigation_device(field_id,device_sn) VALUES (?,'economics-fixture') RETURNING id
+                """,Long.class,own);
+        jdbc.update("""
+                INSERT INTO irrigation_task(field_id,device_id,zone_ids,trigger_type,status,mode,actual_water_m3,
+                      actual_fertilizer,finished_at,prescription_id,farm_event_id,is_simulated)
+                VALUES (?, ?, ARRAY[1],'manual','done','fertigation',57.60,'{"nKg":50}',now(),?,?,true)
+                """,own,device,fert,waterEvent);
+        jdbc.update("""
+                INSERT INTO irrigation_task(field_id,device_id,zone_ids,trigger_type,status,mode,actual_water_m3,
+                     fertilizer,actual_fertilizer,finished_at)
+                VALUES (?, ?, ARRAY[1],'manual','done','fertigation',1.00,'{"nKg":50,"pKg":4}','{"nKg":2}',now())
+                """,own,device);
+        jdbc.update("""
+                INSERT INTO irrigation_event_log(field_id,event_type,summary,payload)
+                VALUES (?,'rain_skip','测试避灌','{"savedWaterM3":10}')
+                """,own);
+        String operator=token("OPERATOR",own);
+        String viewer=token("VIEWER",own);
+        http.perform(get("/api/fields/{id}/storyboard",own).header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.stages.length()").value(6))
+                .andExpect(jsonPath("$.data.summary.totalWaterM3").value(58.60))
+                .andExpect(jsonPath("$.data.summary.totalFarmEvents").value(1))
+                .andExpect(jsonPath("$.data.summary.totalPrescriptions").value(2))
+                .andExpect(result->assertThat(result.getResponse().getContentAsString()).doesNotContain("local-admin","1.234567"));
+        http.perform(get("/api/fields/{id}/storyboard",other).header("Authorization",operator))
+                .andExpect(status().isForbidden());
+        http.perform(get("/api/fields/economics").header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.byField.length()").value(1))
+                .andExpect(jsonPath("$.data.byField[0].fieldId").value((int)own))
+                .andExpect(jsonPath("$.data.totals.waterCostYuan").value(70.32))
+                .andExpect(jsonPath("$.data.totals.fertilizerCostYuan").value(120))
+                .andExpect(jsonPath("$.data.totals.pesticideCostYuan").value(416))
+                .andExpect(jsonPath("$.data.totals.precisionSavingYuan").value(42))
+                .andExpect(jsonPath("$.data.hasSimulatedData").value(true));
+        http.perform(get("/api/fields/economics").param("fieldId",Long.toString(other)).header("Authorization",viewer))
+                .andExpect(status().isForbidden());
+        String profile="""
+                {"waterYuanPerM3":2,"fertilizerYuanPerKgPure":7.5,"pesticideYuanPerMu":32,
+                 "baseFarmingYuanPerMu":0,"targetYieldKgPerMu":350,"peanutPriceYuanPerKg":8.6}
+                """;
+        http.perform(put("/api/fields/{id}/economics-profile",own).header("Authorization",viewer)
+                .contentType(MediaType.APPLICATION_JSON).content(profile)).andExpect(status().isForbidden());
+        http.perform(put("/api/fields/{id}/economics-profile",other).header("Authorization",operator)
+                .contentType(MediaType.APPLICATION_JSON).content(profile)).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM field_economics_profile WHERE field_id=?",Long.class,own)).isZero();
+        http.perform(put("/api/fields/{id}/economics-profile",own).header("Authorization",operator)
+                .contentType(MediaType.APPLICATION_JSON).content(profile)).andExpect(status().isOk());
+        http.perform(get("/api/fields/economics").param("fieldId",Long.toString(own)).header("Authorization",viewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.profile.waterYuanPerM3").value(2))
+                .andExpect(jsonPath("$.data.totals.waterCostYuan").value(117.20))
+                .andExpect(jsonPath("$.data.totals.baseFarmingCostYuan").value(0));
+    }
+
+    @Test
     void archivesRestoresAndPurgesDevicesWhileProtectingActivePatrols() throws Exception {
         long field = field("设备生命周期隔离地块");
         String admin = token("ADMIN", field);

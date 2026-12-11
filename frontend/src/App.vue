@@ -5,6 +5,8 @@ import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
 import { alertStats, iotSession, resetIotSession } from './api/iot'
 import WeatherCapsule from './components/WeatherCapsule.vue'
+import ScenarioCapsule from './components/ScenarioCapsule.vue'
+import { useScenarioStore } from './stores/scenario'
 import NotificationCapsule from './components/NotificationCapsule.vue'
 import IotAccessPanel from './components/IotAccessPanel.vue'
 import LoginView from './views/LoginView.vue'
@@ -33,6 +35,7 @@ const patrolTabs = [
 
 const hash = ref(window.location.hash)
 const auth = useAuthStore()
+const scenarios = useScenarioStore()
 const ready = ref(false)
 const bootError = ref('')
 const collapsed = ref(false)
@@ -98,6 +101,7 @@ async function loadHeader() {
 watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], () => {
   if (ready.value && (!auth.enabled || auth.user)) {
     loadFieldChoices()
+    scenarios.load().catch(() => {})
     loadAgronomyReferences().catch(() => {})
     iotSession().then(loadHeader, loadHeader)
   } else {
@@ -107,6 +111,9 @@ watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], (
     resetIotSession()
     fieldChoices.value = []
   }
+})
+watch(() => scenarios.revision, () => {
+  if (ready.value && (!auth.enabled || auth.user)) loadFieldChoices()
 })
 watch(selectedField, () => { if (ready.value && (!auth.enabled || auth.user)) loadHeader() })
 function selectMapField(field) {
@@ -331,6 +338,7 @@ onBeforeUnmount(() => {
           <a v-if="selectedField && current.component!==MapView && current.href!=='#/knowledge/chunks'" class="bp-control bp-field-map"
              :href="'#/fields?fieldId='+selectedField" aria-label="在农田一张图定位此地块" title="在农田一张图定位此地块"><MapLocation aria-hidden="true" /></a>
           <WeatherCapsule :field="weatherField" :weather="weather" />
+          <ScenarioCapsule v-if="!auth.enabled || auth.user?.role === 'ADMIN'" />
           <NotificationCapsule :field-id="selectedField || undefined" :count="alertCount" />
           <button ref="copilotButton" class="bp-control" type="button" aria-haspopup="dialog" @click="openGlobalCopilot">
             <ChatDotRound aria-hidden="true" /><span class="copilot-button-label">Agri-Copilot</span><span class="copilot-mobile-label">Copilot</span>

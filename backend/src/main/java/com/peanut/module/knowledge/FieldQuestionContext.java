@@ -124,7 +124,7 @@ class FieldQuestionContext {
                 "日期", day.date(), "现象", day.condition(), "最高温°C", available(day.highC()),
                 "最低温°C", available(day.lowC()), "降水概率%", available(day.precipitationProbabilityPct()),
                 "降水量mm", available(day.precipitationMm()), "最大风速km/h", available(day.maxWindKmh()))).toList(),
-                "来源", "Open-Meteo", "更新时间", forecast.fetchedAt(), "缓存", forecast.cached(),
+                "来源", current!=null && "scenario".equals(current.source()) ? "演练情景" : "Open-Meteo", "更新时间", forecast.fetchedAt(), "缓存", forecast.cached(),
                 "风险提示", FieldWeather.tips(days, field.currentGrowthStage(), measuredFc)));
         return result;
     }

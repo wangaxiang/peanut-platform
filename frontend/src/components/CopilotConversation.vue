@@ -2,10 +2,14 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowRight, ChatDotRound, Location, Position } from '@element-plus/icons-vue'
 import { getFieldSummary } from '../api/fields'
+import { getAgronomyRadar } from '../api/agronomyRadar'
+import { useScenarioStore } from '../stores/scenario'
 import AnswerContent from './AnswerContent.vue'
 import { stageQuestions, useKnowledgeConversation } from '../composables/useKnowledgeConversation'
 
 const props = defineProps({ field: Object, route: String, draft: Object, pagePrompt: String, open: Boolean })
+const scenarios = useScenarioStore()
+const radarQuestion = '解读当前花生农艺雷达（黄曲霉、控旺与收获窗口）并给出本周操作优先级'
 const timeline = ref(null)
 const questionInput = ref(null)
 const {question,turns,pending,send,continueAnswer,stop,reset,retry,keyboardSend}=useKnowledgeConversation(()=>props.field?.id??null,timeline)
@@ -31,7 +35,11 @@ const prompts=computed(()=>{
       ? 'irrigation'
       : path
   const stage=props.field?.currentGrowthStage
-  return [...(routePrompts[key] ?? routePrompts['#/fields']),...(stage?stageQuestions(stage):[]),'近期花生田间巡查应重点查看哪些现象？'].slice(0,3)
+  const entries = routePrompts[key] ?? routePrompts['#/fields']
+  const suggestions = key === '#/fields' && props.field
+    ? [entries[0], radarQuestion, ...(stage ? stageQuestions(stage) : []), ...entries.slice(1)]
+    : entries
+  return [...suggestions,...(stage?stageQuestions(stage):[]),'近期花生田间巡查应重点查看哪些现象？'].slice(0,3)
     .map((entry,index)=>{
       const [label,prompt]=Array.isArray(entry)?entry:[entry,entry]
       return {label,text:(index===0 && props.pagePrompt) || prompt}
@@ -40,9 +48,23 @@ const prompts=computed(()=>{
 const context = computed(() => props.field
   ? [props.field.name, props.field.currentGrowthStage].filter(Boolean).join(' · ') : '未选择地块')
 
+async function sendSuggestion(prompt) {
+  if (prompt.label !== radarQuestion || !props.field) return send(prompt.text)
+  const field = props.field.id
+  const revision = scenarios.revision
+  let radar
+  try { radar = await getAgronomyRadar(field) } catch { /* Let the conversation request explain missing readings. */ }
+  if (props.field?.id !== field || scenarios.revision !== revision) return
+  if (!radar) return send(prompt.text)
+  const { aflatoxin, growthControl, harvestWindow, priorityAction } = radar
+  const observations = [aflatoxin, growthControl, harvestWindow].map(item =>
+    item.headline + (item.factors.length ? '。' + item.factors.map(({label,value}) => label + '：' + value).join('，') : ''))
+  return send([prompt.text, '来源：' + radar.scenario.name, ...observations, '首要建议：' + priorityAction.summary].join('\n'))
+}
+
 const metrics = ref(null)
 const empty = computed(() => !turns.value.length && !pending.value)
-watch([() => props.open, () => props.field?.id, empty], async ([open, id, welcome], _, onCleanup) => {
+watch([() => props.open, () => props.field?.id, empty, () => scenarios.revision], async ([open, id, welcome], _, onCleanup) => {
   metrics.value = null
   if (!open || !id || !welcome) return
   let current = true
@@ -73,11 +95,11 @@ watch([() => props.field?.id??null, () => props.draft], async ([fieldId, draft],
           <Location aria-hidden="true" />
           <strong>{{ field.name }}</strong>
           <span v-if="field.currentGrowthStage">{{ field.currentGrowthStage }}</span>
-          <span v-if="metrics?.relativeFcPct != null">墒情 {{ metrics.relativeFcPct.toFixed(1) }}% FC<span v-if="metrics.moistureSource==='simulated'">（模拟）</span></span>
-          <span v-if="metrics?.soilTempC != null">地温 {{ metrics.soilTempC.toFixed(1) }} °C<span v-if="metrics.soilTempSource==='simulated'">（模拟）</span></span>
+          <span v-if="metrics?.relativeFcPct != null">墒情 {{ metrics.relativeFcPct.toFixed(1) }}% FC<span v-if="metrics.moistureSource==='scenario'">（演练）</span><span v-else-if="metrics.moistureSource==='simulated'">（模拟）</span></span>
+          <span v-if="metrics?.soilTempC != null">地温 {{ metrics.soilTempC.toFixed(1) }} °C<span v-if="metrics.soilTempSource==='scenario'">（演练）</span><span v-else-if="metrics.soilTempSource==='simulated'">（模拟）</span></span>
         </div>
         <div class="copilot-suggestions" role="group" aria-label="情境快捷提问">
-          <button v-for="prompt in prompts" :key="prompt.label" type="button" @click="send(prompt.text)">
+          <button v-for="prompt in prompts" :key="prompt.label" type="button" @click="sendSuggestion(prompt)">
             <span class="copilot-suggestion-icon"><ChatDotRound aria-hidden="true" /></span>
             <span>{{ prompt.label }}</span>
             <ArrowRight class="copilot-suggestion-arrow" aria-hidden="true" />

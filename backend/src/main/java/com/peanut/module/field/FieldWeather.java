@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -40,11 +41,18 @@ public class FieldWeather {
     private final JdbcClient jdbc;
     private final Clock clock;
     private final RestClient meteo;
+    private final DemoScenarioService scenarios;
     private final ConcurrentHashMap<Coordinates,Cache> cache=new ConcurrentHashMap<>();
     private final LookupCoalescer<Coordinates,Cache> requests=new LookupCoalescer<>();
 
+    FieldWeather(AgronomyTelemetry telemetry,JdbcClient jdbc,Clock clock,String url) {
+        this(telemetry,jdbc,clock,url,new DemoScenarioService(clock));
+    }
+
+    @Autowired
     FieldWeather(AgronomyTelemetry telemetry,JdbcClient jdbc,Clock clock,
-                 @Value("${weather.open-meteo-url:https://api.open-meteo.com}") String url) {
+                 @Value("${weather.open-meteo-url:https://api.open-meteo.com}") String url,DemoScenarioService scenarios) {
+        this.scenarios=scenarios;
         this.telemetry=telemetry;
         this.jdbc=jdbc;
         this.clock=clock;
@@ -54,6 +62,10 @@ public class FieldWeather {
     }
 
     public Observation current(long id) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) {
+            return new Observation("air_temp_c",scene.air,"scenario",scenarios.time(scene),scene.condition,scene.humidity);
+        }
         Instant now=clock.instant();
         var local=telemetry.latestWeather(id,now);
         if (local!=null) return new Observation(local.metric(),local.value(),local.source(),local.time(),"气象站",stationMetric(id,now,"air_humidity_pct"));
@@ -81,6 +93,8 @@ public class FieldWeather {
     public record StationWeather(Double windMs, Double rainfallMm) {}
 
     public StationWeather stationWeather(long id) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) return new StationWeather(scene.wind/3.6,scene.rain);
         Instant now=clock.instant();
         var localRain=stationMetric(id,now,"rainfall_mm");
         var remote=remote(id,now);
@@ -89,6 +103,13 @@ public class FieldWeather {
     }
 
     public Forecast daily(long id,String stage,Double relativeFcPct) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) {
+            var days=scenarios.days(scene);
+            var today=days.getFirst();
+            return new Forecast(days,tips(days,scene.stage,scene.fc),scenarios.time(scene),false,
+                    flightConditions(today,scene.wind,scene.rain),assessSpray(today,scene.wind,scene.rain));
+        }
         Instant now=clock.instant();
         Cache remote=remote(id,now);
         LocalDate today=LocalDate.ofInstant(now,ZONE);
@@ -104,7 +125,15 @@ public class FieldWeather {
                 flightConditions(todayForecast,wind,rain),assessSpray(todayForecast,wind,rain));
     }
 
+    List<Day> radarDays(long id) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) return scenarios.days(scene);
+        return remote(id,clock.instant()).days();
+    }
+
     public Double maxPrecipitationProbability48h(long id) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) return scene.probability;
         Instant now=clock.instant();
         return maxPrecipitationProbability48h(remote(id,now).hours(),LocalDateTime.ofInstant(now,ZONE));
     }
@@ -119,6 +148,10 @@ public class FieldWeather {
                               List<String> reasons) {}
 
     public SprayWindow sprayWindow(long id) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) {
+            return assessSpray(scenarios.days(scene).getFirst(),scene.wind,scene.rain);
+        }
         Instant now = clock.instant();
         Cache data = remote(id, now);
         var remaining=remainingToday(data.hours(),LocalDateTime.ofInstant(now,ZONE));
@@ -181,6 +214,8 @@ public class FieldWeather {
     public record Wind(Double directionDegrees, Double speedKmh) {}
 
     public Wind wind(long id) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) return new Wind(null,scene.wind);
         Instant now = clock.instant();
         Double direction = stationMetric(id, now, "wind_direction_deg");
         Double speed = stationMetric(id, now, "wind_speed_m_s");
@@ -220,7 +255,7 @@ public class FieldWeather {
                     .queryParam("current","temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation")
                     .queryParam("hourly","weather_code,temperature_2m,precipitation_probability,precipitation,wind_speed_10m")
                     .queryParam("daily","weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max")
-                    .queryParam("timezone",ZONE.getId()).queryParam("forecast_days",6)
+                    .queryParam("timezone",ZONE.getId()).queryParam("forecast_days",7)
                     .queryParam("wind_speed_unit","kmh").build())
                     .retrieve().body(JsonNode.class);
             if (result!=null) {

@@ -43,13 +43,15 @@ public class FieldService {
     private final ObjectMapper json;
 
     private final AgronomyTelemetry telemetry;
+    private final DemoScenarioService scenarios;
 
     FieldService(FieldRepository fields, Clock clock, ObjectMapper json) {
-        this(fields, clock, json, null);
+        this(fields, clock, json, null,new DemoScenarioService(clock));
     }
 
     @Autowired
-    public FieldService(FieldRepository fields, Clock clock, ObjectMapper json, AgronomyTelemetry telemetry) {
+    public FieldService(FieldRepository fields, Clock clock, ObjectMapper json, AgronomyTelemetry telemetry, DemoScenarioService scenarios) {
+        this.scenarios=scenarios;
         this.fields = fields;
         this.clock = clock.withZone(Agronomy.ZONE);
         this.json = json;
@@ -204,7 +206,7 @@ public class FieldService {
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Could not serialize field geometry", exception);
         }
-        var growth = growth(field,today,gdd,harvest);
+        var growth = scenarios.growth(scenarios.snapshot(),growth(field,today,gdd,harvest));
         return new FieldVO(field.id, field.name, geometry, field.areaMu, field.soilType,
                 field.variety, field.sowDate, field.ownerName, field.remark, field.createdAt,
                 field.updatedAt, growth.stage(), growth.daysAfterSow(),

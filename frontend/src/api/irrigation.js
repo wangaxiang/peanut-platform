@@ -308,7 +308,7 @@ export function evaluateGuardrails(context, task) {
   }
 
   if (moisture.relativeFcPct != null) {
-    const unverified = !moisture.fresh || moisture.source !== 'real'
+    const unverified = !moisture.fresh || !['real', 'scenario'].includes(moisture.source)
     if (unverified) {
       guards.push({ level: 'warn', code: 'moisture_unverified', message: '当前墒情已过期或来自模拟设备，请现场复核。' })
     } else if (stage === '饱果期' && moisture.relativeFcPct > 65) {

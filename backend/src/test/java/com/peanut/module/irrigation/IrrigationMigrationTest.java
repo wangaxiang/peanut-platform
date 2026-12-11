@@ -10,9 +10,9 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 @EnabledIfEnvironmentVariable(named="PEANUT_TEST_IRRIGATION",matches="true")
 class IrrigationMigrationTest {
     @Test
-    void freshAndV18DatabasesUpgradeWithoutChangingPriorRowsOrChecksums() {
+    void freshAndV18ThroughV20DatabasesUpgradeWithoutChangingPriorRowsOrChecksums() {
         var fresh = Flyway.configure().dataSource(source("peanut_irrigation_fresh")).load();
-        assertThat(fresh.migrate().migrationsExecuted).isEqualTo(19);
+        assertThat(fresh.migrate().migrationsExecuted).isEqualTo(20);
         fresh.validate();
 
         var upgrade = source("peanut_irrigation_upgrade");
@@ -32,7 +32,7 @@ class IrrigationMigrationTest {
                 INSERT INTO irrigation_task(field_id,device_id,zone_ids,trigger_type,status,actual_water_m3)
                 VALUES (?,?,ARRAY[1,2],'manual','done',1.25) RETURNING id
                 """,Long.class,field,device);
-        var flyway = Flyway.configure().dataSource(upgrade).load();
+        var flyway = Flyway.configure().dataSource(upgrade).target("19").load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
         flyway.validate();
         assertThat(db.queryForList(history).subList(0,18)).isEqualTo(before);
@@ -44,6 +44,14 @@ class IrrigationMigrationTest {
         assertThat(db.queryForObject("SELECT auto_irrigation_rain_skip FROM field WHERE id=?",Boolean.class,field)).isTrue();
         assertThat(db.update("UPDATE irrigation_task SET status='paused' WHERE id=?",task)).isEqualTo(1);
         assertThat(db.update("UPDATE irrigation_task SET status='cancelled' WHERE id=?",task)).isEqualTo(1);
+        var through19=db.queryForList(history);
+        var version20=Flyway.configure().dataSource(upgrade).load();
+        assertThat(version20.migrate().migrationsExecuted).isEqualTo(1);
+        version20.validate();
+        assertThat(db.queryForList(history).subList(0,19)).isEqualTo(through19);
+        assertThat(db.queryForObject("SELECT count(*) FROM field_economics_profile",Long.class)).isZero();
+        assertThat(db.queryForObject("SELECT actual_water_m3 FROM irrigation_task WHERE id=?",java.math.BigDecimal.class,task))
+                .isEqualByComparingTo("1.25");
     }
 
     private DriverManagerDataSource source(String database) {

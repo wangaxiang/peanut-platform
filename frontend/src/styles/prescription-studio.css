@@ -48,6 +48,9 @@
 .ps-kpi > small, .ps-kpi-levels { color:var(--ps-muted); font-size:.77rem; line-height:1.4; }
 .ps-kpi-green { background:linear-gradient(135deg,#f7fdf9,#edf8f1); border-color:#d4eadd; }
 .ps-kpi-green strong { color:#13563d; }
+.ps-ledger-kpis .ps-kpi { min-height:92px; padding:13px 15px; gap:5px; }
+.ps-ledger-kpis .ps-kpi strong { font-size:clamp(1.06rem,1.75vw,1.38rem); }
+.ps-ledger-kpis .ps-kpi strong.is-muted { color:#7a8d84; }
 .ps-load-bar { display:flex; height:11px; overflow:hidden; margin-top:6px; border-radius:8px; background:#edf3ee; }
 .ps-load-bar span { min-width:0; flex-basis:0; }
 .ps-kpi-levels { display:flex; flex-wrap:wrap; gap:3px 8px; }

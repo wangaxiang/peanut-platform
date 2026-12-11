@@ -7,6 +7,7 @@ import {
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElProgress, ElSlider, ElSwitch } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
+import { useScenarioStore } from '../stores/scenario'
 import { useStompClient } from '../composables/useStompClient'
 import { tableTime } from '../composables/tableTime'
 import { errorMessage, number } from '../api/prescriptions'
@@ -29,6 +30,7 @@ const props = defineProps({
 const emit = defineEmits(['update:field-id', 'consumed-prescription'])
 
 const auth = useAuthStore()
+const scenarios = useScenarioStore()
 const writable = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
 const admin = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
 
@@ -251,14 +253,17 @@ async function loadAll(fieldId, signal, silent = false) {
   }
 }
 
-watch([() => props.fieldId, revision], ([fieldId], _, cleanup) => {
+watch([() => props.fieldId, revision, () => scenarios.revision], ([fieldId, reload], [previous, previousReload], cleanup) => {
   const ctl = new AbortController()
   cleanup(() => ctl.abort())
-  conversionInfo.value = null
-  taskForm.prescriptionId = null
+  const changed = fieldId !== previous || reload !== previousReload
+  if (changed) {
+    conversionInfo.value = null
+    taskForm.prescriptionId = null
+  }
   taskForm.acknowledgeWarnings = false
   taskForm.overrideBlockReason = ''
-  loadAll(fieldId, ctl.signal)
+  loadAll(fieldId, ctl.signal, !changed)
 }, { immediate: true })
 
 // Real-time WebSocket updates on /topic/field/{fieldId}/status
@@ -678,7 +683,7 @@ defineExpose({ openRegister, copilotPrompt })
             </div>
             <div class="irr-fc-scale">
               <span>适宜 {{ fcRange.min }}–{{ fcRange.max }}%</span>
-              <span>{{ fcStatusLabel }}<template v-if="moisture.source === 'simulated'">（模拟）</template></span>
+              <span>{{ fcStatusLabel }}<template v-if="moisture.source === 'scenario'">（演练）</template><template v-else-if="moisture.source === 'simulated'">（模拟）</template></span>
             </div>
           </article>
 

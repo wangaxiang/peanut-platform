@@ -13,6 +13,7 @@ import { prescriptionOverlay } from '../composables/prescriptionOverlay'
 import { addPestSpread, addPestStressMarkers } from '../composables/pestRiskLayers'
 import { addPestMarkers } from '../composables/pestMapMarkers'
 import { useAuthStore } from '../stores/auth'
+import { useScenarioStore } from '../stores/scenario'
 import { useFields } from '../stores/fields'
 import FarmEventForm from '../components/FarmEventForm.vue'
 import FieldDetail from '../components/FieldDetail.vue'
@@ -158,6 +159,7 @@ const keyword = ref('')
 const stageFilter = ref(''), alertsOnly = ref(false)
 const page = ref(0)
 const selected = ref(null)
+const scenarios = useScenarioStore()
 const prescriptionLayer = ref(false)
 const fieldPrescription = ref(null), prescriptionNotice = ref('')
 let zonesOverlay
@@ -661,6 +663,15 @@ function showDevice(row, coordinates) {
   devicePopup=popup
   popup.on('close',()=>{ if(devicePopup===popup) devicePopup=null })
 }
+
+watch(() => scenarios.revision, async (_, __, cleanup) => {
+  let current = true
+  cleanup(() => { current = false })
+  const id = selected.value?.id
+  await Promise.allSettled([refreshFields(), id && getField(id).then(field => {
+    if (current && selected.value?.id === id) selected.value = field
+  })])
+})
 
 async function refreshFields() {
   try {

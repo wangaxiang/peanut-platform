@@ -25,8 +25,15 @@ public class FieldController {
     private final FieldService fields;
     private final FieldWeather weather;
     private final FieldOverview overview;
+    private final PeanutAgronomyRadar radar;
+    private final SeasonStoryboardService storyboard;
+    private final FieldEconomicsService economics;
 
-    public FieldController(FieldService fields, FieldWeather weather, FieldOverview overview) {
+    public FieldController(FieldService fields, FieldWeather weather, FieldOverview overview,PeanutAgronomyRadar radar,
+                           SeasonStoryboardService storyboard, FieldEconomicsService economics) {
+        this.storyboard = storyboard;
+        this.economics = economics;
+        this.radar=radar;
         this.fields = fields;
         this.weather = weather;
         this.overview = overview;
@@ -48,6 +55,32 @@ public class FieldController {
     public ApiResult<java.util.Map<String, Object>> agronomy() {
         return ApiResult.ok(java.util.Map.of("moisture",Agronomy.moistureRanges(),
                 "varietyCycles",Field.VARIETY_CYCLES,"soilCapacity",Field.SOIL_CAPACITY));
+    }
+
+    @GetMapping("/{id}/agronomy-radar")
+    public ApiResult<PeanutAgronomyRadar.RadarReport> radar(@PathVariable long id,HttpServletRequest request) {
+        AuthHttp.requireField(request,id,false);
+        return ApiResult.ok(radar.read(id));
+    }
+
+    @GetMapping("/{id}/storyboard")
+    public ApiResult<SeasonStoryboardService.Storyboard> storyboard(@PathVariable long id, HttpServletRequest request) {
+        AuthHttp.requireField(request,id,false);
+        return ApiResult.ok(storyboard.read(id));
+    }
+
+    @GetMapping("/economics")
+    public ApiResult<FieldEconomicsService.Report> economics(@RequestParam(required=false) Long fieldId,
+            @RequestParam(defaultValue="180") int days, HttpServletRequest request) {
+        if (fieldId!=null) AuthHttp.requireField(request,fieldId,false);
+        return ApiResult.ok(economics.read(fieldId,AuthHttp.fields(request),days));
+    }
+
+    @PutMapping("/{id}/economics-profile")
+    public ApiResult<FieldEconomicsService.Profile> economicsProfile(@PathVariable long id,
+            @RequestBody FieldEconomicsService.Profile profile, HttpServletRequest request) {
+        AuthHttp.requireField(request,id,true);
+        return ApiResult.ok(economics.save(id,profile));
     }
 
     @GetMapping("/{id}/summary")
