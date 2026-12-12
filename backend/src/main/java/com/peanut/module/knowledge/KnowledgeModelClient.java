@@ -25,7 +25,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
 
 @Component
-class KnowledgeModelClient {
+public class KnowledgeModelClient {
     private final RestClient client;
     private final ObjectMapper json;
     private final RestClient documentClient;
@@ -71,7 +71,7 @@ class KnowledgeModelClient {
         return result.vectors();
     }
 
-    SearchHits search(String question, String variety, String stage) {
+    public SearchHits search(String question, String variety, String stage) {
         return post("/retrieve", Map.of("question", question, "variety", variety, "growth_stage", stage),
                 SearchHits.class);
     }
@@ -105,8 +105,8 @@ class KnowledgeModelClient {
     }
 
     record BatchVectors(List<String> vectors) {}
-    record Hit(long id, String sourceTitle, String content, double score, Long documentId, boolean passedThreshold) {}
-    record SearchHits(List<Hit> hits, double threshold) {}
+    public record Hit(long id, String sourceTitle, String content, double score, Long documentId, boolean passedThreshold) {}
+    public record SearchHits(List<Hit> hits, double threshold) {}
 
     private Map<String, Object> chunkBody(ChunkRequest chunk) {
         return Map.of("source_title", chunk.sourceTitle().strip(), "content", chunk.content().strip(),
@@ -127,8 +127,27 @@ class KnowledgeModelClient {
 
     ModelAnswer stream(Question request, Map<String,Object> context,
                        java.util.function.BiConsumer<String, JsonNode> events) {
-        return client.post().uri("/qa/stream").accept(MediaType.TEXT_EVENT_STREAM)
-                .body(questionBody(request,context)).exchange((out,response) -> {
+        var done = streamEvents("/qa/stream",questionBody(request,context),(name,data) -> {
+            if (name.equals("delta") || name.equals("stage") && !"profile".equals(data.path("phase").asText())) events.accept(name,data);
+        });
+        return valid(json.convertValue(done, ModelAnswer.class));
+    }
+
+    public JsonNode agentStatus() {
+        return client.get().uri("/agent/llm-status").retrieve().body(JsonNode.class);
+    }
+
+    public JsonNode parseAgentIntent(Map<String,String> request) {
+        return post("/agent/parse-intent",request,JsonNode.class);
+    }
+
+    public JsonNode synthesizeAgent(Object evidence, java.util.function.BiConsumer<String,JsonNode> events) {
+        return streamEvents("/agent/synthesize-stream",evidence,events);
+    }
+
+    private JsonNode streamEvents(String path,Object body,java.util.function.BiConsumer<String,JsonNode> events) {
+        return client.post().uri(path).accept(MediaType.TEXT_EVENT_STREAM)
+                .body(body).exchange((out,response) -> {
                     if (!response.getStatusCode().is2xxSuccessful()) throw unavailable("本地问答服务暂不可用");
                     try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(response.getBody(),
                             java.nio.charset.StandardCharsets.UTF_8))) {
@@ -143,16 +162,15 @@ class KnowledgeModelClient {
                                 }
                                 continue;
                             }
-                            if (payload.isEmpty() || !List.of("stage","delta","done","error").contains(name)) {
+                            if (payload.isEmpty() || !List.of("stage","meta","delta","done","error").contains(name)) {
                                 name="";
                                 payload.setLength(0);
                                 continue;
                             }
                             JsonNode data = json.readTree(payload.toString());
                             switch (name) {
-                                case "stage" -> { if (!"profile".equals(data.path("phase").asText())) events.accept(name,data); }
-                                case "delta" -> events.accept(name,data);
-                                case "done" -> { return valid(json.treeToValue(data, ModelAnswer.class)); }
+                                case "stage","meta","delta" -> events.accept(name,data);
+                                case "done" -> { return data; }
                                 case "error" -> throw unavailable(data.path("message").asText("本地问答服务暂不可用"));
                                 default -> { }
                             }

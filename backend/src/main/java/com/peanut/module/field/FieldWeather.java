@@ -131,6 +131,18 @@ public class FieldWeather {
         return remote(id,clock.instant()).days();
     }
 
+    public Double precipitationMm48h(long id) {
+        var scene = scenarios.snapshot();
+        if (scene != DemoScenarioService.Scenario.LIVE)
+            return scenarios.days(scene).stream().limit(2).mapToDouble(Day::precipitationMm).sum();
+        Instant instant = clock.instant();
+        var now = LocalDateTime.ofInstant(instant, ZONE);
+        var hours = remote(id, instant).hours().stream()
+                .filter(h -> h.time().isAfter(now) && !h.time().isAfter(now.plusHours(48))).toList();
+        var rain = values(hours, Hour::rain).summaryStatistics();
+        return rain.getCount() == 48 || rain.getSum() >= 10 ? rain.getSum() : null;
+    }
+
     public Double maxPrecipitationProbability48h(long id) {
         var scene=scenarios.snapshot();
         if (scene!=DemoScenarioService.Scenario.LIVE) return scene.probability;

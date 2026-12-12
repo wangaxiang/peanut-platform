@@ -11,7 +11,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 class IrrigationMigrationTest {
     @Test
     void freshAndV18ThroughV20DatabasesUpgradeWithoutChangingPriorRowsOrChecksums() {
-        var fresh = Flyway.configure().dataSource(source("peanut_irrigation_fresh")).load();
+        var fresh = Flyway.configure().dataSource(source("peanut_irrigation_fresh")).target("20").load();
         assertThat(fresh.migrate().migrationsExecuted).isEqualTo(20);
         fresh.validate();
 
@@ -45,13 +45,20 @@ class IrrigationMigrationTest {
         assertThat(db.update("UPDATE irrigation_task SET status='paused' WHERE id=?",task)).isEqualTo(1);
         assertThat(db.update("UPDATE irrigation_task SET status='cancelled' WHERE id=?",task)).isEqualTo(1);
         var through19=db.queryForList(history);
-        var version20=Flyway.configure().dataSource(upgrade).load();
+        var version20=Flyway.configure().dataSource(upgrade).target("20").load();
         assertThat(version20.migrate().migrationsExecuted).isEqualTo(1);
         version20.validate();
         assertThat(db.queryForList(history).subList(0,19)).isEqualTo(through19);
         assertThat(db.queryForObject("SELECT count(*) FROM field_economics_profile",Long.class)).isZero();
         assertThat(db.queryForObject("SELECT actual_water_m3 FROM irrigation_task WHERE id=?",java.math.BigDecimal.class,task))
                 .isEqualByComparingTo("1.25");
+        var through20 = db.queryForList(history);
+        var version22 = Flyway.configure().dataSource(upgrade).target("22").load();
+        assertThat(version22.migrate().migrationsExecuted).isEqualTo(2);
+        version22.validate();
+        assertThat(db.queryForList(history).subList(0,20)).isEqualTo(through20);
+        assertThat(db.queryForObject("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'agent_%'",
+                Long.class)).isEqualTo(6);
     }
 
     private DriverManagerDataSource source(String database) {

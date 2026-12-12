@@ -182,7 +182,8 @@
 .ops-page .ops-split { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 15px; }
 .ops-page .ops-section { border-radius: 18px; overflow: hidden; }
 .ops-page .ops-section h2 { margin-bottom: 14px; }
-.bp-drawer { width: min(460px, 100vw); padding: 0; background: #f4f8f5; }
+.bp-drawer { width: min(520px, 100vw); padding: 0; background: #f6f9f6; font-variant-numeric: tabular-nums; }
+@media (max-width:760px) { .bp-drawer { width:100vw; border-radius:0; } }
 .bp-drawer[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; grid-template-areas: "head" "context" "timeline" "composer"; overflow: hidden; }
 .bp-drawer-head { grid-area: head; padding: 20px; color: #f3fbf4; background: linear-gradient(130deg, #102e22, #1c5138); }
 .copilot-title { flex: 1; }
@@ -214,12 +215,20 @@
 .copilot-answer { border: 1px solid #dce9df; border-radius: 5px 14px 14px 14px; background: #fff; margin: 0; padding: 12px; color: #254636; overflow-wrap: anywhere; }
 .copilot-answer p { margin: 7px 0 0; line-height: 1.66; }
 .copilot-composer { grid-area: composer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 12px 18px 18px; background: #fff; border-top: 1px solid #dce9df; }
-.copilot-composer .el-textarea__inner { border-radius: 11px; min-height: 45px !important; padding-block: 10px; }
+.copilot-composer .el-textarea__inner { resize:none; border-radius: 11px; min-height: 45px !important; padding-block: 10px; }
 .copilot-user-message { white-space: pre-wrap; }
 .copilot-send { display: grid; place-items: center; width: 45px; height: 45px; border: 0; border-radius: 11px; color: #fff; background: #156144; cursor: pointer; transition: transform 150ms ease, opacity 150ms ease; }
 .copilot-send:disabled { opacity: .45; cursor: default; }
 .copilot-send svg { width: 20px; height: 20px; }
 .copilot-error { grid-column: 1 / -1; color: #a23333; margin: 0; }
+@media (min-width:761px) and (max-width:1100px) {
+  .bp-top { padding-inline:10px; flex-wrap:nowrap; }
+  .bp-top .bp-breadcrumb, .bp-top .weather-trigger-text, .bp-top .weather-trigger-arrow { display:none; }
+  .bp-top .bp-controls { margin-left:auto; flex-wrap:nowrap; gap:5px; }
+  .bp-top .bp-control { padding-inline:6px; gap:4px; white-space:nowrap; font-size:13px; }
+  .bp-top .scenario-capsule, .bp-top button:has(.copilot-button-label) { flex:none; max-width:none; }
+  .bp-top .bp-field-chooser { width:clamp(96px,13vw,140px) !important; }
+}
 @media (max-width: 1100px) {
   .bp-shell:not(.compact) { grid-template-columns: 200px minmax(0, 1fr); }
   .ops-page .ops-split { grid-template-columns: minmax(0, 1fr); }
@@ -241,7 +250,7 @@
   .bp-sidebar.mobile-open .forest-links { display:grid;animation:mobile-nav-in 180ms ease-out; }
   .bp-sidebar .forest-links .bp-nav-label { position:static;width:auto;height:auto;clip-path:none;overflow:visible; }
   .forest-branch,.forest-subnav a { min-width:44px;min-height:44px; }
-  .bp-top { padding:5px 8px;flex-wrap:nowrap; }
+  .bp-top { padding:5px 8px;flex-wrap:nowrap; min-width:0; }
   .bp-top .bp-controls { width:100%;flex-wrap:nowrap;gap:4px;justify-content:flex-end; }
   .bp-top .bp-control { padding-inline:6px;min-width:44px; }
   .bp-top .bp-field-chooser { width:clamp(72px,27vw,128px)!important; margin-right:auto; }
@@ -272,6 +281,18 @@
   .bp-grid .el-input__inner, .bp-grid textarea, .copilot-composer textarea { font-size: 16px; }
 }
 @keyframes mobile-nav-in { from { opacity:0; transform:translateY(-8px); } }
+@media (max-width:520px) {
+  .bp-top .bp-controls { gap:2px; }
+  .bp-top .bp-field-chooser { min-width:56px; flex:1 1 72px; }
+  .bp-top .scenario-capsule > span, .bp-top .bp-role { display:none; }
+  .bp-top .bp-control { gap:3px; }
+  .bp-top .notifications-trigger { width:44px; position:relative; }
+  .bp-top .bp-alert-count { position:absolute; right:0; top:0; }
+}
+@media (max-width:375px) {
+  .bp-top button:has(.copilot-mobile-label) svg { display:none; }
+  .bp-top .bp-controls:has(.bp-role) .bp-field-map { display:none; }
+}
 @media (prefers-reduced-motion: reduce) {
   .forest-tree-enter-active, .forest-tree-leave-active, .forest-branch svg { transition-duration: .001ms; }
   .bp-sidebar.mobile-open .forest-links { animation:none; }

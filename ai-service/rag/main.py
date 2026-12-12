@@ -20,6 +20,7 @@ from psycopg2.extras import Json
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
+from agent.api import router as agent_router
 from ndvi_processor.api import router as ndvi_router
 from pest_detection.api import router as pest_router
 from prescription.api import router as prescription_router
@@ -145,6 +146,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Peanut Knowledge Service", lifespan=lifespan)
 app.include_router(ndvi_router)
+app.include_router(agent_router)
 app.include_router(pest_router)
 app.include_router(prescription_router)
 app.include_router(document_router)

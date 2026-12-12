@@ -1,5 +1,8 @@
 *
 !requirements.txt
+!agent/
+!agent/**
+agent/**/__pycache__/
 !rag/
 !rag/**
 rag/**/__pycache__/

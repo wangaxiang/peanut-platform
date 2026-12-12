@@ -17,7 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class DemoScenarioService {
     private record WeatherDay(String condition,double high,double low,double probability,double rain,double wind) {}
-    enum Scenario {
+    public enum Scenario {
         LIVE("live","真实实况","按地块档案、传感器和当地天气查看。",null,null,0,0,"",0,0,0,0,0,0,0,0,0),
         FLOWERING("flowering_drought","花针期干旱缺钙","连续晴热，花针入土阶段需要复核墒情与钙供应。",
                 MonthDay.of(7,15),"花针期",48,31.2,"晴",46,7.2,0,10,43,26.8,0.58,68,24),
@@ -60,13 +60,13 @@ public class DemoScenarioService {
 
     DemoScenarioService(Clock clock) { this.clock=clock.withZone(Agronomy.ZONE); }
 
-    Scenario snapshot() {
+    public Scenario snapshot() {
         var override=bound.get();
         return override==null?selected.get():override;
     }
     public boolean active() { return snapshot()!=Scenario.LIVE; }
 
-    <T> T with(Scenario scenario,Supplier<T> request) {
+    public <T> T with(Scenario scenario,Supplier<T> request) {
         var previous=bound.get();
         bound.set(scenario);
         try { return request.get(); }

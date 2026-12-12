@@ -9,6 +9,7 @@ COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip python -m pip install --only-binary=:all: --timeout 60 \
     -r requirements.txt && python -m pip check
 COPY rag ./rag
+COPY agent ./agent
 COPY ndvi_processor ./ndvi_processor
 COPY pest_detection ./pest_detection
 COPY prescription ./prescription

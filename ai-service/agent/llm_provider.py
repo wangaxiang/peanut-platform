@@ -1,0 +1,112 @@
+import json
+import logging
+import os
+from contextlib import closing
+from itertools import chain
+from dataclasses import dataclass
+
+import httpx
+import ollama
+
+
+@dataclass
+class Settings:
+    provider: str
+    base: str
+    key: str
+    model: str
+    timeout: float
+    host: str
+    local_model: str
+
+    @classmethod
+    def load(cls):
+        return cls(
+            os.getenv("LLM_PROVIDER", "auto"), os.getenv("LLM_API_BASE", "https://api.deepseek.com/v1").rstrip("/"),
+            os.getenv("LLM_API_KEY", "").strip(), os.getenv("LLM_MODEL", "deepseek-chat"),
+            float(os.getenv("LLM_TIMEOUT_SECONDS", "25")), os.getenv("OLLAMA_HOST", "http://ollama:11434"),
+            os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+        )
+
+    @property
+    def use_cloud(self):
+        return self.provider in ("auto", "openai_compat") and bool(self.key)
+
+
+def cloud_stream(config, messages):
+    with httpx.stream("POST", config.base + "/chat/completions",
+                      headers={"Authorization": f"Bearer {config.key}"},
+                      json={"model": config.model, "messages": messages, "stream": True},
+                      timeout=config.timeout) as response:
+        response.raise_for_status()
+        stopped = False
+        for line in response.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                return
+            for choice in json.loads(data)["choices"][:1]:
+                reason = choice.get("finish_reason")
+                if reason and reason != "stop":
+                    raise ValueError("Incomplete cloud answer")
+                stopped |= reason == "stop"
+                content = choice["delta"].get("content")
+                if content:
+                    yield content
+        if not stopped:
+            raise ValueError("Cloud stream closed before completion")
+
+
+def local_stream(config, messages):
+    client = ollama.Client(host=config.host, timeout=max(config.timeout, 45.0))
+    options = {"num_ctx": int(os.getenv("OLLAMA_CONTEXT_TOKENS", "6144")), "num_predict": 420, "temperature": 0.35}
+    with closing(client.chat(model=config.local_model, messages=messages, stream=True,
+                             keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"), options=options)) as chunks:
+        for chunk in chunks:
+            if chunk["message"]["content"]:
+                yield chunk["message"]["content"]
+            if chunk.get("done") and chunk.get("done_reason") in (None, "stop", "length"):
+                return
+    raise ValueError("Incomplete Ollama answer")
+
+
+STREAM_ERRORS = (httpx.HTTPError, ollama.ResponseError, ollama.RequestError, ValueError,
+                 KeyError, TypeError, AttributeError, EOFError, OSError)
+
+
+def resolve(config, messages):
+    candidates = []
+    if config.use_cloud:
+        candidates.append(("openai_compat", config.model, cloud_stream))
+    candidates.append(("ollama", config.local_model, local_stream))
+    for provider, model, stream in candidates:
+        try:
+            chunks = stream(config, messages)
+            for first in chunks:
+                if first.strip():
+                    return provider, model, chain((first,), chunks)
+        except STREAM_ERRORS as error:
+            logging.getLogger(__name__).warning("Agent provider %s failed: %s", provider, type(error).__name__)
+    return "deterministic", "template", None
+
+
+def status(config):
+    reachable = available = False
+    try:
+        response = httpx.get(config.host.rstrip("/") + "/api/tags", timeout=min(2, config.timeout))
+        response.raise_for_status()
+        names = {entry["name"] for entry in response.json()["models"]}
+        available = config.local_model in names or config.local_model + ":latest" in names
+        reachable = True
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
+    if config.use_cloud:
+        provider, model = "openai_compat", config.model
+    elif available:
+        provider, model = "ollama", config.local_model
+    else:
+        provider, model = "deterministic", "template"
+    return dict(configuredProvider=config.provider, activeProvider=provider, model=model,
+                cloudConfigured=bool(config.key), ollamaModel=config.local_model,
+                ollamaReachable=reachable, fallbackReady=True)

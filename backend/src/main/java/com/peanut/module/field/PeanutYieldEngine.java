@@ -175,6 +175,12 @@ public final class PeanutYieldEngine {
         TIMELY_HARVEST
     }
 
+    public static final int DRIP_WATER_M3_PER_MU = 15;
+    public static final int DRIP_COST = 36;
+    public static final int CONTROL_COST = 42;
+    public static final int PEST_COST = 32;
+    public static final int HARVEST_COST = 45;
+
     private PeanutYieldEngine() {}
 
     public static Evaluation evaluate(Input in) {
@@ -628,7 +634,7 @@ public final class PeanutYieldEngine {
             double idleYield = Math.max(0.0, currentYield - extraLossKg);
             double qualitySave = Math.max(pricing.qualityLossYuanPerMu().doubleValue(), currentYield * in.basePriceYuanPerKg() * 0.08);
             double totalAvoidableYuan = extraLossKg * in.basePriceYuanPerKg() + qualitySave;
-            double actionCost = 45.0; // 择晴抢收+及时晾晒边际组织成本
+            double actionCost = HARVEST_COST;
             double savedYuan = totalAvoidableYuan * 0.85;
             return new SevenDayOutlook(
                     rd(idleYield), rd(extraLossKg), rd(totalAvoidableYuan),
@@ -644,7 +650,7 @@ public final class PeanutYieldEngine {
             double idleYield = Math.max(0.0, currentYield - extraLossKg);
             double totalAvoidableYuan = extraLossKg * pricing.effectivePriceYuanPerKg().doubleValue()
                     + (phase == 1 && !in.hasCalciumApplied() ? currentYield * in.basePriceYuanPerKg() * 0.03 : 0.0);
-            double actionCost = 36.0; // 滴灌补墒 15 m³/亩 + 水溶硝酸钙追肥
+            double actionCost = DRIP_COST;
             double savedYuan = totalAvoidableYuan * 0.84;
             return new SevenDayOutlook(
                     rd(idleYield), rd(extraLossKg), rd(totalAvoidableYuan),
@@ -658,7 +664,7 @@ public final class PeanutYieldEngine {
             double extraLossKg = potential * 0.075;
             double idleYield = Math.max(0.0, currentYield - extraLossKg);
             double totalAvoidableYuan = extraLossKg * pricing.effectivePriceYuanPerKg().doubleValue();
-            double actionCost = 42.0; // 排涝 + 晴窗化控与防叶斑
+            double actionCost = CONTROL_COST;
             double savedYuan = totalAvoidableYuan * 0.80;
             return new SevenDayOutlook(
                     rd(idleYield), rd(extraLossKg), rd(totalAvoidableYuan),
@@ -674,7 +680,7 @@ public final class PeanutYieldEngine {
             double extraLossKg = potential * extraLossRate;
             double idleYield = Math.max(0.0, currentYield - extraLossKg);
             double totalAvoidableYuan = extraLossKg * pricing.effectivePriceYuanPerKg().doubleValue();
-            double actionCost = 32.0;
+            double actionCost = PEST_COST;
             double savedYuan = totalAvoidableYuan * 0.82;
             return new SevenDayOutlook(
                     rd(idleYield), rd(extraLossKg), rd(totalAvoidableYuan),

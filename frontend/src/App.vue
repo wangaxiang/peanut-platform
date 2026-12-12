@@ -1,4 +1,5 @@
 <script setup>
+import { ElOption, ElSelect } from 'element-plus'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Guide, Location, MapLocation, Menu, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
@@ -341,7 +342,7 @@ onBeforeUnmount(() => {
           <ScenarioCapsule v-if="!auth.enabled || auth.user?.role === 'ADMIN'" />
           <NotificationCapsule :field-id="selectedField || undefined" :count="alertCount" />
           <button ref="copilotButton" class="bp-control" type="button" aria-haspopup="dialog" @click="openGlobalCopilot">
-            <ChatDotRound aria-hidden="true" /><span class="copilot-button-label">Agri-Copilot</span><span class="copilot-mobile-label">Copilot</span>
+            <ChatDotRound aria-hidden="true" /><span class="copilot-button-label">Agri-Agent</span><span class="copilot-mobile-label">Agent</span>
           </button>
           <button v-if="auth.user" class="bp-control" type="button" aria-label="退出登录" @click="logout">
             <span class="bp-role">{{ roleLabel }}</span>
@@ -369,10 +370,11 @@ onBeforeUnmount(() => {
       @cancel.prevent="closeCopilot" @close="restoreFocus">
       <div class="bp-drawer-head">
         <div class="copilot-brand-icon"><ChatDotRound aria-hidden="true" /></div>
-        <div class="copilot-title"><h2 id="copilot-title">Agri-Copilot</h2><p>结合地块画像、实时监测与权威文献库提供精准农艺决策</p></div>
-        <button type="button" class="bp-control" aria-label="关闭 Copilot" autofocus @click="closeCopilot"><Close /></button>
+        <div class="copilot-title"><h2 id="copilot-title">Agri-Agent</h2><p>1+4 花生多智能体协同 · 确定性农学与损益推演</p></div>
+        <button type="button" class="bp-control" aria-label="关闭 Agri-Agent" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <CopilotConversation :open="copilotOpen" :field="drawerField" :route="hash" :draft="copilotDraft" :page-prompt="copilotDraft ? undefined : copilotPagePrompt" />
+      <CopilotConversation :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft"
+        :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="selectedField = $event" />
     </dialog>
   </div>
 </template>

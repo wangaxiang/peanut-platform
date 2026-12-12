@@ -7,9 +7,12 @@ export const getQuestionHistory = (fieldId, keyword, page=0, sessionId) =>
   client.get('/knowledge/qa/history', { params: { fieldId, keyword, page, size: 20, sessionId, grouped:!sessionId, unlinked:fieldId==null } }).then(data)
 export const deleteQuestionHistory = id => client.delete(`/knowledge/qa/history/${id}`).then(data)
 
-export async function streamQuestion(body, signal, onEvent) {
+export const streamQuestion = (body, signal, onEvent) =>
+  streamEvents('/api/knowledge/qa/stream', body, signal, onEvent)
+
+export async function streamEvents(url, body, signal, onEvent) {
   const auth=useAuthStore()
-  const send=()=>fetch('/api/knowledge/qa/stream',{
+  const send=()=>fetch(url,{
     method:'POST',signal,headers:{'Content-Type':'application/json',Accept:'text/event-stream',
       ...(auth.accessToken?{Authorization:'Bearer '+auth.accessToken}:{})},body:JSON.stringify(body),
   })

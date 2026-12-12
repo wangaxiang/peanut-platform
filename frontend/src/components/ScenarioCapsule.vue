@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { ArrowDown, Compass } from '@element-plus/icons-vue'
-import { ElPopover } from 'element-plus'
+import { ElButton, ElPopover } from 'element-plus'
 import { useScenarioStore } from '../stores/scenario'
 
 const store = useScenarioStore()

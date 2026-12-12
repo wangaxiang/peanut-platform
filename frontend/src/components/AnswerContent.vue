@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { Collection, CopyDocument, Download } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElButton, ElMessage, ElTag } from 'element-plus'
 import MarkdownIt from 'markdown-it'
 import { getCitation } from '../api/knowledge'
 import { useAuthStore } from '../stores/auth'
@@ -38,14 +38,20 @@ let request = 0
 let opener
 
 const markdown = new MarkdownIt({html:false,linkify:false}).disable(['link','image','autolink','reference'])
+function citedSource(number) {
+  return uniqueSources.value.find((source,index) => (source.citationNumber ?? index + 1) === Number(number))
+}
 markdown.renderer.rules.text = (tokens,index) => markdown.utils.escapeHtml(tokens[index].content)
-  .replace(/\[(\d{1,3})\]/g,(mark,number)=>uniqueSources.value[Number(number)-1]&&!props.streaming
-    ? '<sup><button type="button" class="inline-citation" aria-label="查看引用 '+number+'" data-citation="'+number+'">'+mark+'</button></sup>' : mark)
+  .replace(/\[(\d{1,3})\]|【资料\s*(\d{1,3})】/g,(mark,index,refNumber)=>{
+    const number = index ?? refNumber
+    return citedSource(number)&&!props.streaming
+    ? '<sup><button type="button" class="inline-citation" aria-label="查看引用 '+number+'" data-citation="'+number+'">'+mark+'</button></sup>' : mark
+  })
 const rendered = computed(()=>markdown.render(props.streaming?props.answer.replace(/【资料\s*\d+】/g,''):props.answer))
 const sourceLabel = source => '《'+source.sourceTitle+'》'+(source.sectionTitle?' · '+source.sectionTitle:'')
 function inlineCitation(event) {
   const target=event.target.closest('button.inline-citation')
-  if(target) open(uniqueSources.value[Number(target.dataset.citation)-1],target)
+  if(target) open(citedSource(target.dataset.citation),target)
 }
 
 async function open(source, target) {
@@ -90,7 +96,7 @@ function restoreFocus() {
 
 <template>
   <div class="answer-content">
-    <p v-if="!streaming&&(grounded===false||!uniqueSources.length)" class="answer-confidence" role="status">
+    <p v-if="!streaming&&(grounded===false||(!uniqueSources.length && eventHost !== '#copilot-drawer'))" class="answer-confidence" role="status">
       缺少可核验的知识库引用，请核实后再用于田间决策。
     </p>
     <div class="answer-markdown" :class="{'is-streaming':streaming}" v-html="rendered" @click="inlineCitation" />
