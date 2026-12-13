@@ -48,12 +48,20 @@
 .command-map .map-workspace { height: 100%; }
 .spatial-note { display:flex; align-items:center; gap:6px; position:absolute; z-index:6; top:14px; left:50%; transform:translateX(-50%); background:white; border:1px solid #dce8e0; border-radius:16px; padding:5px 9px; color:#155e42; font-size:13px; width:max-content; max-width:min(460px, calc(100% - 300px)); box-sizing:border-box }
 .spatial-note span { overflow-wrap:anywhere }
+.fleet-pin { display:block; color:#fff; background:#155e42; padding:4px 9px; border-radius:20px; border:2px solid white; font:600 13px/1.4 system-ui; font-variant-numeric:tabular-nums; max-width:145px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none }
+.fleet-pin.DEFERRED { background:#60766b }
+@media(prefers-reduced-motion:no-preference) { .fleet-pin { animation:agent-in 180ms ease } }
 .spatial-note.agent-fade-enter-from,.spatial-note.agent-fade-leave-to { transform:translate(-50%,-5px) }
 @media(min-width:761px) and (max-width:1000px) {
   .spatial-note { left:calc(50% + 60px) }
 }
 .spatial-note button { display:grid; place-items:center; min-width:30px; min-height:30px; border:0; border-radius:12px; color:inherit; background:#f6f9f6; white-space:nowrap; cursor:pointer }
 .spatial-note svg { width:15px }
+.watchdog-notice { position:fixed; z-index:18; bottom:96px; inset-inline:12px; margin:auto; width:fit-content; min-height:44px; padding:9px 15px; color:#925209; background:#fff8eb; border:1px solid #eed9b7; border-radius:22px; font-size:13px; cursor:pointer }
+@media(prefers-reduced-motion:no-preference) {
+  .watchdog-notice { transition:transform 160ms ease,opacity 160ms ease }
+  .watchdog-notice:active { transform:scale(.98) }
+}
 @media(max-width:760px) {
   .spatial-note { top:auto; bottom:calc(45% + 100px); max-width:calc(100% - 68px); font-size:12px }
   .spatial-note button { min-width:44px; min-height:44px }

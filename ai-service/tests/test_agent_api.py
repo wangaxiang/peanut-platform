@@ -14,6 +14,40 @@ from rag.main import app
 client = TestClient(app)
 
 
+def test_single_field_schedule_prompt(monkeypatch):
+    resolve = Mock(return_value=("ollama", "test", iter(["暂缓观察【资", "料1】。下一步安排其", "他地块。"])))
+    monkeypatch.setattr(llm_provider, "resolve", resolve)
+    plan = {"scopeFieldCount": 1, "summary": "单田排程", "items": [
+        {"priority": 1, "fieldName": "东区3号田", "actionLabel": "暂缓观察", "reason": "降雨"}
+    ]}
+    stream = "".join(synthesize({"fleetPlan": plan}))
+    assert "暂缓观察。" in stream and "其他地块" not in stream and "资料1" not in stream
+    system, evidence = resolve.call_args.args[1]
+    assert "禁止提及其他地块" in system["content"] and "不写文献引用" in system["content"]
+    assert "东区3号田" in evidence["content"]
+
+
+def test_fleet_and_watchdog():
+    fleet = client.post("/agent/parse-intent", json={"message": "全基地总预算2000元，水泵最多开6小时，先救哪块？"}).json()
+    assert (fleet["intent"], fleet["total_budget_yuan"], fleet["max_pump_hours"]) == ("FLEET_SCHEDULE", 2000, 6)
+    assert client.post("/agent/parse-intent", json={"message": "全基地预算60元/亩"}).json()["total_budget_yuan"] is None
+    mixed = client.post("/agent/parse-intent", json={"message": "全基地有3块田，只有2000元预算，先救哪块？"}).json()
+    assert mixed["total_budget_yuan"] == 2000
+    assert client.post("/agent/parse-intent", json={"message": "所有地块每亩预算60元"}).json()["total_budget_yuan"] is None
+    msg = {"message": "盯着东区3号田：花针期土壤含水量低于 50% FC 且未来12小时没雨，就自动起草补钙滴灌单发给我审"}
+    assert client.post("/agent/parse-intent", json=msg).json()["intent"] == "WATCHDOG_SETUP"
+    rule = client.post("/agent/parse-watchdog", json=msg).json()
+    assert rule["valid"] and rule["metric"] == "moisture_fc" and rule["threshold"] == 50
+    assert rule["operator"] == "lt" and rule["growthStageFilter"] == "花针期" and rule["requireDryWeather12h"]
+    assert rule["proposedActionType"] == "IRRIGATION_TASK"
+    for message, metric, op in [("48小时雨量不低于10毫米就提醒", "rain_48h_mm", "gte"),
+                                ("地温不超过0℃就提醒", "soil_temp_c", "lte"),
+                                ("黄曲霉风险评分超过70就通知抢收", "aflatoxin_score", "gt")]:
+        result = client.post("/agent/parse-watchdog", json={"message": message}).json()
+        assert (result["metric"], result["operator"]) == (metric, op)
+    assert not client.post("/agent/parse-watchdog", json={"message": "连续下雨就提醒"}).json()["valid"]
+
+
 @pytest.fixture(autouse=True)
 def config(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "auto")

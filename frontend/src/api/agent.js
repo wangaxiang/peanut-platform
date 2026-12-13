@@ -9,8 +9,16 @@ export const rejectAgentAction = (id, reason) => client.post('/agent/actions/' +
 export const listAgentActions = fieldId => client.get('/agent/actions', { params: { fieldId } }).then(data)
 export const visionDiagnoseAgent = (formData, signal) => client.post('/agent/vision-diagnose', formData, { signal, timeout: 300000 }).then(data)
 
+const watchdogs = '/agent/watchdogs'
+export const listAgentWatchdogs = fieldId => client.get(watchdogs, { params: { fieldId } }).then(data)
+export const createAgentWatchdog = body => client.post(watchdogs, body).then(data)
+export const toggleAgentWatchdog = (id, enabled) => client.patch(watchdogs + '/' + id, { enabled }).then(data)
+export const deleteAgentWatchdog = id => client.delete(watchdogs + '/' + id).then(data)
+export const evaluateAgentWatchdogs = () => client.post(watchdogs + '/evaluate').then(data)
+export const acknowledgeWatchdogEvent = id => client.post(watchdogs + '/events/' + id + '/acknowledge').then(data)
+
 export async function streamAgentChat(body, signal, onEvent) {
-  // streamEvents 逐帧透传 actions、spatial 等事件，仅 done 作为返回值交付。
+  // streamEvents 逐帧透传 fleet_plan、actions、spatial 等事件，仅 done 作为返回值交付。
   const done = await streamEvents('/api/agent/chat/stream', body, signal, onEvent)
   onEvent('done', done)
   return done

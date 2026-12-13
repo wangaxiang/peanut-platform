@@ -4,17 +4,18 @@ import { ElSelect, ElOption } from 'element-plus'
 import { Delete } from '@element-plus/icons-vue'
 import { approveAgentAction, rejectAgentAction } from '../api/agent'
 import { useAuthStore } from '../stores/auth'
+import { metrics, units, operators } from './watchdogLabels'
 
-const props = defineProps({ action:{ type:Object, required:true }, saved:Boolean })
+const props = defineProps({ action:{ type:Object, required:true }, saved:Boolean, targetField:String, locked:Boolean })
 const emit = defineEmits(['updated'])
 const auth = useAuthStore()
-const titles = { IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线' }
-const links = { IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案' }
+const titles = { IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线', WATCHDOG_CREATE:'启用主动哨兵' }
+const links = { IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案', WATCHDOG_CREATE:'查看监测地块' }
 const types = { SOW:'播种', FERTILIZE:'施肥', SPRAY:'施药', HARVEST:'采收', IRRIGATE:'灌溉', INSPECT:'巡田', CLEARING:'清田', DRAIN:'排涝', GROWTH_CONTROL:'控旺', FOLIAR_CALCIUM:'叶面补钙', MULCH_WEED:'覆膜除草', DRYING:'晾晒' }
 const writable = computed(() => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
 const pending = computed(() => props.action.status === 'PENDING')
 const busy = ref(false), confirm = ref(false), error = ref('')
-const disabled = computed(() => !writable.value || busy.value || !props.saved)
+const disabled = computed(() => !writable.value || busy.value || !props.saved || props.locked)
 const draft = ref()
 const quota = ref()
 watch(() => props.action, action => {
@@ -70,10 +71,21 @@ async function decide(approve,confirmed=false) {
 <template>
   <form class="action" :class="{ blocked:action.actionType==='VETOED_BLOCKED' }" @submit.prevent="decide(true,$event.submitter?.value==='confirm')">
     <header><strong>{{ titles[action.actionType] }}</strong><span :class="action.safetyLevel">{{ action.safetyLevel }}</span><small>{{ status }}</small></header>
+    <b v-if="targetField">{{ targetField }}</b>
     <template v-if="action.actionType==='VETOED_BLOCKED'">
       <b>已触农学安全红线，禁止直接派发</b><div>{{ action.vetoReason }}</div>
     </template>
     <fieldset v-else :disabled="!pending || disabled || confirm">
+      <template v-if="action.actionType==='WATCHDOG_CREATE'">
+        <label>哨兵名称<input required maxlength="120" v-model.trim="draft.name"></label>
+        <label>{{ draft.growthStageFilter ? draft.growthStageFilter+' · ' : '' }}{{ metrics[draft.metric] }}{{ operators[draft.operator] }} ({{ units[draft.metric] }})
+          <input type="number" required step="any" v-model.number="draft.threshold"
+            :min="draft.metric==='soil_temp_c'?undefined:0" :max="draft.metric==='aflatoxin_score'?100:undefined">
+        </label>
+        <div v-if="draft.requireDryWeather12h">同时要求未来 12 小时无雨</div>
+        <div>触发后起草{{ draft.proposedActionLabel }}待审批单</div>
+        <small>同一情景冷却 {{ draft.cooldownHours }} 小时，未经审批不会执行作业。</small>
+      </template>
       <template v-if="action.actionType==='IRRIGATION_TASK'">
         <b v-if="draft.deviceId">控制器 #{{ draft.deviceId }} · 阀区 {{ draft.zoneIds.join('、') }}</b>
         <div class="pair">
@@ -121,7 +133,7 @@ async function decide(approve,confirmed=false) {
         <div v-if="action.receipt.memoryHint">{{ action.receipt.memoryHint }}</div>
       </div>
       <footer v-else-if="pending && confirm">
-        确认向地块下发此水肥任务？
+        确认向{{ targetField || '地块' }}下发此水肥任务？
         <button type="button" :disabled="busy" @click="confirm=false">取消</button>
         <button class="primary" type="submit" value="confirm" :disabled="disabled">确认派发</button>
       </footer>
@@ -129,7 +141,7 @@ async function decide(approve,confirmed=false) {
         <small v-if="!writable">只读账号仅支持查看推演</small>
         <small v-else-if="!saved">会话保存后可审批</small>
         <button type="button" :disabled="disabled" @click="decide(false)">驳回</button>
-        <button type="submit" class="primary" :disabled="disabled || !!warning">{{ action.safetyLevel==='L3'?'审批并派发':'确认写入' }}</button>
+        <button type="submit" class="primary" :disabled="disabled || !!warning">{{ action.actionType==='WATCHDOG_CREATE'?'确认启用哨兵':action.safetyLevel==='L3'?'审批并派发':'确认写入' }}</button>
       </footer>
     </Transition>
     <div v-if="error || action.receipt?.errorMessage" role="alert">{{ error || action.receipt.errorMessage }}</div>

@@ -64,6 +64,11 @@ public class AuthHttp implements WebMvcConfigurer {
                 if ("GET".equals(request.getMethod()) && path.matches("/api/agent/(?:status|sessions(?:/[0-9a-fA-F-]{36}/turns)?)")
                         || "GET".equals(request.getMethod()) && path.equals("/api/agent/actions")
                         || "POST".equals(request.getMethod()) && path.matches("/api/agent/(?:chat/stream|vision-diagnose|actions/[0-9]+/(?:approve|reject))")) return true;
+                if (path.equals("/api/agent/watchdogs") && "GET".equals(request.getMethod())) return true;
+                if (!"VIEWER".equals(user.role()) && (
+                        "POST".equals(request.getMethod()) && path.matches("/api/agent/watchdogs(?:/evaluate|/events/[0-9]+/acknowledge)?")
+                        || ("PATCH".equals(request.getMethod()) || "DELETE".equals(request.getMethod()))
+                        && path.matches("/api/agent/watchdogs/[0-9]+"))) return true;
                 if (path.equals("/api/demo/scenario") && "GET".equals(request.getMethod())) return true;
                 if (path.equals("/api/prescriptions") || path.startsWith("/api/prescriptions/")
                         || path.startsWith("/api/irrigation/")

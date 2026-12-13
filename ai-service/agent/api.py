@@ -123,7 +123,15 @@ def parse_intent(request: IntentRequest):
             if re.search(pattern, message, re.I):
                 layer = key
                 break
-    if farm_log(message):
+    total = re.search(r"总预算(?:为|是|不超过|只有)?\s*(\d+(?:\.\d+)?)\s*(?:元|块钱?)?(?=\s*(?:$|[,。;，！？]|预算))", message)
+    if not total and not budget:
+        total = re.search(r"(\d+(?:\.\d+)?)\s*(?:元|块钱|块(?!田|地))(?!\s*(?:/|每)?亩)", message)
+    pump = re.search(r"(?:泵|灌溉)[^，,。；;\d]{0,12}(\d+(?:\.\d+)?)\s*(?:个?小时|h\b)", message, re.I)
+    if re.search(r"盯着|盯住|帮我盯|监控|哨兵|(?:只要|低于|高于|超过|连续下雨|达到|少于|小于|大于|[<>≤≥]).*?(?:自动起草|提醒|报警|通知)", message):
+        intent = "WATCHDOG_SETUP"
+    elif pump or re.search(r"全基地|所有地块|所有田|先救哪块|排班|排程|总预算|全场调度", message):
+        intent = "FLEET_SCHEDULE"
+    elif farm_log(message):
         intent = "FARM_LOG"
     elif re.search(r"安全|能不能|能否|可不可以|风险|禁忌", message):
         intent = "SAFETY_CHECK"
@@ -139,8 +147,55 @@ def parse_intent(request: IntentRequest):
         intent = "FIELD_ADVICE"
     constraints = re.findall(r"(?:不能|不要|禁止|不超过|最多|预算)[^，。；,;！？!?]*", message)
     return dict(intent=intent, budget_yuan_per_mu=float(budget[1]) if budget else None,
+                total_budget_yuan=float(total[1]) if total and intent == "FLEET_SCHEDULE" else None,
+                max_pump_hours=float(pump[1]) if pump and intent == "FLEET_SCHEDULE" else None,
                 requested_action=action[0] if action else None, requestedLayer=layer, spatialRequested=spatial,
                 mentions_heavy_irrigation=bool(heavy), constraints=constraints)
+
+
+@router.post("/parse-watchdog")
+def parse_watchdog(request: IntentRequest):
+    text = unicodedata.normalize("NFKC", request.message)
+    metrics = (("moisture_fc", "墒情", r"墒情|含水量|土壤湿度|相对湿度|水分|FC"),
+               ("rain_48h_mm", "48小时降雨", r"降雨|雨量|降水|下雨"),
+               ("aflatoxin_score", "黄曲霉评分", r"黄曲霉"),
+               ("soil_temp_c", "地温", r"地温|土壤温度|土温"))
+    operators = {"不低于": "gte", "不少于": "gte", "达到": "gte", "大于等于": "gte", ">=": "gte", "≥": "gte",
+                 "不超过": "lte", "不高于": "lte", "小于等于": "lte", "<=": "lte", "≤": "lte",
+                 "低于": "lt", "小于": "lt", "少于": "lt", "不足": "lt", "<": "lt",
+                 "高于": "gt", "超过": "gt", "大于": "gt", ">": "gt"}
+    matches = list(re.finditer("(" + "|".join(operators) + r")\s*(-?\d+(?:\.\d+)?)", text))
+    invalid = {"valid": False, "reason": "请明确一项监测指标、比较方向和数值阈值"}
+    if len(matches) != 1 or re.search(r"不要(?:监控|提醒|起草)|不再(?:监控|提醒|起草)", text):
+        return invalid
+    match = matches[0]
+    found = [(key, label) for key, label, pattern in metrics if re.search(pattern, text[:match.start()], re.I)]
+    if len(found) != 1:
+        return invalid
+    metric, label = found[0]
+    threshold = float(match[2])
+    if (metric in ("moisture_fc", "aflatoxin_score") and threshold < 0
+            or metric == "aflatoxin_score" and threshold > 100
+            or metric == "rain_48h_mm" and (threshold < 0 or re.match(r"\s*%", text[match.end():])
+                                          or re.search(r"(?<!\d)(?!48)\d+\s*小时", text[:match.start()]))):
+        return invalid
+    stage = re.search(r"苗期|花针期|结荚期|饱果期|收获期", text)
+    dry = bool(re.search(r"没雨|无雨|不下雨|无降水|没有降雨|无降雨|不降雨", text))
+    if dry and re.search(r"未来\s*(?!12\b)(?!12小时)\d+\s*小时[^,。;]*?(?:没雨|无雨|不下雨|无降水|没有降雨|无降雨|不降雨)", text):
+        return invalid
+    cooldown = re.search(r"冷却\s*(\d+)\s*小时", text)
+    action, title = "FARM_EVENT_BATCH", "巡田复核"
+    if "处方" in text:
+        action, title = "PRESCRIPTION_DRAFT", "植保处方" if re.search("植保|病虫|喷药|施药", text) else "施肥处方"
+    elif re.search("滴灌|浇水|灌溉|补水|灌水", text):
+        action, title = "IRRIGATION_TASK", "补钙滴灌" if "补钙" in text else "滴灌补水"
+    elif re.search("抢收|采收|起收", text):
+        title = "择晴抢收"
+    elif re.search("排涝|排水|清沟", text):
+        title = "清沟排涝"
+    return dict(valid=True, name=label + match[0] + " · " + title, metric=metric, operator=operators[match[1]],
+                threshold=threshold, growthStageFilter=stage[0] if stage else None, requireDryWeather12h=dry,
+                proposedActionType=action, proposedActionLabel=title, cooldownHours=int(cooldown[1]) if cooldown else 24)
 
 
 def render(value):
@@ -169,6 +224,11 @@ def option_text(option):
 
 
 def build_compact_evidence(evidence):
+    if evidence.get("fleetPlan"):
+        plan = evidence["fleetPlan"]
+        rows = [plan["summary"], *[f"{i['priority']} {i['fieldName']} {i['actionLabel']} {i['reason']}"
+                                   for i in plan["items"][:6]]]
+        return "\n".join(rows + ["按给定全基地排程解释先后与资源取舍。不要自算数值或添加地块。"])
     field = evidence.get("fieldProfile", {})
     scene = evidence.get("scenario", {})
     mode = evidence.get("strategyMode")
@@ -267,6 +327,9 @@ def build_compact_evidence(evidence):
 
 
 def offline_answer(evidence):
+    if evidence.get("fleetPlan"):
+        yield evidence["fleetPlan"]["summary"]
+        return
     vision = evidence.get("vision")
     if vision:
         name = vision.get("topPestName")
@@ -292,15 +355,46 @@ def offline_answer(evidence):
         yield "当前证据不足，请先复核生育期、墒情和近期风雨预报，再确定田间作业。"
 
 
+def fleet_sentences(chunks, plan):
+    # 仅排程逐句核对，避免跨 delta 的虚假地块或文献编号进入历史回放。
+    pending = ""
+    emitted = False
+    def checked(sentence):
+        if plan["scopeFieldCount"] == 1 and re.search(r"(?:其[他它余]|剩余|另外|第二|下一)(?:的|一)?(?:地块|块田|田块|农田)", sentence):
+            return ""
+        return CITATION.sub("", sentence)
+
+    for chunk in chunks:
+        *sentences, pending = re.split(r"(?<=[。！？；\n])", pending + chunk)
+        for sentence in sentences:
+            text = checked(sentence)
+            if text.strip():
+                emitted = True
+                yield text
+    tail = checked(pending)
+    if tail.strip():
+        yield tail
+    elif not emitted:
+        yield plan["summary"]
+
+
 def synthesize(evidence):
     config = llm_provider.Settings.load()
     passages = evidence.get("ragPassages", [])[:3]
-    grounded = any(evidence.get(key) for key in ("fieldProfile", "expertSteps", "whatIf", "safetyVeto"))
+    grounded = any(evidence.get(key) for key in ("fieldProfile", "expertSteps", "whatIf", "safetyVeto", "fleetPlan"))
     provider, model, chunks = "deterministic", "template", None
     if grounded or passages:
-        messages = [{"role": "system", "content": SYSTEM},
+        system = SYSTEM
+        if evidence.get("fleetPlan"):
+            system = ("你是花生基地调度员。用两句简短中文解释给定排程的原因和下一步。"
+                      "严格遵守排程，暂缓的作业不得安排执行。只讨论列出的地块，不补充数字，不写文献引用。")
+            if evidence["fleetPlan"]["scopeFieldCount"] == 1:
+                system += "本基地只有这一块田，禁止提及其他地块或跨田排序。"
+        messages = [{"role": "system", "content": system},
                     {"role": "user", "content": build_compact_evidence(evidence)}]
         provider, model, chunks = llm_provider.resolve(config, messages)
+        if chunks and evidence.get("fleetPlan"):
+            chunks = fleet_sentences(chunks, evidence["fleetPlan"])
     expected = "openai_compat" if config.use_cloud or config.provider == "openai_compat" else "ollama"
     yield sse("meta", dict(provider=provider, model=model, fallbackUsed=provider != expected))
     sent = []

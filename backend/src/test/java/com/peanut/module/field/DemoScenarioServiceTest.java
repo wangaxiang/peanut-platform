@@ -47,7 +47,7 @@ class DemoScenarioServiceTest {
     void permitsLocalPreviewAndAdminButRejectsScopedWrites() {
         var auth=org.mockito.Mockito.mock(com.peanut.module.auth.AuthService.class);
         var request=new org.springframework.mock.web.MockHttpServletRequest();
-        var controller=new DemoScenarioController(service,auth);
+        var controller=new DemoScenarioController(service,auth,event->{});
         controller.set(new DemoScenarioController.Change("flowering_drought"),request);
         org.mockito.Mockito.when(auth.enabled()).thenReturn(true);
         String key=com.peanut.module.auth.AuthHttp.class.getName()+".user";

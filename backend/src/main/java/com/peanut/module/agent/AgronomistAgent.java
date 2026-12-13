@@ -37,7 +37,8 @@ class AgronomistAgent {
                 base.sevenDayOutlook().avoidableLossYuanPerMu(),"SCYR 继续观察七天的可避免损失，未单独建模漫灌损失");
         List<KnowledgeModelClient.Hit> hits;
         var flags = new ArrayList<>(risks);
-        try {
+        if (message==null) hits=List.of(); // 排班与哨兵只需确定性判定，无需逐田检索文献。
+        else try {
             hits = knowledge.search(message,field.variety() == null ? "" : field.variety(),java.util.Objects.toString(report.growthStage(),"未定生育期"))
                     .hits().stream().filter(KnowledgeModelClient.Hit::passedThreshold).toList();
         } catch (org.springframework.web.server.ResponseStatusException unavailable) {

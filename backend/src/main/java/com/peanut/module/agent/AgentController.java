@@ -34,9 +34,10 @@ class AgentController {
     ResponseEntity<SseEmitter> chat(@Valid @RequestBody AgriAgentOrchestrator.Chat chat,HttpServletRequest request) {
         var user = AuthHttp.user(request);
         var session = agent.prepare(chat,user);
+        var scope = AuthHttp.fields(request);
         var snapshot = scenarios.snapshot();
         return streams.open(emit -> scenarios.with(snapshot,() -> {
-            agent.stream(chat,session,AgentRepository.owner(user),emit);
+            agent.stream(chat,session,AgentRepository.owner(user),emit,scope);
             return null;
         }));
     }

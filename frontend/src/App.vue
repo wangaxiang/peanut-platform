@@ -12,6 +12,7 @@ import NotificationCapsule from './components/NotificationCapsule.vue'
 import IotAccessPanel from './components/IotAccessPanel.vue'
 import LoginView from './views/LoginView.vue'
 import CopilotConversation from './components/CopilotConversation.vue'
+import { useAgentSpatial } from './stores/agentSpatial'
 import SpatialCommandBar from './components/SpatialCommandBar.vue'
 import EmptyState from './components/common/EmptyState.vue'
 import ErrorRetry from './components/common/ErrorRetry.vue'
@@ -38,6 +39,7 @@ const patrolTabs = [
 const hash = ref(window.location.hash)
 const auth = useAuthStore()
 const scenarios = useScenarioStore()
+const spatial = useAgentSpatial()
 const ready = ref(false)
 const bootError = ref('')
 const collapsed = ref(false)
@@ -112,8 +114,16 @@ async function loadHeader() {
     alertStats(id ? { fieldId: id } : {}).then(value => { if (request === headerRequest) alertCount.value = value.open }),
   ])
 }
-watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], () => {
+watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], (_, previous, cleanup) => {
+  const version = spatial.watchdogRevision + 1
+  spatial.$reset()
+  spatial.watchdogRevision = version
   if (ready.value && (!auth.enabled || auth.user)) {
+    spatial.refreshWatchdogs()
+    const poll = setInterval(() => {
+      if (!document.hidden && !spatial.watchdogOpen) spatial.refreshWatchdogs()
+    }, 60000)
+    cleanup(() => clearInterval(poll))
     loadFieldChoices()
     scenarios.load().catch(() => {})
     loadAgronomyReferences().catch(() => {})
@@ -127,7 +137,16 @@ watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], (
   }
 })
 watch(() => scenarios.revision, () => {
-  if (ready.value && (!auth.enabled || auth.user)) loadFieldChoices()
+  spatial.clearPriorityPins()
+  if (ready.value && (!auth.enabled || auth.user)) {
+    loadFieldChoices()
+    spatial.refreshWatchdogs()
+  }
+})
+watch(() => spatial.notifyWatchdog, (show, _, cleanup) => {
+  if (!show) return
+  const timer = setTimeout(() => { spatial.notifyWatchdog = false }, 12000)
+  cleanup(() => clearTimeout(timer))
 })
 watch(selectedField, () => { if (ready.value && (!auth.enabled || auth.user)) loadHeader() })
 function selectMapField(field) {
@@ -379,6 +398,10 @@ onBeforeUnmount(() => {
                    @update:field-id="selectedField = $event ?? ''" />
         <component v-else :is="current.component" />
         <SpatialCommandBar ref="command" :map-active="current.component===MapView" @submit="runCommand" />
+        <Transition name="agent-fade">
+          <button v-if="spatial.notifyWatchdog && !copilotOpen" class="watchdog-notice"
+            @click="runCommand(); spatial.watchdogOpen=true">主动哨兵已命中并为您起草审批单，点击查看</button>
+        </Transition>
       </div>
     </div>
     <dialog id="copilot-drawer" ref="drawer" class="bp-drawer" aria-labelledby="copilot-title" @click="followDrawerLink"
@@ -389,7 +412,7 @@ onBeforeUnmount(() => {
         <button type="button" class="bp-control" aria-label="关闭 Agri-Agent" autofocus @click="closeCopilot"><Close /></button>
       </div>
       <CopilotConversation :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft" @refresh="refreshAgentContext"
-        :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="selectedField = $event" />
+        :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="selectedField = $event" @close="closeCopilot" />
     </dialog>
   </div>
 </template>

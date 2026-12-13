@@ -1,7 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElButton, ElOption, ElSelect } from 'element-plus'
-import { ArrowRight, Clock, Coin, DataAnalysis, Location, Plus, EditPen, Sunny } from '@element-plus/icons-vue'
+import { ArrowRight, Bell, Clock, Coin, DataAnalysis, Location, Plus, EditPen, Sunny } from '@element-plus/icons-vue'
+import AgentFleetScheduleCard from './AgentFleetScheduleCard.vue'
+import AgentWatchdogPanel from './AgentWatchdogPanel.vue'
 import { getFieldSummary } from '../api/fields'
 import { sampleAge } from '../api/agronomy'
 import { getAgentStatus, getAgentTurns, listAgentSessions, streamAgentChat, visionDiagnoseAgent } from '../api/agent'
@@ -16,7 +18,7 @@ import AgentSafetyVetoBanner from './AgentSafetyVetoBanner.vue'
 import AgentWhatIfCard from './AgentWhatIfCard.vue'
 
 const props = defineProps({ field:Object, fields:Array, draft:Object, pagePrompt:String, open:Boolean })
-const emit = defineEmits(['select','refresh'])
+const emit = defineEmits(['select','refresh','close'])
 const spatial = useAgentSpatial()
 const composer = ref()
 const scenarios = useScenarioStore()
@@ -25,6 +27,21 @@ const strategy = ref('BALANCED')
 const sessions = ref([])
 const sessionId = ref(null)
 const historyOpen = ref(false)
+const alertCount = computed(() => spatial.activeWatchdogAlerts.length)
+const enabledCount = computed(() => spatial.rules.filter(rule => rule.enabled).length)
+watch(() => spatial.watchdogOpen, open => {
+  if (!open) return
+  historyOpen.value = spatial.notifyWatchdog = false
+  spatial.refreshWatchdogs()
+})
+function focusItem(plan,item) {
+  spatial.locate({
+    flyToFieldId:item.fieldId, fieldName:item.fieldName,
+    priorityPins:plan.items.map(({fieldId,fieldName,priority,status,actionLabel}) => ({fieldId,fieldName,priority,status,label:actionLabel})),
+  })
+  if (!location.hash.startsWith('#/fields')) location.hash = '#/fields'
+  emit('close')
+}
 const turns = ref([])
 const metrics = ref(null)
 const engine = ref({provider:'connecting'})
@@ -62,6 +79,7 @@ function changeStrategy(mode) {
   hintTimer = setTimeout(() => { hint.value = '' }, 1800)
 }
 function reset() {
+  spatial.watchdogOpen = false
   composer.value?.clear()
   revision++
   controller?.abort()
@@ -87,10 +105,11 @@ watch([() => props.field?.id, () => scenarios.revision], () => {
 })
 watch([() => props.open, () => props.field?.id, () => scenarios.revision], async ([open,id], _, cleanup) => {
   if (!open) {
+    spatial.watchdogOpen = false
     composer.value?.stop()
     spatial.pendingPrompt = null
     historyOpen.value = false
-    controller?.abort()
+    if (!turns.value.at(-1)?.fleetPlan) controller?.abort()
     return
   }
   let active = true
@@ -120,6 +139,8 @@ async function replay(session) {
     const rows = await getAgentTurns(session.id)
     if (version !== revision) return
     turns.value = rows.map(row => ({ ...row, question:row.userMessage, grounded:row.trace.grounded }))
+    const fleet = rows.findLast(row => row.fleetPlan)
+    if (fleet) spatial.locate(fleet.spatialDirective)
     strategy.value = session.strategyMode
     sessionId.value = session.id
     await nextTick()
@@ -137,6 +158,7 @@ function farmLog(turn,provider=turn.provider) {
   return (turn.intent ?? turn.trace?.intent?.intent)==='FARM_LOG' && provider==='deterministic'
 }
 function attribution(turn) {
+  if (turn.model==='watchdog') return '由哨兵规则引擎解析'
   if (farmLog(turn)) {
     const status = batch(turn)?.status
     if (status==='EXECUTED') return '由农事快记引擎拆解，已正式入账'
@@ -190,11 +212,12 @@ async function send(message, file) {
         case 'stage': turn.stage = data.message; break
         case 'trace': turn.trace = data; turn.stage = '正在凝练仲裁结论'; break
         case 'what_if': turn.whatIf = data; break
+        case 'fleet_plan': turn.fleetPlan = data; break
         case 'actions': turn.actions = data; break
         case 'spatial': spatial.locate(data); break
         case 'sources': turn.sources = data; break
         case 'meta':
-          if (!farmLog(turn,data.provider)) engine.value = data
+          if (!farmLog(turn,data.provider) && data.model!=='watchdog') engine.value = data
           break
         case 'delta': turn.answer += data.text; break
         case 'done':
@@ -219,6 +242,7 @@ watch([() => props.open, () => props.field?.id, () => spatial.pendingPrompt, pen
   }, { flush:'post' })
 function updated(turn,index,result) {
   turn.actions[index] = result
+  if (result.status==='EXECUTED' && result.actionType==='WATCHDOG_CREATE') spatial.refreshWatchdogs()
   if (result.status==='EXECUTED') emit('refresh',result)
 }
 </script>
@@ -233,7 +257,11 @@ function updated(turn,index,result) {
     <span class="engine" :class="engine?.provider" :title="engine?.model" tabindex="0">
       {{ engineLabel(engine?.provider,engine?.model) }}
     </span>
-    <button class="icon" aria-label="历史会话" :aria-expanded="historyOpen" :disabled="pending || loading" @click="historyOpen=!historyOpen"><Clock /></button>
+    <button class="icon watchdog-trigger" aria-label="主动哨兵" :title="alertCount+' 条未读 · '+enabledCount+' 条值守中'"
+      :aria-expanded="spatial.watchdogOpen" @click="spatial.watchdogOpen=!spatial.watchdogOpen">
+      <Bell /><small v-if="alertCount || enabledCount" :class="{unread:alertCount}">{{ alertCount || enabledCount }}</small>
+    </button>
+    <button class="icon" aria-label="历史会话" :aria-expanded="historyOpen" :disabled="pending || loading" @click="spatial.watchdogOpen=false; historyOpen=!historyOpen"><Clock /></button>
     <button class="icon" aria-label="新建对话" :disabled="pending" @click="reset"><Plus /></button>
     <Transition name="agent-fade">
       <div v-if="historyOpen" class="history">
@@ -246,7 +274,10 @@ function updated(turn,index,result) {
     </Transition>
     <Transition name="agent-fade"><small v-if="hint" class="hint" role="status">{{ hint }}</small></Transition>
   </section>
-  <div ref="timeline" class="copilot-timeline" :class="{'is-welcome': !turns.length}" @click="historyOpen=false">
+  <Transition name="agent-fade">
+    <AgentWatchdogPanel v-if="spatial.watchdogOpen" :fields="fields" @refresh="emit('refresh',$event)" />
+  </Transition>
+  <div ref="timeline" class="copilot-timeline" :class="{'is-welcome': !turns.length}" @click="historyOpen=spatial.watchdogOpen=false">
     <p v-if="problem" class="copilot-error" role="alert">{{ problem }}</p>
     <p v-if="loading" role="status">正在恢复历史会话…</p>
     <section v-if="!turns.length" class="copilot-welcome">
@@ -262,6 +293,10 @@ function updated(turn,index,result) {
           <span v-if="metrics?.soilTempC != null">{{ metrics.soilTempSource==='simulated'?'模拟':'' }}地温 {{ metrics.soilTempC.toFixed(1) }} °C</span>
         </div>
         <div class="copilot-suggestions">
+          <div class="fleet-prompts">
+            <button @click="send('这周全基地只批 2000 元预算，水泵最多开 6 小时，先救哪块地？')">全基地 2,000 元排班</button>
+            <button @click="send('盯着'+field.name+'，只要花针期土壤含水量低于 50% FC 且无雨，就自动起草补钙滴灌单发给我审')">设低墒情滴灌哨兵</button>
+          </div>
           <button v-for="(prompt,index) in prompts" :key="prompt" @click="send(index===0 && pagePrompt ? prompt+'\n'+pagePrompt : prompt)">
             <span class="copilot-suggestion-icon"><component :is="promptIcons[index]" /></span>
             <span>{{ prompt }}</span><ArrowRight class="copilot-suggestion-arrow" />
@@ -277,7 +312,9 @@ function updated(turn,index,result) {
       <AgentTraceAccordion v-if="turn.trace?.expertSteps?.length" :trace="turn.trace" />
       <AgentWhatIfCard v-if="turn.whatIf" :comparison="turn.whatIf" :preview="turn.trace.proposedActionPreview"
         :field-id="field.id" :budget="turn.trace.intent.budget_yuan_per_mu" />
+      <AgentFleetScheduleCard v-if="turn.fleetPlan" :plan="turn.fleetPlan" @focus="focusItem(turn.fleetPlan,$event)" />
       <AgentActionCard v-for="(action,i) in turn.actions" :key="action.id" :action="action"
+        :target-field="turn.fleetPlan?.items.find(item=>item.fieldId===action.fieldId)?.fieldName"
         :saved="!!(turn.turnId || turn.id)" @updated="updated(turn,i,$event)" />
       <div class="copilot-answer">
         <p v-if="turn.pending && !turn.answer" class="rag-stage" role="status">{{ turn.stage }}</p>
@@ -301,6 +338,11 @@ function updated(turn,index,result) {
 .agent-tools button { border:0; background:transparent; color:#375848; font:inherit; cursor:pointer; min-height:34px; border-radius:18px }
 .agent-tools button:disabled { opacity:.45; cursor:default }
 .agent-tools .icon { display:grid; place-items:center; width:34px; padding:0 }
+.watchdog-trigger { position:relative }
+.watchdog-trigger small { position:absolute; top:0; right:0; border-radius:12px; background:#155e42; color:white; min-width:15px; font:11px/15px system-ui; font-variant-numeric:tabular-nums }
+.watchdog-trigger .unread { background:#b86b11 }
+.fleet-prompts { display:grid; grid-template-columns:1fr 1fr; gap:8px }
+.bp-drawer .copilot-suggestions .fleet-prompts button { display:block; text-align:center; color:#155e42; background:#edf6ef; font-size:13px; padding:7px; min-height:44px }
 .agent-tools .icon:hover,.agent-tools [aria-expanded=true] { background:#edf5ef }
 .agent-tools svg,.copilot-welcome h3 svg { width:18px; height:18px }
 .agent-tools .modes { display:flex; padding:3px; border-radius:24px; background:#f1f5f2; font-size:13px }
@@ -333,7 +375,8 @@ function updated(turn,index,result) {
   .bp-drawer .copilot-timeline { padding-inline:10px }
 }
 .agent-tools .short-mode { display:none }
-@media(max-width:425px){.agent-tools .modes span:first-child { display:none }.agent-tools .short-mode { display:inline }.agent-tools .modes button { padding:0 4px }}
+@media(max-width:500px){.agent-tools .modes span:first-child { display:none }.agent-tools .short-mode { display:inline }.agent-tools .modes button { padding:0 4px }}
+@media(max-width:370px){.agent-tools .engine { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }}
 @media(max-width:350px){.agent-tools { padding-inline:3px }.agent-tools .engine { font-size:10px; gap:2px }}
 @media(pointer:coarse),(max-width:760px){.agent-tools button,.bp-drawer .el-button,.bp-drawer .bp-control { min-height:44px; min-width:44px }.bp-drawer textarea { font-size:16px }}
 @media(prefers-reduced-motion:no-preference){

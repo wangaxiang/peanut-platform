@@ -34,6 +34,14 @@ class AgentRepository {
                 """).param("id",id).param("owner",owner(user)).query((r,n) -> new Session(id,r.getLong(2),
                         AgentStrategyMode.valueOf(r.getString(3)))).optional().orElseThrow(AgentRepository::missing);
         if (user != null) user.checkField(session.fieldId());
+        // 已生成的摘要也会提及其他地块，权限收缩后不能只过滤地图标记。
+        if (user!=null && user.scoped()) {
+            db.sql("""
+                    SELECT DISTINCT (item->>'fieldId')::bigint FROM agent_turn t
+                    CROSS JOIN LATERAL jsonb_array_elements(t.fleet_plan_json->'items') item
+                    WHERE session_id=:id AND fleet_plan_json IS NOT NULL
+                    """).param("id",id).query(Long.class).list().forEach(user::checkField);
+        }
         return session;
     }
     static ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND,"会话不存在"); }
@@ -54,7 +62,7 @@ class AgentRepository {
                     scenario_key AS "scenarioKey",user_message AS "userMessage",intent,strategy_mode AS "strategyMode",
                     trace_json AS trace,what_if_json AS "whatIf",citations_json AS sources,answer_markdown AS answer,
                     llm_provider AS provider,llm_model AS model,latency_ms AS "latencyMs",created_at AS "createdAt",
-                    spatial_directive_json AS "spatialDirective",
+                    spatial_directive_json AS "spatialDirective",fleet_plan_json AS "fleetPlan",
                     (SELECT coalesce(jsonb_agg(a ORDER BY a.id),'[]'::jsonb)
                      FROM (SELECT %s FROM agent_action_audit WHERE turn_id=turns.id) a) AS actions
                     FROM agent_turn turns WHERE session_id=:id ORDER BY id) t
@@ -86,24 +94,30 @@ class AgentRepository {
         }
         long turn=db.sql("""
                 INSERT INTO agent_turn(session_id,field_id,scenario_key,user_message,intent,strategy_mode,
-                    trace_json,what_if_json,citations_json,answer_markdown,llm_provider,llm_model,latency_ms,spatial_directive_json)
+                    trace_json,what_if_json,citations_json,answer_markdown,llm_provider,llm_model,latency_ms,spatial_directive_json,fleet_plan_json)
                 VALUES (:id,:field,:scenario,:message,:intent,:mode,CAST(:trace AS jsonb),CAST(:whatIf AS jsonb),
-                    CAST(:sources AS jsonb),:answer,:provider,:model,:latency,CAST(:spatial AS jsonb)) RETURNING id
+                    CAST(:sources AS jsonb),:answer,:provider,:model,:latency,CAST(:spatial AS jsonb),CAST(:fleet AS jsonb)) RETURNING id
                 """).param("id",session.id()).param("field",session.fieldId()).param("scenario",scenario)
                 .param("message",chat.message()).param("intent",intent).param("mode",session.strategyMode().name())
                 .param("trace",encode(trace)).param("whatIf",encode(whatIf)).param("sources",done.required("sources").toString())
                 .param("answer",done.required("answer").textValue()).param("provider",done.required("provider").textValue())
                 .param("model",done.required("model").textValue()).param("latency",latency)
+                .param("fleet",done.has("fleetPlan")?done.get("fleetPlan").toString():null)
                 .param("spatial",encode(spatial)).query(Long.class).single();
-        for (var card:cards) db.sql("""
+        for (var card:cards) insertAction(turn,scenario,card);
+        return turn;
+    }
+
+    void insertAction(Long turn,String scenario,AgentProposals.Card card) {
+        db.sql("""
                 INSERT INTO agent_action_audit(id,turn_id,field_id,scenario_key,action_type,safety_level,status,
                         veto_reason,proposed_payload_json)
                 VALUES (:id,:turn,:field,:scenario,:type,:level,:status,:reason,CAST(:payload AS jsonb))
-                """).param("id",card.id()).param("turn",turn).param("field",session.fieldId()).param("scenario",scenario)
+                """).param("id",card.id()).param("turn",turn).param("field",card.fieldId()).param("scenario",scenario)
                 .param("type",card.actionType()).param("level",card.safetyLevel()).param("status",card.status())
                 .param("reason",card.vetoReason()).param("payload",card.proposedPayload().toString()).update();
-        return turn;
     }
+    JsonNode tree(Object value) { return json.valueToTree(value); }
     JsonNode parse(String value) {
         try { return json.readTree(value); } catch (JsonProcessingException e) { throw new IllegalStateException(e); }
     }

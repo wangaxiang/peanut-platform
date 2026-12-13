@@ -131,6 +131,18 @@ public class FieldWeather {
         return remote(id,clock.instant()).days();
     }
 
+    public boolean dryNext12Hours(long id) {
+        var scene=scenarios.snapshot();
+        if (scene!=DemoScenarioService.Scenario.LIVE) return scene.rain==0 && scene.probability<50;
+        var instant=clock.instant();
+        var data=remote(id,instant);
+        if (!fresh(data,instant)) return false;
+        var now=LocalDateTime.ofInstant(instant,ZONE);
+        var hours=data.hours().stream().filter(h->h.time().isAfter(now) && !h.time().isAfter(now.plusHours(12))).toList();
+        return hours.size()==12 && hours.stream().allMatch(h->h.rain()!=null && h.rain()==0
+                && h.probability()!=null && h.probability()<50);
+    }
+
     public Double precipitationMm48h(long id) {
         var scene = scenarios.snapshot();
         if (scene != DemoScenarioService.Scenario.LIVE)

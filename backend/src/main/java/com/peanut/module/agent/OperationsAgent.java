@@ -27,11 +27,19 @@ class OperationsAgent {
     Report preview(FieldVO field, AgentStrategyMode mode, EconomistAgent.Option selected, Devices devices,
                       FieldWeather.SprayWindow spray) {
         long start = System.nanoTime();
+        var plan=preview(field,mode,selected.action(),selected.coverage(),selected.condition(),devices,spray);
+        var step = AgentStep.finish(start,"operations","农机作业调度专家","作业预览","info",
+                selected.label() + "。" + plan.advisory(),java.util.Map.of("proposedActionPreview",plan),List.of());
+        return new Report(plan,step);
+    }
+
+    Preview preview(FieldVO field,AgentStrategyMode mode,String action,BigDecimal coverage,String condition,
+                    Devices devices,FieldWeather.SprayWindow spray) {
         BigDecimal quota = null, water = null, mass = null, concentration = null;
-        String advisory = selected.condition();
-        if ("IRRIGATION_AND_CALCIUM".equals(selected.action())) {
+        String advisory = condition;
+        if ("IRRIGATION_AND_CALCIUM".equals(action)) {
             quota = BigDecimal.valueOf(PeanutYieldEngine.DRIP_WATER_M3_PER_MU);
-            var area = field.areaMu().multiply(selected.coverage());
+            var area = field.areaMu().multiply(coverage);
             water = quota.multiply(area);
             var caPerMu = jdbc.sql("""
                     SELECT (summary->>'total_cao_kg')::numeric / (summary->>'total_area_mu')::numeric
@@ -48,9 +56,6 @@ class OperationsAgent {
             } else advisory = "未确认补钙处方，先小水补墒，待核定水溶肥品种和用量后再称料";
             if (devices.online() == 0) advisory += "。当前未检测到在线水肥控制器，可人工启泵或先在设备页接入控制器";
         }
-        var plan = new Preview(selected.action(),selected.coverage(),quota,water,mass,concentration,advisory,devices,spray);
-        var step = AgentStep.finish(start,"operations","农机作业调度专家","作业预览","info",
-                selected.label() + "。" + advisory,java.util.Map.of("proposedActionPreview",plan),List.of());
-        return new Report(plan,step);
+        return new Preview(action,coverage,quota,water,mass,concentration,advisory,devices,spray);
     }
 }

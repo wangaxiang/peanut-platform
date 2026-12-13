@@ -62,7 +62,7 @@ class AgriAgentOrchestratorTest {
     @Test
     void rejectsWrongFieldBeforeSubmittingWork() {
         var repo = mock(AgentRepository.class);
-        var agent = new AgriAgentOrchestrator(null,null,null,null,null,null,null,null,null,repo,null,null);
+        var agent = new AgriAgentOrchestrator(null,null,null,null,null,null,null,null,null,repo,null,null,null);
         var chat = new AgriAgentOrchestrator.Chat(9,UUID.randomUUID(),"查看",null);
         var user = new AuthService.User(3,"viewer","VIEWER",List.of(5L));
         assertThatThrownBy(() -> agent.prepare(chat,user)).isInstanceOf(ResponseStatusException.class);
@@ -177,7 +177,7 @@ class AgriAgentOrchestratorTest {
         var repo=mock(AgentRepository.class);
         var agent=new AgriAgentOrchestrator(fields,scenes,mock(PeanutYieldService.class,RETURNS_DEEP_STUBS),
                 mock(ScoutAgent.class,RETURNS_DEEP_STUBS),agro,mock(OperationsAgent.class,RETURNS_DEEP_STUBS),
-                mock(EconomistAgent.class,RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,repo,proposals,java.time.Clock.systemUTC());
+                mock(EconomistAgent.class,RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,repo,proposals,java.time.Clock.systemUTC(),null);
         when(model.synthesizeAgent(any(),any())).thenAnswer(call -> {
             Map<String,Object> evidence=call.getArgument(0);
             assertThat(evidence).containsKeys("whatIf","options","vision","ragPassages");
@@ -222,7 +222,7 @@ class AgriAgentOrchestratorTest {
         var agent = new AgriAgentOrchestrator(fields,scenes,mock(PeanutYieldService.class, RETURNS_DEEP_STUBS),
                 mock(ScoutAgent.class, RETURNS_DEEP_STUBS),agro,mock(OperationsAgent.class, RETURNS_DEEP_STUBS),
                 mock(EconomistAgent.class, RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,mock(AgentRepository.class),
-                mock(AgentProposals.class),java.time.Clock.systemUTC());
+                mock(AgentProposals.class),java.time.Clock.systemUTC(),null);
         var chat = new AgriAgentOrchestrator.Chat(6,null,"巡田",null);
         var stop = new IllegalStateException("证据已发送");
         when(model.synthesizeAgent(anyMap(),any())).thenThrow(stop);

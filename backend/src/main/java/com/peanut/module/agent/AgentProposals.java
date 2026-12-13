@@ -18,7 +18,8 @@ import org.springframework.stereotype.Component;
 class AgentProposals {
     record Card(long id,long fieldId,String actionType,String safetyLevel,String status,String vetoReason,
                 JsonNode proposedPayload) {}
-    record Spatial(long flyToFieldId,String fieldName,String focusReason,String switchLayer,String highlightLabel) {}
+    record Pin(long fieldId,String fieldName,int priority,String status,String label) {}
+    record Spatial(long flyToFieldId,String fieldName,String focusReason,String switchLayer,String highlightLabel,List<Pin> priorityPins) {}
 
     private final JdbcClient db;
     private final ObjectMapper json;
@@ -36,7 +37,7 @@ class AgentProposals {
             default -> field.name();
         };
         return new Spatial(field.id(),field.name(),intent.path("spatialRequested").asBoolean()
-                ? "按用户要求定位地块" : "本轮决策地块",layer,label);
+                ? "按用户要求定位地块" : "本轮决策地块",layer,label,List.of());
     }
 
     private Card card(String type,ObjectNode payload,String reason) {
@@ -51,7 +52,30 @@ class AgentProposals {
         return card("FARM_EVENT_BATCH",json.createObjectNode().put("fieldId",field).set("events",events),null);
     }
 
-    private Card schedule(long field,LocalDate today,String type,String detail) {
+    Card watchdog(long field,String message,JsonNode parsed) {
+        ObjectNode payload=parsed.deepCopy();
+        return card("WATCHDOG_CREATE",payload.put("fieldId",field).put("naturalText",message),null);
+    }
+
+    Card watchdogAction(FieldVO field,JsonNode rule,OperationsAgent operations,boolean demo,LocalDate today) {
+        var label=rule.required("proposedActionLabel").asText();
+        return switch (rule.required("proposedActionType").asText()) {
+            case "IRRIGATION_TASK" -> {
+                if (field.areaMu()==null || field.areaMu().signum()<=0)
+                    yield schedule(field.id(),today,"INSPECT","核实地块面积后复核灌溉条件");
+                var mode=AgentStrategyMode.BALANCED;
+                var preview=operations.preview(field,mode,"IRRIGATION_AND_CALCIUM",BigDecimal.ONE,label,
+                        operations.devices(field.id()),null);
+                yield task(field,preview,demo,mode);
+            }
+            case "PRESCRIPTION_DRAFT" -> draft(field,label.contains("植保"));
+            case "FARM_EVENT_BATCH" -> schedule(field.id(),today,label.contains("抢收")?"HARVEST":
+                    label.contains("排涝")?"DRAIN":"INSPECT",label);
+            default -> throw new IllegalArgumentException("不支持的哨兵动作");
+        };
+    }
+
+    Card schedule(long field,LocalDate today,String type,String detail) {
         var event=json.createObjectNode().put("eventType",type).put("eventDate",today.toString())
                 .put("remark","【计划】"+detail).putNull("productName").putNull("dosageText")
                 .putNull("totalCostYuan").putNull("safetyIntervalDays");
@@ -69,8 +93,7 @@ class AgentProposals {
         }
         return switch (plan.action()) {
             case "IRRIGATION_AND_CALCIUM" -> {
-                payload.put("maxConcentrationPct",mode==AgentStrategyMode.ECO_GREEN ? 0.4 : 0.5);
-                var task=card("IRRIGATION_TASK",irrigation(payload,field,plan,rehearsal),null);
+                var task=task(field,plan,rehearsal,mode);
                 yield plan.calciumNitrateKg()==null ? List.of(task,draft(field,false)) : List.of(task);
             }
             case "SPRAY_AND_GROWTH_CONTROL" -> "rain_wait".equals(agro.radar().growthControl().status())
@@ -96,15 +119,32 @@ class AgentProposals {
         return card("PRESCRIPTION_DRAFT",payload,null);
     }
 
-    private ObjectNode irrigation(ObjectNode payload,FieldVO field,OperationsAgent.Preview plan,boolean rehearsal) {
-        record Device(long id,int zones,BigDecimal flow) {}
-        var device=db.sql("""
+    Card task(FieldVO field,OperationsAgent.Preview plan,boolean rehearsal,AgentStrategyMode mode) {
+        var payload=json.createObjectNode().put("fieldId",field.id())
+                .put("maxConcentrationPct",mode==AgentStrategyMode.ECO_GREEN ? 0.4 : 0.5);
+        return card("IRRIGATION_TASK",irrigation(payload,field,plan,rehearsal),null);
+    }
+
+    record Device(long id,int zones,BigDecimal flow) {
+        int zoneCount(BigDecimal coverage) {
+            return Math.max(1,coverage.multiply(BigDecimal.valueOf(zones)).intValue());
+        }
+        BigDecimal hourly(BigDecimal coverage) {
+            return flow.multiply(BigDecimal.valueOf(60L*zoneCount(coverage))).movePointLeft(3);
+        }
+    }
+    java.util.Optional<Device> device(FieldVO field,boolean rehearsal) {
+        return db.sql("""
                 SELECT id,zone_count,max_flow_lmin FROM irrigation_device
                 WHERE field_id=:field AND online AND status='active' AND zone_count>0 AND max_flow_lmin>0
                     AND current_phase IS DISTINCT FROM 'fault' AND (NOT :demo OR access_mode='simulated')
                 ORDER BY id LIMIT 1
                 """).param("field",field.id()).param("demo",rehearsal)
                 .query((r,n)->new Device(r.getLong(1),r.getInt(2),r.getBigDecimal(3))).optional();
+    }
+
+    private ObjectNode irrigation(ObjectNode payload,FieldVO field,OperationsAgent.Preview plan,boolean rehearsal) {
+        var device=device(field,rehearsal);
         var area=field.areaMu().multiply(plan.coverage());
         var water=plan.totalWaterM3().setScale(2,RoundingMode.HALF_UP);
         var advisory=plan.advisory();
@@ -113,7 +153,7 @@ class AgentProposals {
                 .putNull("deviceId").putNull("durationMin").put("acknowledgeWarnings",false).putArray("zoneIds");
         if (device.isPresent()) {
             var d=device.get();
-            int count=Math.max(1,plan.coverage().multiply(BigDecimal.valueOf(d.zones())).intValue());
+            int count=d.zoneCount(plan.coverage());
             payload.put("deviceId",d.id()).set("zoneIds",json.valueToTree(IntStream.rangeClosed(1,count).toArray()));
             payload.put("maxFlowLMin",d.flow());
             var capacity=d.flow().multiply(BigDecimal.valueOf(240L*count)).movePointLeft(3);

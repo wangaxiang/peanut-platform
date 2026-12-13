@@ -218,6 +218,36 @@ const listTotal=computed(()=>isFiltered.value?filteredRows.value.length:fields.t
 const theme = ref('standard')
 const spatial = useAgentSpatial()
 const note = ref(null)
+watch([mapReady, () => spatial.priorityPins, () => fields.mapRows, drawing, fieldForm],
+  ([ready,pins,rows,editing,form],_,cleanup) => {
+    if (!ready || editing || form || !pins.length) return
+    const markers = []
+    cleanup(() => markers.forEach(marker => marker.remove()))
+    const geometries = new Map(rows.map(field => [field.id,field.geometry]))
+    for (const pin of pins) {
+      const ring = outerRing(geometries.get(pin.fieldId))
+      if (!ring) continue
+      // 将坐标平移到首个顶点，减少小地块质心计算的浮点误差。
+      const [lng,lat] = ring[0]
+      let area = 0, x = 0, y = 0
+      for (let i=1; i<ring.length; i++) {
+        const [a,b] = ring[i-1], [c,d] = ring[i]
+        const weight = (a-lng)*(d-lat)-(b-lat)*(c-lng)
+        area += weight
+        x += (a+c-2*lng)*weight
+        y += (b+d-2*lat)*weight
+      }
+      if (!area) continue
+      const element = document.createElement('div')
+      const label = document.createElement('span')
+      label.className = 'fleet-pin '+pin.status
+      const rank = pin.priority<=20 ? String.fromCodePoint(0x245f+pin.priority) : pin.priority
+      label.textContent = rank+' '+(pin.status==='DEFERRED'?'暂缓观察':pin.label)
+      element.title = pin.fieldName+' · '+pin.label
+      element.append(label)
+      markers.push(new maplibregl.Marker({element,anchor:'bottom'}).setLngLat([lng+x/(3*area),lat+y/(3*area)]).addTo(map))
+    }
+  })
 const layerNames = { ndvi:'长势', prescription:'处方', pest:'病虫害' }
 function switchView(layer) {
   theme.value = layer==='ndvi' ? 'ndvi' : 'standard'
@@ -232,7 +262,8 @@ watch([mapReady, () => spatial.spatialDirective, drawing, fieldForm], async ([re
   try {
     const field = fields.mapRows.find(f => f.id===id) ?? await getField(id)
     if (!active) return
-    selectField(field)
+    if (directive.priorityPins?.length) locate(field)
+    else selectField(field)
     note.value = directive
     if (directive.switchLayer) switchView(directive.switchLayer)
     spatial.spatialDirective = null
@@ -1056,7 +1087,11 @@ async function saveEvent(values) {
       aria-label="地块地图" @pointerover="mapPointerOver">
         <div ref="mapElement" class="map-canvas"></div>
         <Transition name="agent-fade">
-          <div v-if="note && selected?.id===note.flyToFieldId && !toolsOpen" class="spatial-note" role="status">
+          <div v-if="spatial.priorityPins.length && !toolsOpen && !drawing && !fieldForm" class="spatial-note" role="status">
+            <span>优先排程 · {{ spatial.priorityPins.length }} 块田</span>
+            <button @click="spatial.clearPriorityPins(); note=null">清除排程标号</button>
+          </div>
+          <div v-else-if="note && !note.priorityPins?.length && selected?.id===note.flyToFieldId && !toolsOpen" class="spatial-note" role="status">
             <span>Agri-Agent 已定位至 {{ note.fieldName }}</span>
             <button v-if="note.switchLayer" @click="switchView(note.switchLayer)">查看{{ layerNames[note.switchLayer] }}</button>
             <button v-else @click="locate(selected)">重新定位</button>

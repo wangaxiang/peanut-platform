@@ -27,11 +27,13 @@ class AgriAgentOrchestrator {
     private final AgentRepository repo;
     private final AgentProposals proposals;
     private final Clock clock;
+    private final FleetSchedulerEngine fleet;
 
     AgriAgentOrchestrator(FieldService fields,DemoScenarioService scenarios,PeanutYieldService yields,ScoutAgent scout,
                           AgronomistAgent agronomist,OperationsAgent operations,EconomistAgent economist,
                           CoordinatorAgent coordinator,KnowledgeModelClient model,AgentRepository repo,
-                          AgentProposals proposals,Clock clock) {
+                          AgentProposals proposals,Clock clock,FleetSchedulerEngine fleet) {
+        this.fleet=fleet;
         this.proposals=proposals; this.clock=clock;
         this.fields=fields; this.scenarios=scenarios; this.yields=yields; this.scout=scout; this.agronomist=agronomist;
         this.operations=operations; this.economist=economist; this.coordinator=coordinator; this.model=model; this.repo=repo;
@@ -48,11 +50,20 @@ class AgriAgentOrchestrator {
         return new AgentRepository.Session(previous == null ? UUID.randomUUID() : previous.id(), chat.fieldId(), mode);
     }
     void stream(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit) {
-        consult(chat,session,owner,emit,null,System.nanoTime());
+        stream(chat,session,owner,emit,List.of(session.fieldId()));
+    }
+
+    void stream(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,List<Long> scope) {
+        consult(chat,session,owner,emit,null,System.nanoTime(),scope);
     }
 
     long consult(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,
                  ObjectNode vision,long start) {
+        return consult(chat,session,owner,emit,vision,start,List.of(session.fieldId()));
+    }
+
+    private long consult(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,
+                         ObjectNode vision,long start,List<Long> scope) {
         long id = session.fieldId();
         var mode = session.strategyMode();
         var scene = scenarios.status();
@@ -70,6 +81,44 @@ class AgriAgentOrchestrator {
         var intentKey = intent.required("intent").textValue();
         var today=LocalDate.now(clock.withZone(Agronomy.ZONE));
         var spatial=proposals.spatial(field,intent);
+        if ("FLEET_SCHEDULE".equals(intentKey) || "WATCHDOG_SETUP".equals(intentKey)) {
+            var trace=new LinkedHashMap<String,Object>();
+            trace.put("scenario",scene); trace.put("intent",intent); trace.put("expertSteps",List.of());
+            trace.put("ragPassages",List.of()); trace.put("grounded",true);
+            emit.accept("trace",trace);
+            List<AgentProposals.Card> cards;
+            ObjectNode result;
+            if ("FLEET_SCHEDULE".equals(intentKey)) {
+                var scheduled=fleet.schedule(scope,limit(intent,"total_budget_yuan"),limit(intent,"max_pump_hours"),
+                        mode,intent.path("mentions_heavy_irrigation").asBoolean(),scene.active(),today);
+                var plan=scheduled.plan();
+                cards=scheduled.cards();
+                spatial=scheduled.spatial();
+                emit.accept("fleet_plan",plan);
+                emit.accept("actions",cards); emit.accept("spatial",spatial); emit.accept("sources",List.of());
+                var received=new AnswerEvents(emit);
+                var done=model.synthesizeAgent(Map.of("message",question,"fleetPlan",plan),received::accept);
+                received.verify(done);
+                trace.put("meta",received.meta);
+                trace.put("grounded",done.required("grounded").booleanValue());
+                result=done.deepCopy();
+                result.set("fleetPlan",repo.tree(plan));
+            } else {
+                var parsed=model.parseWatchdog(Map.of("message",question,"field_name",field.name(),"growth_stage",stage));
+                cards=parsed.path("valid").asBoolean()?List.of(proposals.watchdog(id,question,parsed)):List.of();
+                var answer=cards.isEmpty()?parsed.required("reason").asText():"已拟定哨兵规则："+parsed.required("name").asText()
+                        +"。确认后开始监测，命中时仅起草待审批单。";
+                emit.accept("actions",cards); emit.accept("spatial",spatial); emit.accept("sources",List.of());
+                result=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                        .put("provider","deterministic").put("model","watchdog").put("fallbackUsed",false);
+                emit.accept("meta",result.deepCopy()); emit.accept("delta",Map.of("text",answer));
+                result.put("answer",answer).put("grounded",true).putArray("sources");
+            }
+            long turn=repo.save(chat,session,owner,scene.code(),intentKey,trace,null,result,
+                    (int)((System.nanoTime()-start)/1_000_000),cards,spatial);
+            emit.accept("done",result.put("sessionId",session.id().toString()).put("turnId",turn));
+            return turn;
+        }
         if ("FARM_LOG".equals(intentKey)) {
             var parsed=model.parseAgentEvents(new EventInput(chat.message(),field.name(),today.toString(),field.areaMu()));
             var events=parsed.required("events");
@@ -150,6 +199,10 @@ class AgriAgentOrchestrator {
         result.put("sessionId",session.id().toString()).put("turnId",turn);
         emit.accept("done",result);
         return turn;
+    }
+
+    private static java.math.BigDecimal limit(JsonNode intent,String key) {
+        return intent.hasNonNull(key)?intent.get(key).decimalValue():null;
     }
 
     record EventInput(String message,String field_name,String today_date,java.math.BigDecimal area_mu) {}
