@@ -43,6 +43,36 @@ def test_intent(message, intent, action, budget):
         assert data["constraints"] == ["预算60元/亩"]
 
 
+def test_parse_events():
+    message = "刚给东区3号田打完 2 桶吡唑醚菌酯花了 180 块，顺便把西边排水沟清了"
+    assert client.post("/agent/parse-intent", json={"message": message}).json()["intent"] == "FARM_LOG"
+    body = dict(message=message, field_name="东区3号田", today_date="2026-07-12", area_mu=12)
+    data = client.post("/agent/parse-events", json=body).json()
+    assert data["isFarmLog"]
+    spray, drain = data["events"]
+    assert (spray["eventType"], spray["dosageText"], spray["totalCostYuan"]) == ("SPRAY", "2 桶", 180)
+    assert (spray["productName"], spray["safetyIntervalDays"]) == ("吡唑醚菌酯", 14)
+    assert drain["eventType"] == "DRAIN" and drain["totalCostYuan"] is None
+    body["message"] = "昨天喷了阿维菌素，花了32.50元"
+    event, = client.post("/agent/parse-events", json=body).json()["events"]
+    assert event["eventDate"] == "2026-07-11" and event["totalCostYuan"] == 32.5
+    body["message"] = "明天能打药吗？"
+    assert not client.post("/agent/parse-events", json=body).json()["events"]
+    body["message"] = "记一下农事，7月8日喷了2瓶苯醚甲环唑，安全间隔期21天，顺便清沟"
+    first, second = client.post("/agent/parse-events", json=body).json()["events"]
+    assert first["eventDate"] == "2026-07-08" and first["safetyIntervalDays"] == 21
+    assert second["eventType"] == "DRAIN"
+    body["message"] = "今天清棵蹲苗了，顺便清沟"
+    assert [e["eventType"] for e in client.post("/agent/parse-events", json=body).json()["events"]] == ["CLEARING", "DRAIN"]
+
+
+@pytest.mark.parametrize("message,layer", [("定位地块", None), ("看一下NDVI", "ndvi"),
+                                           ("打开处方图层", "prescription"), ("查看病虫害地图", "pest")])
+def test_layers(message, layer):
+    intent = client.post("/agent/parse-intent", json={"message": message}).json()
+    assert intent["spatialRequested"] and intent["requestedLayer"] == layer
+
+
 def events(evidence):
     response = client.post("/agent/synthesize-stream", json=evidence)
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -118,6 +148,22 @@ def test_drawer_keeps_metrics_in_cards_and_quotes_only_matching_stage(monkeypatc
     _, done = events(evidence)
     assert done["answer"] == "建议补墒。核对土壤读数。\n\n花针期关注果针入土。【资料2】"
     assert done["sources"] == evidence["ragPassages"][1:]
+
+
+def test_vision_evidence_and_offline_citations(monkeypatch):
+    monkeypatch.setattr(llm_provider, "resolve", lambda *_: ("deterministic", "template", None))
+    evidence = {"vision": {"topPestName": "叶斑病", "targetCount": 2, "severity": "low",
+                           "intervals": ["吡唑醚菌酯，14天"]},
+                "fieldProfile": {"name": "东区3号田"},
+                "whatIf": {"recommended": {"label": "现场复核", "condition": "核查病斑"}},
+                "ragPassages": [{"id": 21, "sourceTitle": "叶斑病防治", "content": "检查病斑。"}]}
+    prompt = build_compact_evidence(evidence)
+    assert all(text in prompt for text in ("叶斑病", "轻度", "2个目标", "吡唑醚菌酯", "14天"))
+    _, done = events(evidence)
+    assert "叶斑病" in done["answer"] and "轮换" in done["answer"]
+    assert "【资料1】" in done["answer"] and done["sources"][0]["id"] == 21
+    evidence["vision"] = {"targetCount": 0, "severity": "none", "intervals": []}
+    assert "未检出明确目标" in events(evidence)[1]["answer"]
 
 
 def test_compact_evidence():

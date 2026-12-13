@@ -84,6 +84,7 @@ const types = {
   irrigate: { text: '灌溉', icon: '◉' },
   inspect: { text: '巡检', icon: Aim },
   clearing: { text: '清棵蹲苗', icon: Crop },
+  drain: { text: '清沟排涝', icon: Crop },
   growth_control: { text: '化控防旺长', icon: CircleCheck },
   foliar_calcium: { text: '追钙与叶面肥', icon: Collection },
   mulch_weed: { text: '起垄除草覆膜', icon: Box },

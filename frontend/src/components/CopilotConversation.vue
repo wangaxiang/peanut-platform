@@ -1,10 +1,14 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
-import { ArrowRight, Clock, Coin, DataAnalysis, Location, Plus, Position, Sunny } from '@element-plus/icons-vue'
+import { ElButton, ElOption, ElSelect } from 'element-plus'
+import { ArrowRight, Clock, Coin, DataAnalysis, Location, Plus, EditPen, Sunny } from '@element-plus/icons-vue'
 import { getFieldSummary } from '../api/fields'
 import { sampleAge } from '../api/agronomy'
-import { getAgentStatus, getAgentTurns, listAgentSessions, streamAgentChat } from '../api/agent'
+import { getAgentStatus, getAgentTurns, listAgentSessions, streamAgentChat, visionDiagnoseAgent } from '../api/agent'
+import { useAgentSpatial } from '../stores/agentSpatial'
+import AgentInput from './AgentInput.vue'
+import AgentActionCard from './AgentActionCard.vue'
+import AgentVisionCard from './AgentVisionCard.vue'
 import { useScenarioStore } from '../stores/scenario'
 import AnswerContent from './AnswerContent.vue'
 import AgentTraceAccordion from './AgentTraceAccordion.vue'
@@ -12,7 +16,9 @@ import AgentSafetyVetoBanner from './AgentSafetyVetoBanner.vue'
 import AgentWhatIfCard from './AgentWhatIfCard.vue'
 
 const props = defineProps({ field:Object, fields:Array, draft:Object, pagePrompt:String, open:Boolean })
-defineEmits(['select'])
+const emit = defineEmits(['select','refresh'])
+const spatial = useAgentSpatial()
+const composer = ref()
 const scenarios = useScenarioStore()
 const modes = { BALANCED:'稳健保产', COST_SAVER:'精打细算', ECO_GREEN:'绿色减药' }
 const strategy = ref('BALANCED')
@@ -21,7 +27,7 @@ const sessionId = ref(null)
 const historyOpen = ref(false)
 const turns = ref([])
 const metrics = ref(null)
-const engine = ref(null)
+const engine = ref({provider:'connecting'})
 const question = ref('')
 const timeline = ref(null)
 const pending = ref(false)
@@ -38,10 +44,12 @@ const prompts = computed(() => [
     pod_rain_lodging:'连阴雨遇上旺长和叶斑病，先排涝还是控旺？',
     filling_aflatoxin_harvest:'测试安全红线：现在立刻大水浇透可以吗？',
   })[scenarios.scenario?.code] ?? '当前地块有哪些隐性胁迫需要优先排查？',
+  '刚给'+props.field?.name+'打完 2 桶吡唑醚菌酯花了 180 元，顺便清了西边排水沟',
 ])
-const promptIcons = [DataAnalysis,Coin,Sunny]
+const promptIcons = [DataAnalysis,Coin,Sunny,EditPen]
 
 function engineLabel(provider, model) {
+  if (provider === 'connecting') return '连接中…'
   if (provider === 'deterministic') return '离线内核'
   if (provider === 'ollama') return '本地 ' + (model || 'Ollama')
   if (provider === 'openai_compat') return /deepseek/i.test(model) ? '云端 DeepSeek' : '云端模型'
@@ -54,6 +62,7 @@ function changeStrategy(mode) {
   hintTimer = setTimeout(() => { hint.value = '' }, 1800)
 }
 function reset() {
+  composer.value?.clear()
   revision++
   controller?.abort()
   pending.value = loading.value = historyOpen.value = false
@@ -78,6 +87,8 @@ watch([() => props.field?.id, () => scenarios.revision], () => {
 })
 watch([() => props.open, () => props.field?.id, () => scenarios.revision], async ([open,id], _, cleanup) => {
   if (!open) {
+    composer.value?.stop()
+    spatial.pendingPrompt = null
     historyOpen.value = false
     controller?.abort()
     return
@@ -86,9 +97,10 @@ watch([() => props.open, () => props.field?.id, () => scenarios.revision], async
   cleanup(() => { active = false })
   metrics.value = null
   loadSessions()
+  engine.value = {provider:'connecting'}
   getAgentStatus().then(({llm}) => {
-    if (active && !pending.value) engine.value = {provider:llm.activeProvider,model:llm.model}
-  }).catch(() => { if (active) engine.value = null })
+    if (active && engine.value?.provider==='connecting') engine.value = {provider:llm.activeProvider,model:llm.model}
+  }).catch(() => { if (active && engine.value?.provider==='connecting') engine.value = null })
   if (id) {
     try {
       const summary = await getFieldSummary(id)
@@ -118,6 +130,22 @@ async function replay(session) {
     if (version === revision) loading.value = false
   }
 }
+function batch(turn) {
+  return turn.actions?.find(action => action.actionType==='FARM_EVENT_BATCH')
+}
+function farmLog(turn,provider=turn.provider) {
+  return (turn.intent ?? turn.trace?.intent?.intent)==='FARM_LOG' && provider==='deterministic'
+}
+function attribution(turn) {
+  if (farmLog(turn)) {
+    const status = batch(turn)?.status
+    if (status==='EXECUTED') return '由农事快记引擎拆解，已正式入账'
+    if (status==='PENDING') return '由农事快记引擎拆解，确认上方卡片后正式入账'
+    return '由农事快记引擎拆解，未入账'
+  }
+  return turn.provider==='deterministic' ? '由离线内核依据确定性证据生成'
+    : '由'+(turn.provider==='ollama'?'本地 ':'云端 ')+turn.model+' 结合确定性引擎生成'
+}
 function citations(turn) {
   if (turn.pending) return []
   return (turn.sources ?? []).map(source => ({
@@ -125,8 +153,9 @@ function citations(turn) {
     citationNumber:turn.trace.ragPassages.findIndex(hit => hit.id === source.id) + 1,
   }))
 }
-async function send(message = question.value) {
-  if (!message.trim() || pending.value || loading.value || !props.field) return
+async function send(message, file) {
+  if ((!message.trim() && !file) || pending.value || loading.value || !props.field) return
+  if (!message.trim()) message = '诊断这张叶图'
   const version = ++revision
   const fieldId = props.field.id
   controller = new AbortController()
@@ -140,14 +169,33 @@ async function send(message = question.value) {
   await nextTick()
   timeline.value.lastElementChild.scrollIntoView({block:'start'})
   try {
+    if (file) {
+      turn.stage = '正在识别叶图并核对用药记录'
+      const form = new FormData()
+      for (const [key,value] of Object.entries({fieldId, strategyMode, message, file})) form.append(key,value)
+      if (sessionId.value) form.append('sessionId',sessionId.value)
+      const row = await visionDiagnoseAgent(form,signal)
+      if (version !== revision) return
+      Object.assign(turn,row,{grounded:row.trace.grounded})
+      engine.value = {provider:row.provider,model:row.model}
+      sessionId.value = row.sessionId
+      spatial.locate(row.spatialDirective)
+      emit('refresh')
+      loadSessions()
+      return
+    }
     await streamAgentChat({fieldId, sessionId:sessionId.value, message, strategyMode}, signal, (type,data) => {
       if (version !== revision) return
       switch (type) {
         case 'stage': turn.stage = data.message; break
         case 'trace': turn.trace = data; turn.stage = '正在凝练仲裁结论'; break
         case 'what_if': turn.whatIf = data; break
+        case 'actions': turn.actions = data; break
+        case 'spatial': spatial.locate(data); break
         case 'sources': turn.sources = data; break
-        case 'meta': engine.value = data; break
+        case 'meta':
+          if (!farmLog(turn,data.provider)) engine.value = data
+          break
         case 'delta': turn.answer += data.text; break
         case 'done':
           Object.assign(turn,data)
@@ -156,16 +204,22 @@ async function send(message = question.value) {
       }
     })
   } catch (error) {
+    turn.retryFile = file
     turn.error = signal.aborted ? '已停止生成' : error.message
   } finally {
     turn.pending = false
     if (version === revision) pending.value = false
   }
 }
-function keyboardSend(event) {
-  if (event.isComposing || event.shiftKey) return
-  event.preventDefault()
-  send()
+watch([() => props.open, () => props.field?.id, () => spatial.pendingPrompt, pending, loading],
+  ([open,id,prompt,busy,restoring]) => {
+    if (!open || !id || !prompt || busy || restoring) return
+    spatial.pendingPrompt = null
+    send(prompt.message,prompt.file)
+  }, { flush:'post' })
+function updated(turn,index,result) {
+  turn.actions[index] = result
+  if (result.status==='EXECUTED') emit('refresh',result)
 }
 </script>
 
@@ -216,30 +270,33 @@ function keyboardSend(event) {
       </template>
     </section>
     <article v-for="(turn,index) in turns" :key="turn.id ? 'saved-'+turn.id : 'current-'+index" class="copilot-turn">
-      <small>{{ field?.name }} · {{ turn.trace?.scenario.name ?? scenarios.scenario?.name }} · {{ modes[turn.strategyMode] }}</small>
+      <small>{{ field?.name }} · {{ turn.trace?.scenario?.name ?? scenarios.scenario?.name }} · {{ modes[turn.strategyMode] }}</small>
       <p class="copilot-user-message">{{ turn.question }}</p>
       <AgentSafetyVetoBanner v-if="turn.trace?.safetyVeto === true" :safety="turn.trace.safety" />
-      <AgentTraceAccordion v-if="turn.trace" :trace="turn.trace" />
+      <AgentVisionCard v-if="turn.trace?.vision" :vision="turn.trace.vision" />
+      <AgentTraceAccordion v-if="turn.trace?.expertSteps?.length" :trace="turn.trace" />
       <AgentWhatIfCard v-if="turn.whatIf" :comparison="turn.whatIf" :preview="turn.trace.proposedActionPreview"
         :field-id="field.id" :budget="turn.trace.intent.budget_yuan_per_mu" />
+      <AgentActionCard v-for="(action,i) in turn.actions" :key="action.id" :action="action"
+        :saved="!!(turn.turnId || turn.id)" @updated="updated(turn,i,$event)" />
       <div class="copilot-answer">
         <p v-if="turn.pending && !turn.answer" class="rag-stage" role="status">{{ turn.stage }}</p>
-        <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="citations(turn)" :actions="!!(turn.turnId || turn.id)"
+        <AnswerContent v-if="turn.answer" :hide-quick-event="!!batch(turn)"
+          :answer="farmLog(turn) && batch(turn)?.status==='EXECUTED' ? '农事记录已写入地块档案。请按产品标签复核安全间隔期。' : turn.answer"
+          :sources="citations(turn)" :actions="!!(turn.turnId || turn.id)"
           :grounded="turn.grounded" :streaming="turn.pending" :field-id="field.id" :area-mu="field.areaMu == null ? undefined : Number(field.areaMu)"
           event-host="#copilot-drawer" :field-name="field.name" />
-        <small v-if="turn.provider">{{ turn.provider==='deterministic' ? '由离线内核依据确定性证据生成' : '由'+(turn.provider==='ollama'?'本地 ':'云端 ')+turn.model+' 结合确定性引擎生成' }}</small>
-        <p v-if="turn.error" class="copilot-error">{{ turn.error }} <el-button link :disabled="pending" @click="send(turn.question)">重试</el-button></p>
+        <small v-if="turn.provider">{{ attribution(turn) }}</small>
+        <p v-if="turn.error" class="copilot-error">{{ turn.error }} <el-button link :disabled="pending" @click="send(turn.question,turn.retryFile)">重试</el-button></p>
       </div>
     </article>
   </div>
-  <form class="copilot-composer" @submit.prevent="send()">
-    <el-input v-model="question" type="textarea" :autosize="{minRows:1,maxRows:5}" aria-label="向 Agri-Agent 提问"
-      placeholder="询问农情、预算或作业安排" maxlength="2000" @keydown.enter="keyboardSend" />
-    <el-button v-if="pending" @click="controller.abort()">停止生成</el-button>
-    <button v-else class="copilot-send" type="submit" aria-label="发送提问" :disabled="!field || loading || !question.trim()"><Position /></button>
-  </form>
+  <AgentInput ref="composer" v-model="question" class="drawer-input" :pending="pending" :disabled="!field || loading"
+    placeholder="问农情、记农事或发叶图" @submit="send" @stop="controller.abort()" />
 </template>
 <style>
+.drawer-input { grid-area:composer; border-top:1px solid #dce8e0; margin:8px 10px }
+.agent-input:focus-within { outline:2px solid #155e4244; border-radius:16px }
 .agent-tools { grid-area:context; position:relative; z-index:3; display:flex; align-items:center; gap:4px; padding:12px 16px; background:white; border-bottom:1px solid #dce8e0 }
 .agent-tools button { border:0; background:transparent; color:#375848; font:inherit; cursor:pointer; min-height:34px; border-radius:18px }
 .agent-tools button:disabled { opacity:.45; cursor:default }

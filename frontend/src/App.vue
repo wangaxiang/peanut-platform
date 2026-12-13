@@ -12,6 +12,7 @@ import NotificationCapsule from './components/NotificationCapsule.vue'
 import IotAccessPanel from './components/IotAccessPanel.vue'
 import LoginView from './views/LoginView.vue'
 import CopilotConversation from './components/CopilotConversation.vue'
+import SpatialCommandBar from './components/SpatialCommandBar.vue'
 import EmptyState from './components/common/EmptyState.vue'
 import ErrorRetry from './components/common/ErrorRetry.vue'
 import MapView from './views/MapView.vue'
@@ -58,6 +59,18 @@ const weatherField = computed(() => copilotField.value ?? fieldChoices.value[0])
 const alertCount = ref(null)
 const drawer = ref(null)
 const copilotOpen = ref(false)
+const command = ref()
+const mapView = ref()
+function runCommand() {
+  if (!copilotField.value && fieldChoices.value.length===1) selectedField.value = fieldChoices.value[0].id
+  copilotDraft.value = null
+  if (!drawer.value?.open) openGlobalCopilot()
+}
+function refreshAgentContext(action) {
+  loadFieldChoices()
+  mapView.value?.refreshAgentContext()
+  if (action) activePage.value?.refreshAgentContext?.(action)
+}
 const copilotButton = ref(null)
 const iotAccessPanel = ref(null)
 let returnFocus
@@ -197,8 +210,9 @@ function restoreFocus() {
 function shortcuts(event) {
   if(event.key==='Escape'&&mobileNav.value) mobileNav.value=false
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    if (!command.value || event.target.closest?.('input,textarea,[contenteditable=true]')) return
     event.preventDefault()
-    openGlobalCopilot()
+    command.value.open()
   }
 }
 function followDrawerLink(event) {
@@ -353,7 +367,7 @@ onBeforeUnmount(() => {
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
         <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPestCopilot" />
-        <MapView v-else-if="current.component === MapView" v-bind="fieldRoute" :dark="dark"
+        <MapView v-else-if="current.component === MapView" ref="mapView" v-bind="fieldRoute" :dark="dark"
                  @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
                    :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" />
@@ -364,6 +378,7 @@ onBeforeUnmount(() => {
                    :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot"
                    @update:field-id="selectedField = $event ?? ''" />
         <component v-else :is="current.component" />
+        <SpatialCommandBar ref="command" :map-active="current.component===MapView" @submit="runCommand" />
       </div>
     </div>
     <dialog id="copilot-drawer" ref="drawer" class="bp-drawer" aria-labelledby="copilot-title" @click="followDrawerLink"
@@ -373,7 +388,7 @@ onBeforeUnmount(() => {
         <div class="copilot-title"><h2 id="copilot-title">Agri-Agent</h2><p>1+4 花生多智能体协同 · 确定性农学与损益推演</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Agri-Agent" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <CopilotConversation :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft"
+      <CopilotConversation :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft" @refresh="refreshAgentContext"
         :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="selectedField = $event" />
     </dialog>
   </div>

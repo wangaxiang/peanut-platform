@@ -14,6 +14,7 @@ const types = [
   { value: 'irrigate', label: '灌溉', unit: 'm³' },
   { value: 'inspect', label: '巡检', unit: '' },
   { value: 'clearing', label: '清棵蹲苗', unit: '亩' },
+  { value: 'drain', label: '清沟排涝', unit: '米' },
   { value: 'growth_control', label: '化控防旺长', unit: 'L' },
   { value: 'foliar_calcium', label: '追钙与叶面肥', unit: 'L' },
   { value: 'mulch_weed', label: '起垄除草覆膜', unit: '亩' },

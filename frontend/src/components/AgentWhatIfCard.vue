@@ -42,7 +42,6 @@ const decimal = n => n > 0 ? n.toFixed(2) : '—'
         <span v-if="preview.calciumNitrateKg > 0">水溶硝酸钙 {{ decimal(preview.calciumNitrateKg) }} kg</span>
         <span v-if="preview.solutionPct > 0">肥液浓度 {{ preview.solutionPct.toFixed(3) }}%</span>
       </div>
-      <small>阶段 3.2 将支持卡片内一键审批派发</small>
     </footer>
   </section>
 </template>

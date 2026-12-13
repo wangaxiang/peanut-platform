@@ -34,6 +34,7 @@ public class SeasonStoryboardService {
             Map.entry("weed", "除草"),
             Map.entry("inspect", "田间巡检"),
             Map.entry("clearing", "清棵蹲苗"),
+            Map.entry("drain", "清沟排涝"),
             Map.entry("growth_control", "化控防旺长"),
             Map.entry("foliar_calcium", "追钙与叶面肥"),
             Map.entry("mulch_weed", "起垄除草覆膜"),
@@ -218,7 +219,7 @@ public class SeasonStoryboardService {
         }
         var parts = new ArrayList<String>();
         if (amount != null && amount.signum() > 0) {
-            parts.add("用量 " + formatted(amount) + (unit.isEmpty() ? "" : " " + unit));
+            parts.add(("元".equals(unit) ? "费用 " : "用量 ") + formatted(amount) + (unit.isEmpty() ? "" : " " + unit));
         }
         if (!remark.isEmpty()) {
             parts.add(remark.length() > 48 ? remark.substring(0, 48) + "…" : remark);

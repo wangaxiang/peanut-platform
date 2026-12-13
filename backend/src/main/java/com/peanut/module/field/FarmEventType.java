@@ -13,6 +13,7 @@ public enum FarmEventType {
     IRRIGATE("irrigate"),
     INSPECT("inspect"),
     CLEARING("clearing"),
+    DRAIN("drain"),
     GROWTH_CONTROL("growth_control"),
     FOLIAR_CALCIUM("foliar_calcium"),
     MULCH_WEED("mulch_weed"),

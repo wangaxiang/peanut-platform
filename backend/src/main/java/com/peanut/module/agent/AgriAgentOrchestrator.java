@@ -6,6 +6,8 @@ import com.peanut.module.auth.AuthService;
 import com.peanut.module.field.*;
 import com.peanut.module.knowledge.KnowledgeModelClient;
 import jakarta.validation.constraints.*;
+import java.time.Clock;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.function.BiConsumer;
 import org.springframework.stereotype.Service;
@@ -23,10 +25,14 @@ class AgriAgentOrchestrator {
     private final CoordinatorAgent coordinator;
     private final KnowledgeModelClient model;
     private final AgentRepository repo;
+    private final AgentProposals proposals;
+    private final Clock clock;
 
     AgriAgentOrchestrator(FieldService fields,DemoScenarioService scenarios,PeanutYieldService yields,ScoutAgent scout,
                           AgronomistAgent agronomist,OperationsAgent operations,EconomistAgent economist,
-                          CoordinatorAgent coordinator,KnowledgeModelClient model,AgentRepository repo) {
+                          CoordinatorAgent coordinator,KnowledgeModelClient model,AgentRepository repo,
+                          AgentProposals proposals,Clock clock) {
+        this.proposals=proposals; this.clock=clock;
         this.fields=fields; this.scenarios=scenarios; this.yields=yields; this.scout=scout; this.agronomist=agronomist;
         this.operations=operations; this.economist=economist; this.coordinator=coordinator; this.model=model; this.repo=repo;
     }
@@ -42,7 +48,11 @@ class AgriAgentOrchestrator {
         return new AgentRepository.Session(previous == null ? UUID.randomUUID() : previous.id(), chat.fieldId(), mode);
     }
     void stream(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit) {
-        long start = System.nanoTime();
+        consult(chat,session,owner,emit,null,System.nanoTime());
+    }
+
+    long consult(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,
+                 ObjectNode vision,long start) {
         long id = session.fieldId();
         var mode = session.strategyMode();
         var scene = scenarios.status();
@@ -50,7 +60,39 @@ class AgriAgentOrchestrator {
         var field = fields.get(id);
         var stage = Objects.toString(field.currentGrowthStage(),"未定生育期");
         var intent = model.parseAgentIntent(Map.of("message",chat.message(),"field_name",field.name(),"growth_stage",stage));
+        String question=chat.message();
+        if (vision!=null) {
+            question=(vision.hasNonNull("topPestName") ? "花生实拍检出"+vision.get("topPestName").asText()+"，防治与用药安全。"
+                    : "花生叶片实拍未检出明确目标，如何复查？")+question;
+            ObjectNode detected=intent.deepCopy();
+            intent=detected.put("intent","PEST_CHECK").put("requestedLayer","pest").put("spatialRequested",true);
+        }
         var intentKey = intent.required("intent").textValue();
+        var today=LocalDate.now(clock.withZone(Agronomy.ZONE));
+        var spatial=proposals.spatial(field,intent);
+        if ("FARM_LOG".equals(intentKey)) {
+            var parsed=model.parseAgentEvents(new EventInput(chat.message(),field.name(),today.toString(),field.areaMu()));
+            var events=parsed.required("events");
+            var cards=events.isArray() && !events.isEmpty() ? List.of(proposals.batch(id,events)) : List.<AgentProposals.Card>of();
+            var trace=Map.of("scenario",scene,"intent",intent,"safetyVeto",false,"conflicts",List.of(),
+                    "expertSteps",List.of(),"ragPassages",List.of(),"grounded",!cards.isEmpty());
+            emit.accept("trace",trace);
+            emit.accept("what_if",com.fasterxml.jackson.databind.node.NullNode.instance);
+            emit.accept("actions",cards);
+            emit.accept("spatial",spatial);
+            emit.accept("sources",List.of());
+            var answer=cards.isEmpty() ? "未识别到已完成的农事，请补充作业内容和日期。"
+                    : "已拆分 "+events.size()+" 条农事，待审批后入账。请核对日期、费用及产品标签标明的安全间隔期。";
+            var result=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                    .put("provider","deterministic").put("model","farm-log").put("fallbackUsed",false);
+            emit.accept("meta",result.deepCopy());
+            emit.accept("delta",Map.of("text",answer));
+            result.put("answer",answer).put("grounded",!cards.isEmpty()).putArray("sources");
+            long turn=repo.save(chat,session,owner,scene.code(),intentKey,trace,null,result,
+                    (int)((System.nanoTime()-start)/1_000_000),cards,spatial);
+            emit.accept("done",result.put("sessionId",session.id().toString()).put("turnId",turn));
+            return turn;
+        }
         var budgetNode = intent.required("budget_yuan_per_mu");
         var budget = budgetNode.isNull() ? null : budgetNode.decimalValue();
         var base = yields.evaluate(id);
@@ -58,23 +100,40 @@ class AgriAgentOrchestrator {
         boolean heavy = intent.required("mentions_heavy_irrigation").asBoolean() || chat.message().contains("强行灌溉");
         boolean irrigation = "IRRIGATION_PLAN".equals(intentKey)
                 || intent.path("requested_action").asText().matches(".*(浇水|灌溉|补水|滴灌|漫灌|浇透|灌水).*");
-        var agro = agronomist.read(field,chat.message(),heavy,irrigation,observations.data(),base);
+        var agro = agronomist.read(field,question,heavy,irrigation,observations.data(),base);
         var devices = operations.devices(id);
         var money = economist.compare(base,observations.data(),agro,mode,budget,
-                budget != null || "BUDGET_COMPARE".equals(intentKey) || scene.active() || "high".equals(agro.radar().aflatoxin().level()),
+                vision != null || budget != null || "BUDGET_COMPARE".equals(intentKey) || scene.active() || "high".equals(agro.radar().aflatoxin().level()),
                 field.areaMu() != null && field.areaMu().signum() > 0);
         var ops = operations.preview(field,mode,money.whatIf().recommended(),devices,observations.data().sprayWindow());
         var steps = List.of(observations.step(),agro.step(),ops.step(),money.step());
-        var conflicts = coordinator.arbitrate(observations.data(),agro,money,budget,mode);
-        var trace = Map.of("expertSteps",steps,"conflicts",conflicts,"safetyVeto",agro.safety().blocked(),
+        var conflicts = new ArrayList<>(coordinator.arbitrate(observations.data(),agro,money,budget,mode));
+        if (vision!=null && !vision.path("intervals").isEmpty()) {
+            var reminders=new StringJoiner("；");
+            vision.get("intervals").forEach(item->reminders.add(item.asText()));
+            conflicts.add(new CoordinatorAgent.ConflictArbitration("植保与用药安全间隔",List.of("agronomist","operations"),
+                    reminders.toString(),"先核对田间症状、产品标签与采收安全间隔，复核作用机制轮换，避免重复用药。"));
+        }
+        var trace = new LinkedHashMap<String,Object>(Map.of("expertSteps",steps,"conflicts",conflicts,"safetyVeto",agro.safety().blocked(),
                 "level",agro.safety().level(),"safety",agro.safety(),
-                "scenario",scene,"intent",intent,"ragPassages",agro.passages(),"proposedActionPreview",ops.proposedActionPreview());
+                "scenario",scene,"intent",intent,"ragPassages",agro.passages(),"proposedActionPreview",ops.proposedActionPreview()));
+        if (vision!=null) trace.put("vision",vision);
         var comparison = Map.of("whatIf",money.whatIf(),"options",money.options());
         emit.accept("trace",trace);
         emit.accept("what_if",comparison);
+        List<AgentProposals.Card> cards;
+        if (vision==null || agro.safety().blocked()) {
+            cards=proposals.propose(field,chat.message(),agro,ops.proposedActionPreview(),today,scene.active(),mode);
+        } else if (vision.hasNonNull("topPestCode")) {
+            cards=List.of(proposals.draft(field,true,vision.get("topPestCode").asText(),
+                    field.name()+" · "+vision.get("topPestName").asText()+"精准植保"));
+        } else cards=List.of();
+        emit.accept("actions",cards);
+        emit.accept("spatial",spatial);
         emit.accept("sources",agro.passages());
         var evidence = new LinkedHashMap<String,Object>();
-        evidence.put("message",chat.message());
+        evidence.put("message",question);
+        if (vision!=null) evidence.put("vision",vision.deepCopy().without(List.of("detections","imageUrl","imageWidth","imageHeight")));
         evidence.put("fieldProfile",Map.of("id",id,"name",field.name(),"growthStage",stage));
         evidence.put("scenario",scene); evidence.put("strategyMode",mode); evidence.put("expertSteps",steps);
         evidence.put("conflicts",conflicts); evidence.put("safetyVeto",agro.safety()); evidence.putAll(comparison);
@@ -86,11 +145,14 @@ class AgriAgentOrchestrator {
         replay.put("meta",received.meta);
         replay.put("grounded",done.required("grounded").booleanValue());
         if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-        long turn = repo.save(chat,session,owner,scene.code(),intentKey,replay,comparison,done,(int)((System.nanoTime()-start)/1_000_000));
+        long turn = repo.save(chat,session,owner,scene.code(),intentKey,replay,comparison,done,(int)((System.nanoTime()-start)/1_000_000),cards,spatial);
         ObjectNode result = done.deepCopy();
         result.put("sessionId",session.id().toString()).put("turnId",turn);
         emit.accept("done",result);
+        return turn;
     }
+
+    record EventInput(String message,String field_name,String today_date,java.math.BigDecimal area_mu) {}
 
     static class AnswerEvents {
         private final BiConsumer<String,Object> emit;

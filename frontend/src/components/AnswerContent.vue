@@ -7,7 +7,7 @@ import { getCitation } from '../api/knowledge'
 import { useAuthStore } from '../stores/auth'
 import QuickFarmEvent from './QuickFarmEvent.vue'
 
-const props = defineProps({ answer: String, sources: Array, actions: Boolean, truncated: Boolean,
+const props = defineProps({ answer: String, sources: Array, actions: Boolean, truncated: Boolean, hideQuickEvent:Boolean,
   continuingDisabled: Boolean, grounded: {type:Boolean,default:undefined}, streaming:Boolean, fieldId:Number, areaMu:Number,
   eventHost:String, fieldName:String })
 const emit = defineEmits(['continue'])
@@ -125,7 +125,7 @@ function restoreFocus() {
     <div v-if="actions" class="answer-tools">
       <el-button link type="primary" :icon="CopyDocument" @click="copy">复制建议</el-button>
       <el-button link type="primary" :icon="Download" @click="exportMarkdown">导出 Markdown</el-button>
-      <el-button v-if="canWrite" link type="primary" @click="useAdvice">转为农事记录</el-button>
+      <el-button v-if="canWrite && !hideQuickEvent" link type="primary" @click="useAdvice">转为农事记录</el-button>
       <a v-if="canWrite" :href="'#/patrol/missions?fieldId='+fieldId+'&draft=1'">创建巡田任务</a>
     </div>
     <QuickFarmEvent v-if="eventOpen" v-model="eventOpen" :field-id="fieldId" :area-mu="areaMu"

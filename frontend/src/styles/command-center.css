@@ -46,6 +46,18 @@
 .bp-grid > .monitor-page, .bp-grid > .knowledge-workspace { width: min(100%, 1510px); margin-inline: auto; }
 .command-map { height:100%; min-height:0; overflow:hidden; color:var(--command-ink); }
 .command-map .map-workspace { height: 100%; }
+.spatial-note { display:flex; align-items:center; gap:6px; position:absolute; z-index:6; top:14px; left:50%; transform:translateX(-50%); background:white; border:1px solid #dce8e0; border-radius:16px; padding:5px 9px; color:#155e42; font-size:13px; width:max-content; max-width:min(460px, calc(100% - 300px)); box-sizing:border-box }
+.spatial-note span { overflow-wrap:anywhere }
+.spatial-note.agent-fade-enter-from,.spatial-note.agent-fade-leave-to { transform:translate(-50%,-5px) }
+@media(min-width:761px) and (max-width:1000px) {
+  .spatial-note { left:calc(50% + 60px) }
+}
+.spatial-note button { display:grid; place-items:center; min-width:30px; min-height:30px; border:0; border-radius:12px; color:inherit; background:#f6f9f6; white-space:nowrap; cursor:pointer }
+.spatial-note svg { width:15px }
+@media(max-width:760px) {
+  .spatial-note { top:auto; bottom:calc(45% + 100px); max-width:calc(100% - 68px); font-size:12px }
+  .spatial-note button { min-width:44px; min-height:44px }
+}
 .map-position-dot { display:block; width:16px; height:16px; border:2px solid white; border-radius:50%; background:#2563eb; box-shadow:0 0 0 4px #368aff55; }
 .map-position-dot::after { content:''; position:absolute; inset:-5px; border:2px solid #4ba0ff; border-radius:50%; animation:map-position-pulse 1800ms ease-out infinite; }
 @keyframes map-position-pulse { from { transform:scale(.75); opacity:.9; } to { transform:scale(1.75); opacity:0; } }

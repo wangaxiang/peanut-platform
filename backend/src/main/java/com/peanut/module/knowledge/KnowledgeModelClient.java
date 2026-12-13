@@ -141,6 +141,10 @@ public class KnowledgeModelClient {
         return post("/agent/parse-intent",request,JsonNode.class);
     }
 
+    public JsonNode parseAgentEvents(Object request) {
+        return post("/agent/parse-events",request,JsonNode.class);
+    }
+
     public JsonNode synthesizeAgent(Object evidence, java.util.function.BiConsumer<String,JsonNode> events) {
         return streamEvents("/agent/synthesize-stream",evidence,events);
     }

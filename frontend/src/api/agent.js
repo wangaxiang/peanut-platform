@@ -4,7 +4,13 @@ import { streamEvents } from './knowledge'
 export const getAgentStatus = () => client.get('/agent/status').then(data)
 export const listAgentSessions = fieldId => client.get('/agent/sessions', { params: { fieldId } }).then(data)
 export const getAgentTurns = id => client.get('/agent/sessions/' + id + '/turns').then(data)
+export const approveAgentAction = (id, finalPayload) => client.post('/agent/actions/' + id + '/approve', { finalPayload }).then(data)
+export const rejectAgentAction = (id, reason) => client.post('/agent/actions/' + id + '/reject', { reason }).then(data)
+export const listAgentActions = fieldId => client.get('/agent/actions', { params: { fieldId } }).then(data)
+export const visionDiagnoseAgent = (formData, signal) => client.post('/agent/vision-diagnose', formData, { signal, timeout: 300000 }).then(data)
+
 export async function streamAgentChat(body, signal, onEvent) {
+  // streamEvents 逐帧透传 actions、spatial 等事件，仅 done 作为返回值交付。
   const done = await streamEvents('/api/agent/chat/stream', body, signal, onEvent)
   onEvent('done', done)
   return done

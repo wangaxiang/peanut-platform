@@ -18,10 +18,11 @@ class AgentController {
     private final AgriAgentOrchestrator agent;
     private final AgentRepository repo;
     private final DemoScenarioService scenarios;
+    private final AgentActionService actions;
     private final SseStreams streams = new SseStreams();
 
-    AgentController(AgriAgentOrchestrator agent,AgentRepository repo,DemoScenarioService scenarios) {
-        this.agent=agent; this.repo=repo; this.scenarios=scenarios;
+    AgentController(AgriAgentOrchestrator agent,AgentRepository repo,DemoScenarioService scenarios,AgentActionService actions) {
+        this.agent=agent; this.repo=repo; this.scenarios=scenarios; this.actions=actions;
     }
     @PreDestroy
     void stop() { streams.close(); }
@@ -39,6 +40,22 @@ class AgentController {
             return null;
         }));
     }
+    record Approval(com.fasterxml.jackson.databind.JsonNode finalPayload) {}
+    record Rejection(String reason) {}
+
+    @GetMapping("/actions")
+    ApiResult<?> actions(@RequestParam long fieldId,HttpServletRequest request) {
+        return ApiResult.ok(actions.list(fieldId,request));
+    }
+    @PostMapping("/actions/{id}/approve")
+    ApiResult<?> approve(@PathVariable long id,@RequestBody(required=false) Approval body,HttpServletRequest request) {
+        return ApiResult.ok(actions.approve(id,body == null ? null : body.finalPayload(),request));
+    }
+    @PostMapping("/actions/{id}/reject")
+    ApiResult<?> reject(@PathVariable long id,@RequestBody(required=false) Rejection body,HttpServletRequest request) {
+        return ApiResult.ok(actions.reject(id,body == null ? null : body.reason(),request));
+    }
+
     @GetMapping("/sessions")
     ApiResult<?> sessions(@RequestParam long fieldId,HttpServletRequest request) {
         return ApiResult.ok(repo.sessions(fieldId,AuthHttp.user(request)));

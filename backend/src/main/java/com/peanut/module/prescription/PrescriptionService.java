@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-class PrescriptionService {
+public class PrescriptionService {
     private static final Set<String> DORMANT=Set.of("收获期","已收获","休耕","已收获/休耕");
     private static final Set<String> REFRESHED=Set.of("rotation","duplicate_operation","custom_chemical",
             "wind","rain","heat","harvest_stage","harvest_near","weather_unavailable","growth_stage_changed",
@@ -43,6 +43,16 @@ class PrescriptionService {
         this.json=json;
         this.clock=clock;
         this.access=access;
+    }
+
+    public static String pestCode(String name) {
+        return PrescriptionContext.PESTS.stream().filter(p -> p.name().equals(name) || p.code().equals(name))
+                .map(PrescriptionContext.Pest::code).findFirst().orElse(null);
+    }
+
+    public String recommendedPestCode(long fieldId) {
+        var pest=context.load(fieldId).recommendedPest();
+        return pest==null ? null : pest.code();
     }
 
     @Transactional

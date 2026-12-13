@@ -57,7 +57,7 @@ async function choose(code) {
 .scenario-capsule > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .scenario-capsule > svg { flex:none; }
 .scenario-capsule.is-active { color:#655a28; border-color:#e5d9ad; background:#faf6e8; }
-.bp-scenario-popover { max-width:calc(100vw - 20px); background:#fff !important; border:1px solid #dce8e0 !important; border-radius:14px !important; box-shadow:0 14px 36px rgba(14, 42, 30, 0.16) !important; }
+.el-popper.bp-scenario-popover { max-width:calc(100vw - 20px); background:#ffffff !important; border:1px solid #dce8e0 !important; border-radius:14px !important; box-shadow:0 10px 30px rgba(14, 42, 30, 0.12) !important; }
 .scenario-menu { display:grid; gap:7px; font-variant-numeric:tabular-nums; }
 .scenario-menu header { display:flex; align-items:center; flex-wrap:wrap; gap:4px 9px; padding:2px 3px 6px; }
 .scenario-menu header > strong { margin-right:auto; }

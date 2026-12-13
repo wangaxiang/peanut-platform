@@ -1,0 +1,135 @@
+package com.peanut.module.agent;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.peanut.module.field.*;
+import com.peanut.module.irrigation.IrrigationCommands;
+import com.peanut.module.irrigation.IrrigationProtocol;
+import com.peanut.module.prescription.PrescriptionApi;
+import com.peanut.module.prescription.PrescriptionService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Validator;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Stream;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+
+@Component
+class AgentExecution {
+    record Link(String type,List<Long> ids,String deepLink,String memoryHint) {}
+    record Event(String eventType,LocalDate eventDate,String productName,String dosageText,BigDecimal totalCostYuan,
+                 String remark,Integer safetyIntervalDays) {}
+    private final FarmEventService farms;
+    private final PrescriptionService prescriptions;
+    private final IrrigationCommands irrigation;
+    private final JdbcClient db;
+    private final ObjectMapper json;
+    private final Validator validator;
+
+    AgentExecution(FarmEventService farms,PrescriptionService prescriptions,IrrigationCommands irrigation,
+                   JdbcClient db,ObjectMapper json,Validator validator) {
+        this.farms=farms; this.prescriptions=prescriptions; this.irrigation=irrigation;
+        this.db=db; this.json=json; this.validator=validator;
+    }
+
+    private static ResponseStatusException bad(String message) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST,message);
+    }
+    private <T> T validated(T input) {
+        var violations=validator.validate(input);
+        if (!violations.isEmpty()) throw bad("请核对作业参数："+violations.iterator().next().getPropertyPath());
+        return input;
+    }
+
+    Link execute(JsonNode action,JsonNode payload,String actor,HttpServletRequest request) {
+        long field=action.required("fieldId").longValue();
+        return switch (action.required("actionType").asText()) {
+            case "FARM_EVENT_BATCH" -> recordEvents(field,payload.path("events"),actor);
+            case "IRRIGATION_TASK" -> createTask(field,action,payload,request);
+            case "PRESCRIPTION_DRAFT" -> {
+                var data=validated(json.convertValue(payload,PrescriptionApi.Create.class));
+                var map=prescriptions.create(request,data);
+                yield new Link("PRESCRIPTION_MAP",List.of(map.required("id").longValue()),
+                        "#/operations?tab=studio&fieldId="+field,null);
+            }
+            default -> throw bad("不支持的审批动作");
+        };
+    }
+
+    private Link recordEvents(long field,JsonNode events,String actor) {
+        if (!events.isArray() || events.isEmpty()) throw bad("请至少填写一条农事");
+        var ids=new ArrayList<Long>();
+        int memories=0;
+        for (var node:events) {
+            var event=json.convertValue(node,Event.class);
+            if (event.eventType()==null || event.eventDate()==null) throw bad("请填写农事类型和日期");
+            var type=FarmEventType.valueOf(event.eventType());
+            var cost=event.totalCostYuan();
+            if (cost!=null && cost.signum()<0) throw bad("农事费用不能为负");
+            var details=Stream.of(event.productName(),event.dosageText())
+                    .filter(s->s!=null && !s.isBlank())
+                    .filter(s->event.remark()==null || !event.remark().contains(s));
+            String remark=String.join(" · ",Stream.concat(details,Stream.ofNullable(event.remark())).toList());
+            if (cost!=null && cost.signum()==0) remark="【实付0元】"+remark;
+            BigDecimal amount=cost!=null && cost.signum()>0 ? cost : null;
+            var input=validated(new FarmEventRequest(type,event.eventDate(),actor,amount,amount==null?null:"元",remark));
+            long id=farms.create(field,input).getId();
+            ids.add(id);
+            if (event.productName()!=null && !event.productName().isBlank() && event.safetyIntervalDays()!=null) {
+                int days=event.safetyIntervalDays();
+                if (days<1 || days>365) throw bad("请核对产品标签的安全间隔天数");
+                var expires=event.eventDate().plusDays(days).atStartOfDay(Agronomy.ZONE).toOffsetDateTime();
+                var detail=json.createObjectNode().put("farmEventId",id).put("productName",event.productName())
+                        .put("eventDate",event.eventDate().toString()).put("safetyIntervalDays",days);
+                db.sql("""
+                        INSERT INTO agent_field_memory(field_id,memory_type,title,content,structured_json,source,active,expires_at)
+                        VALUES (:field,'PESTICIDE_INTERVAL',:title,:content,CAST(:detail AS jsonb),'AUTO_EVENT',true,:expires)
+                        """).param("field",field).param("title",event.productName()+"安全间隔提醒")
+                        .param("content",event.eventDate()+" 使用"+event.productName()+"，暂按 "+days+" 天提醒，请按产品登记标签复核")
+                        .param("detail",detail.toString()).param("expires",expires).update();
+                memories++;
+            }
+        }
+        return new Link("FARM_EVENT",ids,"#/fields?fieldId="+field,
+                memories==0 ? null : "已写入 "+memories+" 条用药安全间隔提醒，实际间隔以产品标签为准");
+    }
+
+    private Link createTask(long field,JsonNode action,JsonNode p,HttpServletRequest request) {
+        if (!p.path("deviceId").isIntegralNumber()) throw bad("请选择在线控制器");
+        var original=action.required("proposedPayload");
+        var quota=p.path("waterM3PerMu");
+        if (!quota.isNumber() || quota.decimalValue().signum()<=0) throw bad("请核对亩均灌水量");
+        var water=original.required("treatedAreaMu").decimalValue().multiply(quota.decimalValue())
+                .setScale(2,RoundingMode.HALF_UP);
+        if (!p.path("totalWaterM3").isNumber() || water.compareTo(p.path("totalWaterM3").decimalValue())!=0)
+            throw bad("总水量与亩均灌水量、作业面积不一致");
+        var zones=json.convertValue(p.required("zoneIds"),Integer[].class);
+        int duration=p.path("durationMin").asInt();
+        var device=p.path("deviceId").longValue();
+        var flow=db.sql("SELECT max_flow_lmin FROM irrigation_device WHERE id=:device AND field_id=:field")
+                .param("device",device).param("field",field).query(BigDecimal.class).optional()
+                .orElseThrow(()->bad("控制器不属于当前地块"));
+        if (water.movePointRight(3).compareTo(flow.multiply(BigDecimal.valueOf((long)zones.length*duration)))>0)
+            throw bad("用水量超出阀区和时长允许的流量，请分次作业");
+        IrrigationProtocol.Fertilizer fertilizer=null;
+        if ("fertigation".equals(p.path("mode").asText())) {
+            var mass=p.at("/fertilizer/calciumNitrateKg");
+            if (!mass.isNumber() || mass.decimalValue().signum()<=0 || !original.at("/fertilizer/calciumNitrateKg").isNumber())
+                throw bad("水肥同施需有已确认的补钙处方和有效称料量");
+            var concentration=mass.decimalValue().divide(water.movePointRight(1),6,RoundingMode.CEILING);
+            if (concentration.compareTo(original.required("maxConcentrationPct").decimalValue())>0)
+                throw bad("硝酸钙投料浓度过高，请稀释或分次施用");
+            fertilizer=new IrrigationProtocol.Fertilizer(null,null,null,mass.decimalValue().multiply(new BigDecimal("0.26")),concentration);
+        }
+        var input=validated(new IrrigationCommands.Request(field,device,List.of(zones),"manual",p.path("mode").textValue(),
+                duration,water,fertilizer,null,null,p.path("acknowledgeWarnings").asBoolean(),null,"Agri-Agent 审批 "+action.required("id")));
+        long task=irrigation.createApproved(request,input,!"live".equals(action.required("scenarioKey").asText()));
+        return new Link("IRRIGATION_TASK",List.of(task),"#/operations?tab=irrigation&fieldId="+field,null);
+    }
+}

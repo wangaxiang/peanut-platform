@@ -1,4 +1,5 @@
 <script setup>
+import { useAgentSpatial } from '../stores/agentSpatial'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { Aim, Box, Close, FirstAidKit, Grid, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -215,6 +216,31 @@ const filteredRows=computed(()=>{
 const listRows=computed(()=>isFiltered.value?filteredRows.value.slice(page.value*20,(page.value+1)*20):fields.rows)
 const listTotal=computed(()=>isFiltered.value?filteredRows.value.length:fields.total)
 const theme = ref('standard')
+const spatial = useAgentSpatial()
+const note = ref(null)
+const layerNames = { ndvi:'长势', prescription:'处方', pest:'病虫害' }
+function switchView(layer) {
+  theme.value = layer==='ndvi' ? 'ndvi' : 'standard'
+  prescriptionLayer.value = layer==='prescription'
+  pestLayer.value = layer==='pest'
+}
+watch([mapReady, () => spatial.spatialDirective, drawing, fieldForm], async ([ready,directive,editing,form],_,cleanup) => {
+  if (!ready || editing || form || !directive?.flyToFieldId) return
+  let active = true
+  cleanup(() => { active = false })
+  const id = directive.flyToFieldId
+  try {
+    const field = fields.mapRows.find(f => f.id===id) ?? await getField(id)
+    if (!active) return
+    selectField(field)
+    note.value = directive
+    if (directive.switchLayer) switchView(directive.switchLayer)
+    spatial.spatialDirective = null
+  } catch (e) {
+    if (active) ElMessage.error(message(e,'无法定位地块'))
+  }
+})
+defineExpose({ refreshAgentContext() { if (selected.value) loadEventPage(0) } })
 const hover = ref(null)
 const hoverCard=ref(null)
 const unknownColor = '#aeb8b6'
@@ -1029,6 +1055,14 @@ async function saveEvent(values) {
       :class="{ 'field-device-layer': deviceLayer, 'has-detail':selected, 'has-mobile-list':mobileList&&!selected, 'has-tools':toolsOpen }"
       aria-label="地块地图" @pointerover="mapPointerOver">
         <div ref="mapElement" class="map-canvas"></div>
+        <Transition name="agent-fade">
+          <div v-if="note && selected?.id===note.flyToFieldId && !toolsOpen" class="spatial-note" role="status">
+            <span>Agri-Agent 已定位至 {{ note.fieldName }}</span>
+            <button v-if="note.switchLayer" @click="switchView(note.switchLayer)">查看{{ layerNames[note.switchLayer] }}</button>
+            <button v-else @click="locate(selected)">重新定位</button>
+            <button aria-label="关闭定位提示" @click="note=null"><Close /></button>
+          </div>
+        </Transition>
         <div ref="orbDock" class="map-orb-dock">
           <button ref="orbTrigger" type="button" class="map-orb-btn" :class="{ 'is-open': toolsOpen }"
             :aria-expanded="toolsOpen" aria-controls="map-toolbox-panel"

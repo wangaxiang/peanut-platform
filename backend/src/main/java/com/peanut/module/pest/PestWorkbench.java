@@ -51,7 +51,7 @@ public class PestWorkbench {
     private final Clock clock;
     private final PestMonitoringAnalytics analytics;
 
-    record Detection(long id, long fieldId, Long flightId, String source, String imageUrl, JsonNode detections,
+    public record Detection(long id, long fieldId, Long flightId, String source, String imageUrl, JsonNode detections,
             String severity, String handlingStatus, boolean simulated, Integer imageWidth, Integer imageHeight,
             Double locationLat, Double locationLng, String locationSource, String expertStatus, String expertPestName,
             String expertAdvice, String expertReviewer, OffsetDateTime expertReviewedAt, Long treatedEventId,
@@ -127,7 +127,7 @@ public class PestWorkbench {
         return Map.of("content", content, "totalElements", total, "page", page, "size", size);
     }
 
-    Detection get(HttpServletRequest request, long id, boolean write, boolean lock) {
+    public Detection get(HttpServletRequest request, long id, boolean write, boolean lock) {
         Detection result = jdbc.sql("SELECT * FROM pest_detection WHERE id=:id" + (lock ? " FOR UPDATE" : ""))
                 .param("id", id).query(this::row).optional().orElseThrow(() -> missing("识别记录不存在"));
         AuthHttp.requireField(request, result.fieldId(), write);

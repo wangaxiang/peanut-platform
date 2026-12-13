@@ -25,7 +25,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class IrrigationCommands {
     public record Start(List<Integer> zones,int durationMin,String mode,BigDecimal waterAmountM3,
                         IrrigationProtocol.Fertilizer fertilizer,Long prescriptionId,boolean acknowledgeWarnings) {}
-    record Request(@Positive long fieldId,@Positive long deviceId,@NotEmpty @Size(max=16) List<@NotNull @Min(1) @Max(16) Integer> zoneIds,
+    public record Request(@Positive long fieldId,@Positive long deviceId,@NotEmpty @Size(max=16) List<@NotNull @Min(1) @Max(16) Integer> zoneIds,
                    @NotNull @Pattern(regexp="manual|scheduled") String triggerType,
                    @NotNull @Pattern(regexp="water_only|fertigation") String mode,@Min(5) @Max(240) int durationMin,
                    @DecimalMin("0.01") @Digits(integer=6,fraction=2) BigDecimal waterAmountM3,
@@ -63,6 +63,11 @@ public class IrrigationCommands {
         var device=devices.find(deviceId,false);
         return create(request,new Request(device.fieldId(),deviceId,input.zones(),"manual",input.mode(),input.durationMin(),
                 input.waterAmountM3(),input.fertilizer(),input.prescriptionId(),null,input.acknowledgeWarnings(),null,null)).id();
+    }
+
+    public long createApproved(HttpServletRequest request,Request input,boolean rehearsal) {
+        if (rehearsal && !devices.find(input.deviceId(),false).simulated()) throw bad("演练方案只能使用模拟控制器");
+        return create(request,input).id();
     }
 
     IrrigationTaskCatalog.Task create(HttpServletRequest request,Request input) {

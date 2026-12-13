@@ -623,7 +623,7 @@ function copilotPrompt() {
   return `请为花生「${f.name}」（生育期：${f.growthStage || '未记录'}，适宜墒情 ${fcRange.value.min}–${fcRange.value.max}% FC）给出当前滴灌与水肥一体执行建议。当前墒情：${fc}；气温：${temp}；${rain}；近 30 天累计用水 ${number(recent.value.totalWaterM3, 2)} m³。请判断是否需要立即补灌、推荐灌水时长及安全肥液浓度上限。`
 }
 
-defineExpose({ openRegister, copilotPrompt })
+defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fieldId, undefined, true) })
 </script>
 
 <template>

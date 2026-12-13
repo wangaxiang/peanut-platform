@@ -134,7 +134,8 @@ function applyRecord(row) {
   executionMode.value=row.executionMode || 'mqtt_device'
 }
 
-watch([fieldId,revision,()=>scenarios.revision],async ([field,refresh],[previousField,previousRefresh],cleanup)=>{
+const agentListRevision = ref(0)
+watch([fieldId,revision,()=>scenarios.revision,agentListRevision],async ([field,refresh],[previousField,previousRefresh],cleanup)=>{
   if (field!==previousField || refresh!==previousRefresh) {
     listPage.value=0
     list.value=[]
@@ -349,7 +350,12 @@ function irrigationCopilot(){
     prompt: prompt || '请结合当前地块的生育期与墒情，给出花生滴灌和水肥一体执行建议。',
   })
 }
-defineExpose({copilotPrompt,canChangeField:discard})
+function refreshAgentContext(action) {
+  if (action.fieldId !== fieldId.value) return
+  if (action.actionType === 'IRRIGATION_TASK') irrigationPanel.value?.refreshTasks()
+  if (action.actionType === 'PRESCRIPTION_DRAFT') agentListRevision.value++
+}
+defineExpose({copilotPrompt,canChangeField:discard,refreshAgentContext})
 watch(()=>[record.value?.id,record.value?.fieldId,record.value?.status,record.value?.executionMode],([id,field,status,mode],_,cleanup)=>{
   if(!id || !field || mode!=='mqtt_device' || !['confirmed','executing'].includes(status))return
   let active=true

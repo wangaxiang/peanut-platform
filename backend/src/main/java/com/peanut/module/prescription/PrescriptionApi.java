@@ -11,8 +11,8 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/prescriptions")
-class PrescriptionApi {
-    record Create(@Positive long fieldId, Long flightId,
+public class PrescriptionApi {
+    public record Create(@Positive long fieldId, Long flightId,
                   @NotNull @Pattern(regexp="fertilize|spray") String mapType,
                   @Size(max=160) String title, @Size(max=40) String growthStage,
                   @Pattern(regexp="ndvi_soil|pest_hotspot|template_manual") String sourceMode,

@@ -82,7 +82,7 @@ public class PestScanService {
         return aiCall(ai.get().uri("/pest/model-status"));
     }
 
-    long upload(long field, MultipartFile file, Double lat, Double lng, Instant capturedAt, Long device) throws IOException {
+    public long upload(long field, MultipartFile file, Double lat, Double lng, Instant capturedAt, Long device) throws IOException {
         return upload(field, file, lat, lng, capturedAt, device, "auto");
     }
 

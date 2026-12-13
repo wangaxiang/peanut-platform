@@ -18,7 +18,7 @@ public class FieldEconomicsService {
     private static final BigDecimal MAX_PRICE = new BigDecimal("999999.99");
     private static final List<String> NOTES = List.of(
             "用水按完工实灌量，肥料按折纯养分单价。水肥任务与已完工施肥处方关联时，肥费仅计一次。",
-            "施药按完工处方覆盖面积估算。独立施药农事按整田估算。",
+            "农事快记优先采用实付金额。未报费用的独立施药按整田估算，完工处方按覆盖面积估算。",
             "基础农事按统计面积计入一次，可将单价设为零以仅查看变动作业成本。",
             "节本来自处方估算及降雨避灌。预计亩产值按目标干果亩产与参考收购价测算，尚未结算。");
 
@@ -41,12 +41,18 @@ public class FieldEconomicsService {
                          List<Cost> breakdown, List<FieldResult> byField, boolean hasSimulatedData, List<String> notes) {}
 
     record Usage(long id, String name, BigDecimal area, Profile profile, BigDecimal water, BigDecimal pureKg,
-                 BigDecimal sprayMu, BigDecimal prescriptionSaving, BigDecimal rainSaved, boolean simulated) {
+                 BigDecimal sprayMu, BigDecimal prescriptionSaving, BigDecimal rainSaved, boolean simulated,
+                 BigDecimal paidWater,BigDecimal paidFertilizer,BigDecimal paidSpray,BigDecimal paidOther) {
+        Usage(long id,String name,BigDecimal area,Profile profile,BigDecimal water,BigDecimal pureKg,BigDecimal sprayMu,
+              BigDecimal prescriptionSaving,BigDecimal rainSaved,boolean simulated) {
+            this(id,name,area,profile,water,pureKg,sprayMu,prescriptionSaving,rainSaved,simulated,
+                    BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO);
+        }
         Totals calculate() {
-            var waterCost = rounded(water.multiply(profile.waterYuanPerM3()));
-            var fertilizer = rounded(pureKg.multiply(profile.fertilizerYuanPerKgPure()));
-            var pesticide = rounded(sprayMu.multiply(profile.pesticideYuanPerMu()));
-            var base = rounded(area.multiply(profile.baseFarmingYuanPerMu()));
+            var waterCost = rounded(water.multiply(profile.waterYuanPerM3()).add(paidWater));
+            var fertilizer = rounded(pureKg.multiply(profile.fertilizerYuanPerKgPure()).add(paidFertilizer));
+            var pesticide = rounded(sprayMu.multiply(profile.pesticideYuanPerMu()).add(paidSpray));
+            var base = rounded(area.multiply(profile.baseFarmingYuanPerMu()).add(paidOther));
             return new Totals(area, water, waterCost, fertilizer, pesticide, base,
                     waterCost.add(fertilizer).add(pesticide).add(base),
                     rounded(prescriptionSaving.add(rainSaved.multiply(profile.waterYuanPerM3()))),
@@ -62,7 +68,7 @@ public class FieldEconomicsService {
         this.clock = clock.withZone(Agronomy.ZONE);
     }
 
-    Report read(Long id, List<Long> authorized, int days) {
+    public Report read(Long id, List<Long> authorized, int days) {
         if (days < 30 || days > 365)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "统计时段须为 30–365 天");
         if (authorized != null && (authorized.isEmpty() || id != null && !authorized.contains(id))) {
@@ -81,7 +87,8 @@ public class FieldEconomicsService {
                         r.getBigDecimal("base_farming_yuan_per_mu"), r.getBigDecimal("target_yield_kg_per_mu"),
                         r.getBigDecimal("peanut_price_yuan_per_kg")), r.getBigDecimal("water"), r.getBigDecimal("pure"),
                 r.getBigDecimal("spray_mu"), r.getBigDecimal("saving"), r.getBigDecimal("rain_saved"),
-                r.getBoolean("simulated"))).list();
+                r.getBoolean("simulated"),r.getBigDecimal("paid_water"),r.getBigDecimal("paid_fertilizer"),
+                r.getBigDecimal("paid_spray"),r.getBigDecimal("paid_other"))).list();
         if (id != null && rows.isEmpty()) throw FieldService.fieldNotFound(id);
         return summarize(days, id == null ? null : rows.getFirst().profile(), rows);
     }
@@ -203,6 +210,8 @@ public class FieldEconomicsService {
             SELECT f.id, f.name, f.area_mu, ep.*, coalesce(w.water,0) AS water,
                 coalesce(w.pure,0)+coalesce(p.pure,0) AS pure,
                 coalesce(p.spray_mu,0)+f.area_mu*manual.count AS spray_mu,
+                coalesce(manual.paid_water,0) AS paid_water, coalesce(manual.paid_fertilizer,0) AS paid_fertilizer,
+                coalesce(manual.paid_spray,0) AS paid_spray, coalesce(manual.paid_other,0) AS paid_other,
                 coalesce(p.saving,0) AS saving, coalesce(rain.saved,0) AS rain_saved,
                 coalesce(w.simulated,false) OR coalesce(p.simulated,false) OR coalesce(manual.simulated,false)
                     OR coalesce(rain.simulated,false) AS simulated
@@ -235,9 +244,18 @@ public class FieldEconomicsService {
                     AND coalesce(q.executed_at,q.confirmed_at,q.created_at) BETWEEN :from AND :through
             ) p
             CROSS JOIN LATERAL (
-                SELECT count(*), bool_or(e.remark LIKE '【模拟执行】%%') AS simulated FROM farm_event e
-                WHERE e.field_id=f.id AND e.event_type='spray' AND e.event_date BETWEEN :fromDate AND :throughDate
+                SELECT count(*) FILTER (WHERE e.event_type='spray' AND e.unit IS DISTINCT FROM '元'
+                           AND coalesce(e.remark,'') !~ '^【实付0([.]0+)?元】') AS count,
+                    bool_or(e.remark LIKE '【模拟执行】%%') AS simulated,
+                    sum(e.amount) FILTER (WHERE e.unit='元' AND e.event_type='irrigate') AS paid_water,
+                    sum(e.amount) FILTER (WHERE e.unit='元' AND e.event_type IN ('fertilize','foliar_calcium')) AS paid_fertilizer,
+                    sum(e.amount) FILTER (WHERE e.unit='元' AND e.event_type IN ('spray','growth_control')) AS paid_spray,
+                    sum(e.amount) FILTER (WHERE e.unit='元' AND e.event_type NOT IN
+                        ('irrigate','fertilize','foliar_calcium','spray','growth_control')) AS paid_other
+                FROM farm_event e
+                WHERE e.field_id=f.id AND (e.event_type='spray' OR e.unit='元') AND e.event_date BETWEEN :fromDate AND :throughDate
                     AND NOT EXISTS (SELECT 1 FROM prescription_map q WHERE q.farm_event_id=e.id AND q.field_id=f.id)
+                    AND NOT EXISTS (SELECT 1 FROM irrigation_task t WHERE t.farm_event_id=e.id AND t.field_id=f.id)
             ) manual
             CROSS JOIN LATERAL (
                 SELECT sum(CASE WHEN jsonb_typeof(l.payload->'savedWaterM3')='number'

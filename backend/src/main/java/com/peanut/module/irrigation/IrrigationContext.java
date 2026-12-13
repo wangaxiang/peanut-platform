@@ -23,7 +23,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 @Service
-class IrrigationContext {
+public class IrrigationContext {
     private static final BigDecimal SAFE_CONCENTRATION=new BigDecimal("0.4");
     private static final BigDecimal QUOTA=new BigDecimal("12");
     record Field(long id,String name,BigDecimal areaMu,String growthStage,BigDecimal fieldCapacityVwc,
@@ -114,6 +114,11 @@ class IrrigationContext {
         return convert(row,preferred==null?null:preferred.id(),zoneCount,preferred==null?new BigDecimal("60"):preferred.maxFlowLmin());
     }
 
+    public static int durationMinutes(BigDecimal water,BigDecimal flow,int zoneCount) {
+        var rate=flow.multiply(BigDecimal.valueOf(zoneCount)).movePointLeft(3);
+        return Math.max(5,water.divide(rate,0,RoundingMode.CEILING).intValueExact());
+    }
+
     static Conversion convert(Prescription row,Long device,int zoneCount,BigDecimal flow) {
         var area=number(row.summary(),"total_area_mu");
         if (area.signum()<=0) throw bad("处方缺少可用覆盖面积");
@@ -123,7 +128,7 @@ class IrrigationContext {
         var capacity=rate.multiply(BigDecimal.valueOf(180)).min(new BigDecimal("999999.99"));
         var water=reference.min(capacity).setScale(2,RoundingMode.DOWN);
         if (water.signum()<=0) throw bad("当前参数无法换算出有效的单次用水量");
-        int duration=Math.max(5,water.divide(rate,0,RoundingMode.CEILING).intValueExact());
+        int duration=durationMinutes(water,flow,zoneCount);
         var concentration=concentration(total,water);
         int applications=concentration.divide(SAFE_CONCENTRATION,0,RoundingMode.CEILING).max(BigDecimal.ONE).intValueExact();
         var single=split(total,applications);
