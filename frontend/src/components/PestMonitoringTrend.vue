@@ -10,7 +10,14 @@ const props = defineProps({ trend: Object })
 const area = ref(null)
 let chart
 let observer
+function disposeChart() {
+  observer?.disconnect()
+  observer = null
+  chart?.dispose()
+  chart = null
+}
 watch([area, () => props.trend], ([node, trend]) => {
+  if (!node || (chart && chart.getDom() !== node)) disposeChart()
   if (!node || !trend?.dailySeries?.length) return
   if (!chart) {
     chart = init(node, null, { renderer: 'svg' })
@@ -28,7 +35,7 @@ watch([area, () => props.trend], ([node, trend]) => {
     })),
   })
 }, { flush: 'post' })
-onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
+onBeforeUnmount(disposeChart)
 </script>
 
 <template>

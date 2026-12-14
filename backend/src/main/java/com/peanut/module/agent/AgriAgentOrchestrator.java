@@ -56,16 +56,27 @@ class AgriAgentOrchestrator {
     }
 
     void stream(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,List<Long> scope) {
-        consult(chat,session,owner,emit,null,System.nanoTime(),scope);
+        stream(chat,session,owner,emit,scope,false);
+    }
+
+    void streamForUser(Chat chat, AgentRepository.Session session, AuthService.User user,
+                       BiConsumer<String,Object> emit,List<Long> scope) {
+        stream(chat,session,AgentRepository.owner(user),emit,scope,user!=null && "VIEWER".equals(user.role()));
+    }
+
+    private void stream(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,List<Long> scope,
+                        boolean readOnly) {
+        if (readOnly) emit.accept("stage",Map.of("sessionId",session.id(),"message","只读分析，建议不会进入审批队列"));
+        consult(chat,session,owner,emit,null,System.nanoTime(),scope,readOnly);
     }
 
     long consult(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,
                  ObjectNode vision,long start) {
-        return consult(chat,session,owner,emit,vision,start,List.of(session.fieldId()));
+        return consult(chat,session,owner,emit,vision,start,List.of(session.fieldId()),false);
     }
 
     private long consult(Chat chat, AgentRepository.Session session, Long owner, BiConsumer<String,Object> emit,
-                         ObjectNode vision,long start,List<Long> scope) {
+                         ObjectNode vision,long start,List<Long> scope,boolean readOnly) {
         long id = session.fieldId();
         var mode = session.strategyMode();
         var scene = scenarios.status();
@@ -93,7 +104,7 @@ class AgriAgentOrchestrator {
             ObjectNode result;
             if ("FLEET_SCHEDULE".equals(intentKey)) {
                 var scheduled=fleet.schedule(scope,limit(intent,"total_budget_yuan"),limit(intent,"max_pump_hours"),
-                        mode,intent.path("mentions_heavy_irrigation").asBoolean(),scene.active(),today);
+                        mode,intent.path("mentions_heavy_irrigation").asBoolean(),scene.active(),today,!readOnly);
                 var plan=scheduled.plan();
                 cards=scheduled.cards();
                 spatial=scheduled.spatial();
@@ -108,11 +119,11 @@ class AgriAgentOrchestrator {
                 result.set("fleetPlan",repo.tree(plan));
             } else {
                 var parsed=note?intent:model.parseWatchdog(Map.of("message",question,"field_name",field.name(),"growth_stage",stage));
-                cards=note?List.of(proposals.memory(id,intent)):
+                cards=readOnly?List.of():note?List.of(proposals.memory(id,intent)):
                         parsed.path("valid").asBoolean()?List.of(proposals.watchdog(id,question,parsed)):List.of();
-                var answer=note?"已整理地块记忆，确认后保存："+intent.required("memoryContent").asText():
-                        cards.isEmpty()?parsed.required("reason").asText():"已拟定哨兵规则："+parsed.required("name").asText()
-                        +"。确认后开始监测，命中时仅起草待审批单。";
+                var answer=note?(readOnly?"建议记忆：":"已整理地块记忆，确认后保存：")+intent.required("memoryContent").asText():
+                        !parsed.path("valid").asBoolean()?parsed.required("reason").asText():"已拟定哨兵规则："+parsed.required("name").asText()
+                        +(readOnly?"。当前会话仅展示建议。":"。确认后开始监测，命中时仅起草待审批单。");
                 emit.accept("actions",cards); emit.accept("spatial",spatial); emit.accept("sources",List.of());
                 result=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
                         .put("provider","deterministic").put("model",note?"memory":"watchdog").put("fallbackUsed",false);
@@ -127,21 +138,22 @@ class AgriAgentOrchestrator {
         if ("FARM_LOG".equals(intentKey)) {
             var parsed=model.parseAgentEvents(new EventInput(chat.message(),field.name(),today.toString(),field.areaMu()));
             var events=parsed.required("events");
-            var cards=events.isArray() && !events.isEmpty() ? List.of(proposals.batch(id,events)) : List.<AgentProposals.Card>of();
+            boolean hasEvents=events.isArray() && !events.isEmpty();
+            var cards=!readOnly && hasEvents ? List.of(proposals.batch(id,events)) : List.<AgentProposals.Card>of();
             var trace=Map.of("scenario",scene,"intent",intent,"safetyVeto",false,"conflicts",List.of(),
-                    "expertSteps",List.of(),"ragPassages",List.of(),"grounded",!cards.isEmpty());
+                    "expertSteps",List.of(),"ragPassages",List.of(),"grounded",hasEvents);
             emit.accept("trace",trace);
             emit.accept("what_if",com.fasterxml.jackson.databind.node.NullNode.instance);
             emit.accept("actions",cards);
             emit.accept("spatial",spatial);
             emit.accept("sources",List.of());
-            var answer=cards.isEmpty() ? "未识别到已完成的农事，请补充作业内容和日期。"
-                    : "已拆分 "+events.size()+" 条农事，待审批后入账。请核对日期、费用及产品标签标明的安全间隔期。";
+            var answer=!hasEvents ? "未识别到已完成的农事，请补充作业内容和日期。"
+                    : "已拆分 "+events.size()+" 条农事，"+(readOnly?"仅供核对。":"待审批后入账。")+"请核对日期、费用及产品标签标明的安全间隔期。";
             var result=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
                     .put("provider","deterministic").put("model","farm-log").put("fallbackUsed",false);
             emit.accept("meta",result.deepCopy());
             emit.accept("delta",Map.of("text",answer));
-            result.put("answer",answer).put("grounded",!cards.isEmpty()).putArray("sources");
+            result.put("answer",answer).put("grounded",hasEvents).putArray("sources");
             long turn=repo.save(chat,session,owner,scene.code(),intentKey,trace,null,result,
                     (int)((System.nanoTime()-start)/1_000_000),cards,spatial);
             emit.accept("done",result.put("sessionId",session.id().toString()).put("turnId",turn));
@@ -177,8 +189,15 @@ class AgriAgentOrchestrator {
         emit.accept("trace",trace);
         emit.accept("what_if",comparison);
         List<AgentProposals.Card> cards;
-        if (vision==null || agro.safety().blocked()) {
-            cards=proposals.propose(field,chat.message(),agro,ops.proposedActionPreview(),today,scene.active(),mode);
+        if (readOnly) {
+            cards=List.of();
+        } else if (vision==null || agro.safety().blocked()) {
+            var preview=ops.proposedActionPreview();
+            cards=proposals.propose(field,chat.message(),agro,preview,today,scene.active(),mode);
+            if (cards.isEmpty() && "IRRIGATION_AND_CALCIUM".equals(preview.action())) {
+                emit.accept("stage",Map.of("sessionId",session.id(),"message",AgentProposals.LOW_FLOW_MESSAGE));
+                trace.put("actionAdvisory",AgentProposals.LOW_FLOW_MESSAGE);
+            }
         } else if (vision.hasNonNull("topPestCode")) {
             cards=List.of(proposals.draft(field,true,vision.get("topPestCode").asText(),
                     field.name()+" · "+vision.get("topPestName").asText()+"精准植保"));

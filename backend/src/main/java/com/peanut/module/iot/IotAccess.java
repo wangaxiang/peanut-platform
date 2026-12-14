@@ -30,8 +30,12 @@ public class IotAccess {
             }
         }
 
+        boolean canAccessField(Long fieldId) {
+            return fields == null || (fieldId != null && fields.contains(fieldId));
+        }
+
         public void checkField(Long fieldId) {
-            if (fields != null && (fieldId == null || !fields.contains(fieldId))) {
+            if (!canAccessField(fieldId)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前角色无法访问该地块");
             }
         }

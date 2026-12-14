@@ -35,10 +35,13 @@ class IrrigationAutoTriggerJob {
     @Scheduled(fixedDelayString=SENSOR_INTERVAL,initialDelayString=SENSOR_INTERVAL)
     public void scanSensors() {
         if (scenarios.active()) return;
-        for (var policy:policies.enabled()) {
-            try { commands.runSensor(policy,context.observe(policy.fieldId())); }
-            catch (ResponseStatusException rejected) { LOG.warn("Irrigation automation on field {}: {}",policy.fieldId(),rejected.getReason()); }
-            catch (RuntimeException error) { LOG.error("Irrigation automation on field {} could not be evaluated",policy.fieldId(),error); }
-        }
+        scenarios.live(()->{
+            for (var policy:policies.enabled()) {
+                try { commands.runSensor(policy,context.observe(policy.fieldId())); }
+                catch (ResponseStatusException rejected) { LOG.warn("Irrigation automation on field {}: {}",policy.fieldId(),rejected.getReason()); }
+                catch (RuntimeException error) { LOG.error("Irrigation automation on field {} could not be evaluated",policy.fieldId(),error); }
+            }
+            return null;
+        });
     }
 }

@@ -1,28 +1,48 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { Close } from '@element-plus/icons-vue'
 
 defineProps({ title:String })
 const dialog = ref()
 const leaving = ref(false)
+let closeTimer
+function resetCloseState() {
+  clearTimeout(closeTimer)
+  leaving.value = false
+}
+function show() {
+  if (!dialog.value || dialog.value.open) return
+  resetCloseState()
+  dialog.value.showModal()
+}
 function close() {
-  if (!dialog.value.open || leaving.value) return
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) dialog.value.close()
-  else leaving.value = true
+  if (!dialog.value?.open || leaving.value) return
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    dialog.value?.close()
+    return
+  }
+  leaving.value = true
+  closeTimer = setTimeout(finish, 220)
 }
 function finish() {
-  if (leaving.value) {
-    leaving.value = false
-    dialog.value.close()
-  }
+  if (!leaving.value) return
+  resetCloseState()
+  dialog.value?.close()
 }
-defineExpose({ show:() => dialog.value.showModal(), close })
+function animationEnded(event) {
+  if (event.animationName === 'record-close') finish()
+}
+function closed() {
+  if (!dialog.value?.open) resetCloseState()
+}
+onBeforeUnmount(resetCloseState)
+defineExpose({ show, close })
 </script>
 
 <template>
   <Teleport to="body">
     <dialog ref="dialog" class="agent-record" :class="{leaving}" :aria-label="title"
-      @cancel.prevent="close" @animationend.self="finish">
+      @cancel.prevent="close" @animationend.self="animationEnded" @close="closed">
       <header><strong>{{ title }}</strong><button autofocus aria-label="关闭记录" @click="close"><Close /></button></header>
       <div class="records"><slot /></div>
     </dialog>

@@ -370,8 +370,10 @@ public class PatrolDeviceService {
     }
 
     private boolean isOnline(PatrolDevice row) {
+        long timeout = "simulated".equals(row.accessMode()) ? row.sampleIntervalSeconds() * 3L
+                : timeoutSeconds.get(row.deviceType());
         return row.online() && row.lastSeenAt() != null
-                && row.lastSeenAt().isAfter(Instant.now().minusSeconds(timeoutSeconds.get(row.deviceType())));
+                && row.lastSeenAt().isAfter(Instant.now().minusSeconds(timeout));
     }
 
     public void preview(DeviceInput input) {

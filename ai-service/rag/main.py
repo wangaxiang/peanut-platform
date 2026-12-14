@@ -10,17 +10,19 @@ from zoneinfo import ZoneInfo
 from threading import RLock
 from typing import Annotated, Any
 
+import httpx
 import psycopg2
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_huggingface import HuggingFaceEmbeddings
-from ollama import Client
+from ollama import Client, RequestError, ResponseError
 from pgvector import Vector
 from psycopg2.extras import Json
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
 from agent.api import router as agent_router
+from agent.llm_provider import DEFAULT_OLLAMA_HOST, DEFAULT_OLLAMA_MODEL
 from ndvi_processor.api import router as ndvi_router
 from pest_detection.api import router as pest_router
 from prescription.api import router as prescription_router
@@ -35,7 +37,7 @@ CITATION = re.compile(r'【资料\s*(\d+)】')
 TOP_K = 5
 OLLAMA_CONTEXT_TOKENS = int(os.getenv("OLLAMA_CONTEXT_TOKENS", "8192"))
 OLLAMA_ANSWER_TOKENS = int(os.getenv("OLLAMA_ANSWER_TOKENS", "1536"))
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2:7b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE")
 SENTENCE_END = re.compile(
     r'(?:[。！？!?]|(?<![\d.])\.(?=["”’」』]?(?:\*\*)?(?:\s|$|【资料)))'
@@ -140,7 +142,10 @@ def warm_up_models() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if os.getenv("RAG_WARM_UP", "false").lower() == "true":
-        await run_in_threadpool(warm_up_models)
+        try:
+            await run_in_threadpool(warm_up_models)
+        except (ResponseError, RequestError, httpx.HTTPError, OSError) as error:
+            log.warning("RAG warm-up deferred: %s", type(error).__name__)
     yield
 
 
@@ -221,7 +226,7 @@ def embedding_text(content: str) -> str:
 
 @lru_cache(maxsize=1)
 def ollama() -> Client:
-    return Client(host=os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=540)
+    return Client(host=os.getenv("OLLAMA_HOST", DEFAULT_OLLAMA_HOST), timeout=540)
 
 
 @app.get("/health")
@@ -258,9 +263,13 @@ def embed(chunk: KnowledgeChunk) -> dict[str, int]:
 
 @app.post("/embed/batch")
 def embed_batch(contents: Annotated[list[Content], Field(min_length=1, max_length=32)]):
-    with model_lock:
-        vectors = embedding_model().embed_documents([embedding_text(content) for content in contents])
-    return {"vectors": [Vector(padded_embedding(values)).to_text() for values in vectors]}
+    try:
+        with model_lock:
+            vectors = embedding_model().embed_documents([embedding_text(content) for content in contents])
+        return {"vectors": [Vector(padded_embedding(values)).to_text() for values in vectors]}
+    except Exception as error:
+        log.exception("Knowledge batch embedding failed")
+        raise HTTPException(503, "知识向量化服务暂不可用") from error
 
 
 class SearchRequest(BaseModel):
@@ -272,10 +281,9 @@ class SearchRequest(BaseModel):
 def _query_top_k(cursor, question: str, min_similarity: float | None,
                  variety: str = "", growth_stage: str = "", keywords: str = "") -> list[tuple]:
     embedding = encode(question)
-    candidates = max(64, TOP_K * 4)
+    candidates = max(128, TOP_K * 4)
     cursor.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(candidates),))
-    cursor.execute(
-        """
+    statement = """
         WITH nearest AS MATERIALIZED (
             SELECT c.id, c.embedding <=> %(vector)s::vector AS distance
             FROM knowledge_chunk c LEFT JOIN knowledge_document d ON d.id=c.document_id
@@ -303,12 +311,18 @@ def _query_top_k(cursor, question: str, min_similarity: float | None,
         LEFT JOIN knowledge_document d ON d.id=c.document_id
         WHERE n.distance <= %(max_dist)s
         ORDER BY rank DESC, c.id LIMIT %(limit)s
-        """,
-        {"vector": embedding, "max_dist": 2 if min_similarity is None else 1 - min_similarity,
-         "limit": TOP_K, "candidates": candidates, "variety": variety.lower(),
-         "stage": growth_stage.lower(), "terms": keywords_for(keywords or question, variety)},
-    )
-    return cursor.fetchall()
+        """
+    params = {"vector": embedding, "max_dist": 2 if min_similarity is None else 1 - min_similarity,
+              "limit": TOP_K, "candidates": candidates, "variety": variety.lower(),
+              "stage": growth_stage.lower(), "terms": keywords_for(keywords or question, variety)}
+    cursor.execute(statement, params)
+    rows = cursor.fetchall()
+    if not rows:
+        # Adding zero keeps the same distance ordering and forces an exact scan after filtering.
+        cursor.execute(statement.replace("ORDER BY c.embedding <=> %(vector)s::vector",
+                                         "ORDER BY (c.embedding <=> %(vector)s::vector) + 0"), params)
+        rows = cursor.fetchall()
+    return rows
 
 
 def keywords_for(question, variety):
@@ -331,14 +345,18 @@ def _merge_hits(primary, secondary):
 @app.post("/retrieve")
 def search(request: SearchRequest):
     query = " ".join(part for part in (request.variety.strip(), request.growth_stage.strip(), request.question) if part)
-    with closing(database()) as conn, conn, conn.cursor() as cursor:
-        rows = _query_top_k(cursor, query, None, request.variety, request.growth_stage, request.question)
-        expanded = bilingual_query(query)
-        if expanded:
-            rows = _merge_hits(rows, _query_top_k(cursor, expanded, None, request.variety, request.growth_stage, request.question))
+    try:
+        with closing(database()) as conn, conn, conn.cursor() as cursor:
+            rows = _query_top_k(cursor, query, None, request.variety, request.growth_stage, request.question)
+            expanded = bilingual_query(query)
+            if expanded:
+                rows = _merge_hits(rows, _query_top_k(cursor, expanded, None, request.variety, request.growth_stage, request.question))
         return {"threshold": MIN_SIMILARITY, "hits": [{"id": row[0], "sourceTitle": row[1], "content": row[2],
                          "score": row[3], "documentId": row[4], "passedThreshold": row[3]>=MIN_SIMILARITY}
                          for row in rows]}
+    except Exception as error:
+        log.exception("Knowledge retrieval failed")
+        raise HTTPException(503, "知识检索服务暂不可用") from error
 
 
 @app.put("/embed/{chunk_id}")

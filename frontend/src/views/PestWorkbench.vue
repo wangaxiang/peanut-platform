@@ -732,7 +732,7 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
           <el-option v-for="status in ['agreed','revised','rejected']" :key="status" :label="expertStatuses[status]" :value="status" />
         </el-select></el-form-item>
         <el-form-item v-if="review.status === 'revised'" label="改判类别"><el-select v-model="review.pestName" filterable>
-          <el-option v-for="label in catalog?.labels" :key="label.name" :value="label.name" :label="label.name" />
+          <el-option v-for="label in (catalog?.labels ?? categories)" :key="label.name" :value="label.name" :label="label.name" />
         </el-select></el-form-item>
         <el-form-item label="严重度"><el-select v-model="review.severity">
           <el-option v-if="annotating" label="按精修框自动计算" value="auto" />
@@ -745,6 +745,6 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
       </el-form>
     </el-drawer>
     <FarmEventForm v-model="treatOpen" :defaults="sprayDefaults" :saving="saving" :error="formError" fixed-type="spray" @submit="submitTreatment" />
-    <PestModelCenter v-model="modelOpen" :catalog="catalog" :catalog-error="catalogError" :admin="auth.user?.role === 'ADMIN'" />
+    <PestModelCenter v-model="modelOpen" :catalog="catalog" :catalog-error="catalogError" :admin="admin" />
   </main>
 </template>

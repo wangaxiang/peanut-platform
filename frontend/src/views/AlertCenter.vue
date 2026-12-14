@@ -254,7 +254,7 @@ async function diagnose() {
     })
     if(diagnosisRequest===current) diagnosis.value=result
   } catch(error) {
-    if(diagnosisRequest===current) diagnosisError.value=requestMessage(error,'诊断暂未完成，请重试')
+    if(diagnosisRequest===current) diagnosisError.value=error?.response?.data?.msg || error?.message || '诊断暂未完成，请重试'
   } finally {
     if(diagnosisRequest===current) { diagnosisRequest=undefined;diagnosisLoading.value=false }
   }

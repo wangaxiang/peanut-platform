@@ -29,7 +29,7 @@ const values=computed(()=>points.value.filter(row=>row.values[code.value]!=null)
 const bounds=computed(()=>values.value.length?[values.value[0].x-1000,values.value.at(-1).x+1000]:[0,1])
 const series=computed(()=>currentMetric.value?[{ label:currentMetric.value.displayName, data:values.value,
   simulated:true, thresholds:[] }]:[])
-const allowedMetrics=computed(()=>definitions.value.filter(item=>entry.value?.device.metricCodes.includes(item.code)&&item.enabled))
+const allowedMetrics=computed(()=>definitions.value.filter(item=>entry.value?.device.metricCodes?.includes(item.code)&&item.enabled))
 async function refresh() {
   const id=props.device?.id,current=session
   if(!id) return
@@ -45,6 +45,8 @@ function stop() {
   clearInterval(timer)
   clearTimeout(debounce)
   socket?.deactivate()
+  socket=undefined
+  busy.value=false
 }
 function selectMetric() {
   baseline.value=entry.value?.profile.config?.metrics?.[code.value]?.baseline ?? undefined
@@ -67,35 +69,61 @@ async function initialize() {
     if(current!==session) return
     const topics=['/topic/iot/device/'+id+'/status']
     if(props.device.fieldId) topics.push('/topic/iot/field/'+props.device.fieldId+'/alerts')
-    socket=useStompClient(topics,()=>{clearTimeout(debounce);debounce=setTimeout(refresh,300)})
+    const refreshCurrent=()=>{if(current===session) refresh()}
+    socket=useStompClient(topics,()=>{
+      if(current!==session) return
+      clearTimeout(debounce)
+      debounce=setTimeout(refreshCurrent,300)
+    })
     socket.activate()
-    timer=setInterval(refresh,4500)
+    timer=setInterval(refreshCurrent,4500)
   } catch(cause) { if(current===session) error.value=requestMessage(cause,'读取模拟设备失败') }
 }
 async function run(action,scenario) {
+  if(busy.value||!props.device) return
+  const id=props.device.id,current=session
   busy.value=true
   error.value=''
   let changed=false
   try {
-    entry.value=await controlSimulator(props.device.id,action,scenario?{scenario}:{})
+    const result=await controlSimulator(id,action,scenario?{scenario}:{})
+    if(current!==session) return
+    entry.value=result
     changed=true
-    if(action==='reset') entry.value=await controlSimulator(props.device.id,'start',{scenario:'normal'})
+    if(action==='reset') {
+      const restarted=await controlSimulator(id,'start',{scenario:'normal'})
+      if(current!==session) return
+      entry.value=restarted
+    }
     await refresh()
-  } catch(cause) { error.value=requestMessage(cause,'模拟操作失败') }
-  finally {
-    busy.value=false
-    if(changed) emit('changed')
+  } catch(cause) {
+    if(current===session) error.value=requestMessage(cause,'模拟操作失败')
+  } finally {
+    if(current===session) {
+      busy.value=false
+      if(changed) emit('changed')
+    }
   }
 }
 async function settings() {
+  if(busy.value||!entry.value||!props.device) return
+  const id=props.device.id,current=session
   busy.value=true
   const config=entry.value.profile.config
-  const metrics={...config.metrics,[code.value]:{...config.metrics?.[code.value],baseline:baseline.value??null}}
+  const metric=allowedMetrics.value.find(item=>item.code===code.value)
+  const metrics=metric ? {
+    ...config.metrics,[metric.code]:{...config.metrics?.[metric.code],baseline:baseline.value??null},
+  } : config.metrics
   try {
-    entry.value=await saveSimulatorProfile(props.device.id,{...config,metrics,randomSeed:seed.value,sampleIntervalSeconds:interval.value})
+    const updated=await saveSimulatorProfile(id,{...config,metrics,randomSeed:seed.value,sampleIntervalSeconds:interval.value})
+    if(current!==session) return
+    entry.value=updated
     ElMessage.success('高级参数已保存')
-  } catch(cause) { error.value=requestMessage(cause,'保存高级参数失败') }
-  finally { busy.value=false }
+  } catch(cause) {
+    if(current===session) error.value=requestMessage(cause,'保存高级参数失败')
+  } finally {
+    if(current===session) busy.value=false
+  }
 }
 watch(()=>props.device?.id,initialize,{immediate:true})
 onBeforeUnmount(stop)

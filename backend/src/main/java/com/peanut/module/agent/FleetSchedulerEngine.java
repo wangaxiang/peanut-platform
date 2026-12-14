@@ -43,6 +43,11 @@ class FleetSchedulerEngine {
 
     Result schedule(List<Long> scope,BigDecimal budget,BigDecimal pump,AgentStrategyMode mode,
                     boolean heavy,boolean demo,LocalDate today) {
+        return schedule(scope,budget,pump,mode,heavy,demo,today,true);
+    }
+
+    Result schedule(List<Long> scope,BigDecimal budget,BigDecimal pump,AgentStrategyMode mode,
+                    boolean heavy,boolean demo,LocalDate today,boolean allowActions) {
         var ids=scope==null ? db.sql("SELECT id FROM field ORDER BY id").query(Long.class).list()
                 : scope.isEmpty()?List.<Long>of():db.sql("SELECT id FROM field WHERE id IN (:ids) ORDER BY id")
                 .param("ids",scope).query(Long.class).list();
@@ -66,6 +71,10 @@ class FleetSchedulerEngine {
             // 专家半田方案已折算为全田亩均值，不再重复打折。
             for (var coverage:List.of(ONE,new BigDecimal("0.5"))) {
                 if (coverage.compareTo(best.coverage())>0) continue;
+                if (device.isPresent() && device.get().capacity(coverage).compareTo(AgentProposals.MIN_BATCH_WATER)<0) {
+                    reports.put(id,new Assessment(field,agro,best,reading.sprayWindow(),AgentProposals.LOW_FLOW_MESSAGE));
+                    continue;
+                }
                 var scale=area.multiply(coverage).divide(best.coverage());
                 var cost=best.costYuanPerMu().multiply(scale).setScale(2,RoundingMode.CEILING);
                 var saved=best.savedYuanPerMu().multiply(scale).setScale(2,RoundingMode.DOWN);
@@ -85,7 +94,7 @@ class FleetSchedulerEngine {
         var plan=allocate(reports,choices,budget,pump);
         var cards=new ArrayList<AgentProposals.Card>();
         for (var item:plan.items()) {
-            if (cards.size()==2) break;
+            if (!allowActions || cards.size()==2) break;
             if (item.status().equals("DEFERRED")) continue;
             var a=reports.get(item.fieldId());
             boolean partial="PARTIAL".equals(item.status());
@@ -110,8 +119,10 @@ class FleetSchedulerEngine {
     }
 
     static FleetPlan allocate(Map<Long,Assessment> reports,List<Candidate> choices,BigDecimal budget,BigDecimal pump) {
-        var density=Comparator.comparing((Candidate c)->pump!=null && budget==null && c.hours().signum()>0
-                        ? c.ratio(c.hours()) : c.ratio(c.cost()),Comparator.reverseOrder())
+        boolean pumpOnly=pump!=null && budget==null;
+        var density=Comparator.comparing((Candidate c)->pumpOnly && c.hours().signum()>0)
+                .thenComparing(c->pumpOnly ? (c.hours().signum()==0 ? c.saved() : c.ratio(c.hours()))
+                        : c.ratio(c.cost()),Comparator.reverseOrder())
                 .thenComparing(Candidate::saved,Comparator.reverseOrder()).thenComparingLong(Candidate::field);
         var ranked=choices.stream().sorted(density).toList();
         var chosen=new LinkedHashMap<Long,Candidate>();

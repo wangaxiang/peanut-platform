@@ -2,9 +2,11 @@
 import cv2
 import numpy as np
 from rasterio.enums import ColorInterp
+from rasterio.errors import RasterioError
 from rasterio.features import shapes
 from rasterio.warp import transform
 from pyproj import Geod
+from pyproj.exceptions import ProjError
 
 
 def stress_zones(dataset, red, nir, geo):
@@ -19,25 +21,33 @@ def stress_zones(dataset, red, nir, geo):
     means = sums[1:] / stats[1:, cv2.CC_STAT_AREA]
     ranks = stats[1:, cv2.CC_STAT_AREA] * (.30 - means)
     top = np.argsort(-ranks, kind="stable")[:5] + 1
-    zones = []
+    zones, zone_ids = [], []
     geod = Geod(ellps="WGS84")
     for index in top:
         x, y, w, h, _ = map(int, stats[index])
         cx, cy = map(float, centers[index])
-        location, _ = geo(dataset, (cx, cy, cx, cy))
-        area = None
-        if location is not None:
-            patch = (labels[y:y+h, x:x+w] == index).astype("uint8")
-            area = 0.0
-            for polygon, _ in shapes(patch, mask=patch.astype(bool),
-                                     transform=dataset.window_transform(((y, y+h), (x, x+w)))):
-                for i, ring in enumerate(polygon["coordinates"]):
-                    lng, lat = transform(dataset.crs, "EPSG:4326", *zip(*ring))
-                    value, _ = geod.polygon_area_perimeter(lng, lat)
-                    area += abs(value) * (.0015 if i == 0 else -.0015)
+        try:
+            location, _ = geo(dataset, (cx, cy, cx, cy))
+            area = None
+            if location is not None:
+                patch = (labels[y:y+h, x:x+w] == index).astype("uint8")
+                area = 0.0
+                for polygon, _ in shapes(patch, mask=patch.astype(bool),
+                                         transform=dataset.window_transform(((y, y+h), (x, x+w)))):
+                    for i, ring in enumerate(polygon["coordinates"]):
+                        lng, lat = transform(dataset.crs, "EPSG:4326", *zip(*ring))
+                        value, _ = geod.polygon_area_perimeter(lng, lat)
+                        if not np.isfinite(value):
+                            raise ValueError("Invalid projected patch area")
+                        area += abs(value) * (.0015 if i == 0 else -.0015)
+            elif dataset.crs and not dataset.transform.is_identity and dataset.transform.determinant != 0:
+                continue
+        except (RasterioError, ValueError, ProjError):
+            continue
+        zone_ids.append(index)
         zones.append(dict(bbox=[x, y, x+w, y+h], geoLocation=location, areaMu=area,
                           meanNdvi=round(float(means[index-1]), 4), matchedDetectionCount=0, needsGroundCheck=True))
-    return zones, labels, top
+    return zones, labels, zone_ids
 
 
 def match_detections(zones, labels, ids, detections):

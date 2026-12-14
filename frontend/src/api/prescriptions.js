@@ -1,3 +1,4 @@
+import { decodeBlobError } from './blobError'
 import { client, data } from './client'
 
 const path = id => '/prescriptions/' + id
@@ -55,13 +56,7 @@ export const number = (value, places = 1) => Number.isFinite(value) ? value.toLo
   maximumFractionDigits: places, minimumFractionDigits: places,
 }) : '—'
 export const dateTime = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
-export const errorMessage = async error => {
-  const body = error.response?.data
-  if (body instanceof Blob) {
-    try { return JSON.parse(await body.text()).msg || error.message } catch { return error.message }
-  }
-  return body?.msg || error.message || '作业请求失败'
-}
+export const errorMessage = error => decodeBlobError(error, '作业请求失败')
 
 export function zoneGroups(zones, type) {
   const groups = levels.map(level => ({ level, area: 0, count: 0, sums: {} }))

@@ -48,7 +48,7 @@ async function scanFlight(flight) {
 }
 const params=computed(()=>new URLSearchParams(props.route?.split('?')[1]))
 const view=computed({
-  get:()=>params.value.get('view')==='flights'?'flights':'tasks',
+  get:()=>(params.value.get('view')==='flights'||/^\d{1,15}$/.test(params.value.get('flightId')))?'flights':'tasks',
   set:value=>{
     if(value!==view.value) replaceHashParams({view:value==='flights'?'flights':null,flightId:null,ndvi:null})
   },
@@ -110,8 +110,9 @@ function delta(key) {
   return (value>0?'+':'')+value.toFixed(key==='mean'?2:1)+(key==='mean'?'':' 个百分点')
 }
 const stats=computed(()=>chosenFlight.value?.ndviStats)
+const ndviValue=(value,digits,suffix='')=>Number.isFinite(value)?value.toFixed(digits)+suffix:'—'
 const ring=computed(()=>{
-  if(!stats.value) return ''
+  if(!stats.value||!grades.every(([key])=>Number.isFinite(stats.value[key]))) return ''
   const red=stats.value.red_pct, yellow=red+stats.value.yellow_pct
   return 'conic-gradient(#dc3a35 0% '+red+'%,#e9b631 '+red+'% '+yellow+'%,#309e58 '+yellow+'% 100%)'
 })
@@ -219,7 +220,7 @@ watch([()=>params.value.get('draft'),canEditIot],([requested,allowed])=>{
 
 function stressContext() {
   const row=chosenFlight.value
-  return `航次 ${row.taskName} #${row.id} · ${simulated.value?'模拟演示飞行':'真实巡田'} · NDVI 均值 ${stats.value.mean.toFixed(2)} · 胁迫区 ${stats.value.red_pct.toFixed(1)}%`
+  return `航次 ${row.taskName} #${row.id} · ${simulated.value?'模拟演示飞行':'真实巡田'} · NDVI 均值 ${ndviValue(stats.value.mean,2)} · 胁迫区 ${stats.value.red_pct.toFixed(1)}%`
 }
 function analyzeStress() {
   const prior=comparison.value.filter(item=>item.id!==chosenFlight.value.id&&item.fieldId===chosenFlight.value.fieldId)
@@ -311,12 +312,22 @@ async function status(task) {
   try {await setTaskStatus(task.id,task.status==='active'?'paused':'active');refresh()}
   catch(cause){error.value=requestMessage(cause,'更新任务状态失败')}
 }
+const uploadingImage=ref(false)
+let disposed=false
 async function upload(event) {
   const image=event.target.files?.[0]
   event.target.value=''
-  if(!image||!chosenFlight.value) return
-  try {chosenFlight.value=await uploadFlightImage(chosenFlight.value.id,image)}
-  catch(cause){error.value=requestMessage(cause,'上传多光谱影像失败')}
+  const flightId=chosenFlight.value?.id
+  if(!image||!flightId||uploadingImage.value) return
+  uploadingImage.value=true
+  try {
+    const updated=await uploadFlightImage(flightId,image)
+    if(!disposed&&chosenFlight.value?.id===flightId) chosenFlight.value=updated
+  } catch(cause) {
+    if(!disposed&&chosenFlight.value?.id===flightId) error.value=requestMessage(cause,'上传多光谱影像失败')
+  } finally {
+    uploadingImage.value=false
+  }
 }
 async function updateFlight() {
   if(document.hidden) return
@@ -361,7 +372,7 @@ onMounted(()=>{
   if (!draft.value&&!params.value.has('flightId')&&selectedField.value) setMapField(selectedField.value)
   timer=setInterval(updateFlight,2000)
 })
-onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest++;droneRequest++})
+onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;weatherRequest++;droneRequest++})
 </script>
 
 <template>
@@ -498,8 +509,8 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
           <SimulationBadge v-if="simulated" />
           <p v-if="chosenFlight.errorMessage" class="monitor-muted">{{ chosenFlight.errorMessage }}</p>
           <div v-if="stats&&ndvi" class="ndvi-distribution">
-            <div class="ndvi-ring" :style="{background:ring}"><strong>{{ stats.mean.toFixed(2) }}</strong></div>
-            <ul><li v-for="[key,label,color] in grades" :key="key"><i :style="{background:color}"></i>{{ label }} <strong>{{ stats[key].toFixed(1) }}%</strong></li></ul>
+            <div class="ndvi-ring" :style="{background:ring}"><strong>{{ ndviValue(stats.mean,2) }}</strong></div>
+            <ul><li v-for="[key,label,color] in grades" :key="key"><i :style="{background:color}"></i>{{ label }} <strong>{{ ndviValue(stats[key],1,'%') }}</strong></li></ul>
           </div>
           <div v-if="stats&&ndvi&&Number.isFinite(stats.red_pct)" class="iot-actions ndvi-actions">
             <a :href="'#/fields?fieldId='+chosenFlight.fieldId">农田一张图查看</a>
@@ -508,7 +519,7 @@ onBeforeUnmount(()=>{clearInterval(timer);request++;mapRequest++;weatherRequest+
             <el-button type="primary" plain @click="analyzeStress">AI 分析长势下滑</el-button>
           </div>
           <input ref="file" hidden type="file" accept=".tif,.tiff" aria-label="选择多光谱影像" @change="upload">
-          <el-button v-if="canEditIot&&!simulated&&['flying','processing','failed'].includes(chosenFlight.status)" @click="file.click()">上传多光谱影像</el-button>
+          <el-button v-if="canEditIot&&!simulated&&['flying','processing','failed'].includes(chosenFlight.status)" :loading="uploadingImage" @click="file.click()">上传多光谱影像</el-button>
         </div>
       </section>
     </div>

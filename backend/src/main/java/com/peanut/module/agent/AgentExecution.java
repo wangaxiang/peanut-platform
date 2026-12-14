@@ -51,6 +51,15 @@ class AgentExecution {
         return input;
     }
 
+    private <T> T parse(JsonNode input,Class<T> type) {
+        if (!input.isObject()) throw bad("作业参数必须是对象");
+        try {
+            return json.convertValue(input,type);
+        } catch (IllegalArgumentException invalid) {
+            throw bad("作业参数格式无效");
+        }
+    }
+
     Link execute(JsonNode action,JsonNode payload,String actor,HttpServletRequest request) {
         long field=action.required("fieldId").longValue();
         return switch (action.required("actionType").asText()) {
@@ -61,7 +70,7 @@ class AgentExecution {
             case "FARM_EVENT_BATCH" -> recordEvents(field,payload.path("events"),actor);
             case "IRRIGATION_TASK" -> createTask(field,action,payload,request);
             case "PRESCRIPTION_DRAFT" -> {
-                var data=validated(json.convertValue(payload,PrescriptionApi.Create.class));
+                var data=validated(parse(payload,PrescriptionApi.Create.class));
                 var map=prescriptions.create(request,data);
                 yield new Link("PRESCRIPTION_MAP",List.of(map.required("id").longValue()),
                         "#/operations?tab=studio&fieldId="+field,null);
@@ -75,9 +84,14 @@ class AgentExecution {
         var ids=new ArrayList<Long>();
         int memories=0;
         for (var node:events) {
-            var event=json.convertValue(node,Event.class);
+            var event=parse(node,Event.class);
             if (event.eventType()==null || event.eventDate()==null) throw bad("请填写农事类型和日期");
-            var type=FarmEventType.valueOf(event.eventType());
+            FarmEventType type;
+            try {
+                type=FarmEventType.valueOf(event.eventType().trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException invalid) {
+                throw bad("无效的农事类型");
+            }
             var cost=event.totalCostYuan();
             if (cost!=null && cost.signum()<0) throw bad("农事费用不能为负");
             var details=Stream.of(event.productName(),event.dosageText())
@@ -86,7 +100,7 @@ class AgentExecution {
             String remark=String.join(" · ",Stream.concat(details,Stream.ofNullable(event.remark())).toList());
             if (cost!=null && cost.signum()==0) remark="【实付0元】"+remark;
             BigDecimal amount=cost!=null && cost.signum()>0 ? cost : null;
-            var input=validated(new FarmEventRequest(type,event.eventDate(),actor,amount,amount==null?null:"元",remark));
+            var input=validated(new FarmEventRequest(type,event.eventDate(),truncate(actor,50),amount,amount==null?null:"元",remark));
             long id=farms.create(field,input).getId();
             ids.add(id);
             if (event.productName()!=null && !event.productName().isBlank() && event.safetyIntervalDays()!=null) {
@@ -98,7 +112,7 @@ class AgentExecution {
                 db.sql("""
                         INSERT INTO agent_field_memory(field_id,memory_type,title,content,structured_json,source,active,expires_at)
                         VALUES (:field,'PESTICIDE_INTERVAL',:title,:content,CAST(:detail AS jsonb),'AUTO_EVENT',true,:expires)
-                        """).param("field",field).param("title",event.productName()+"安全间隔提醒")
+                        """).param("field",field).param("title",truncate(event.productName(),114)+"安全间隔提醒")
                         .param("content",event.eventDate()+" 使用"+event.productName()+"，暂按 "+days+" 天提醒，请按产品登记标签复核")
                         .param("detail",detail.toString()).param("expires",expires).update();
                 memories++;
@@ -108,16 +122,28 @@ class AgentExecution {
                 memories==0 ? null : "已写入 "+memories+" 条用药安全间隔提醒，实际间隔以产品标签为准");
     }
 
+    private static String truncate(String text,int limit) {
+        int end=Math.min(text.length(),limit);
+        if (end<text.length() && Character.isHighSurrogate(text.charAt(end-1))) end--;
+        return text.substring(0,end);
+    }
+
     private Link createTask(long field,JsonNode action,JsonNode p,HttpServletRequest request) {
-        if (!p.path("deviceId").isIntegralNumber()) throw bad("请选择在线控制器");
+        if (!p.path("deviceId").isIntegralNumber() || !p.path("deviceId").canConvertToLong()) throw bad("请选择在线控制器");
         var original=action.required("proposedPayload");
         var quota=p.path("waterM3PerMu");
         if (!quota.isNumber() || quota.decimalValue().signum()<=0) throw bad("请核对亩均灌水量");
         var water=original.required("treatedAreaMu").decimalValue().multiply(quota.decimalValue())
                 .setScale(2,RoundingMode.HALF_UP);
+        if (water.signum()<=0) throw bad("总水量四舍五入后必须大于 0.00 m³");
         if (!p.path("totalWaterM3").isNumber() || water.compareTo(p.path("totalWaterM3").decimalValue())!=0)
             throw bad("总水量与亩均灌水量、作业面积不一致");
-        var zones=json.convertValue(p.required("zoneIds"),Integer[].class);
+        var zoneIds=p.path("zoneIds");
+        if (!zoneIds.isArray() || zoneIds.isEmpty()) throw bad("请选择至少一个有效阀区");
+        for (var zone:zoneIds) {
+            if (!zone.isIntegralNumber() || !zone.canConvertToInt()) throw bad("阀区 ID 必须为整数且不能为空");
+        }
+        var zones=json.convertValue(zoneIds,Integer[].class);
         int duration=p.path("durationMin").asInt();
         var device=p.path("deviceId").longValue();
         var flow=db.sql("SELECT max_flow_lmin FROM irrigation_device WHERE id=:device AND field_id=:field")

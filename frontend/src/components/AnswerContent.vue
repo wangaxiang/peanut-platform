@@ -51,10 +51,12 @@ const rendered = computed(()=>markdown.render(props.streaming?props.answer.repla
 const sourceLabel = source => '《'+source.sourceTitle+'》'+(source.sectionTitle?' · '+source.sectionTitle:'')
 function inlineCitation(event) {
   const target=event.target.closest('button.inline-citation')
-  if(target) open(citedSource(target.dataset.citation),target)
+  const source=target && citedSource(target.dataset.citation)
+  if(source) open(source,target)
 }
 
 async function open(source, target) {
+  if (!source || !dialog.value || dialog.value.open) return
   opener = target
   dialog.value.showModal()
   const current = ++request

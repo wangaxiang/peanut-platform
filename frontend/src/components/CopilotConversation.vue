@@ -173,10 +173,10 @@ function attribution(turn) {
 }
 function citations(turn) {
   if (turn.pending) return []
-  return (turn.sources ?? []).map(source => ({
-    ...source, chunkId:source.id,
-    citationNumber:turn.trace.ragPassages.findIndex(hit => hit.id === source.id) + 1,
-  }))
+  return (turn.sources ?? []).map(source => {
+    const index = turn.trace?.ragPassages?.findIndex(hit => hit?.id === source.id) ?? -1
+    return { ...source, chunkId:source.id, citationNumber:index >= 0 ? index + 1 : undefined }
+  })
 }
 async function send(message, file) {
   if ((!message.trim() && !file) || pending.value || loading.value || !props.field) return
@@ -232,7 +232,7 @@ async function send(message, file) {
     })
   } catch (error) {
     turn.retryFile = file
-    turn.error = signal.aborted ? '已停止生成' : error.message
+    turn.error = signal.aborted ? '已停止生成' : (error?.response?.data?.msg || error?.message || '诊断失败，请重试')
   } finally {
     turn.pending = false
     if (version === revision) pending.value = false

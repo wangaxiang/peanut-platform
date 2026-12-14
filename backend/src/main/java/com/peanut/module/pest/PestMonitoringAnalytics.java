@@ -178,7 +178,8 @@ class PestMonitoringAnalytics {
         var sectors = new ArrayList<Map<String,Object>>();
         int missing = 0;
         for (var point : points) {
-            if (Boolean.TRUE.equals(point.get("is_simulated")) || !AIRBORNE.contains(point.get("pest_name"))) continue;
+            if (Boolean.TRUE.equals(point.get("is_simulated")) || point.get("pest_name") == null
+                    || !AIRBORNE.contains(point.get("pest_name"))) continue;
             if (!(point.get("field_id") instanceof Number field)) continue;
             var wind = winds.computeIfAbsent(field.longValue(), weather::wind);
             if (wind.directionDegrees() == null || wind.speedKmh() == null || wind.speedKmh() <= 0) {

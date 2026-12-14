@@ -50,11 +50,13 @@ function render() {
   }
   chart.data.datasets=datasets
   const y=chart.options.scales.y
+  y.title.text=props.unit
+  y.title.display=!!props.unit
   y.suggestedMin=props.band?.min
   y.suggestedMax=props.band?.max
+  y.min=undefined
+  y.max=undefined
   if (props.unit === '%VWC' || props.unit === '%FC') {
-    y.min=undefined
-    y.max=undefined
     const values = props.series.flatMap(series => series.data.map(point => point.y)).filter(Number.isFinite)
     const references = props.series.flatMap(series => series.thresholds)
       .filter(threshold => threshold.agronomy).map(threshold => threshold.value)
@@ -63,8 +65,8 @@ function render() {
       const { min, max } = visible.reduce(({ min, max }, value) =>
         ({ min: Math.min(min, value), max: Math.max(max, value) }), { min: Infinity, max: -Infinity })
       const padding = Math.max((max - min) * 0.18, 0.25)
-      chart.options.scales.y.min = Math.max(0, min - padding)
-      chart.options.scales.y.max = Math.max(max + padding, 0.5)
+      y.min = Math.max(0, min - padding)
+      y.max = Math.max(max + padding, 0.5)
     }
   }
   if (reset || zoom.value<=1) {
@@ -123,7 +125,7 @@ onMounted(()=>{
   })
   render()
 })
-watch([()=>props.series,()=>props.bounds,()=>props.band],render)
+watch([()=>props.series,()=>props.bounds,()=>props.band,()=>props.unit],render)
 onBeforeUnmount(()=>chart?.destroy())
 </script>
 

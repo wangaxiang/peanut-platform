@@ -124,8 +124,20 @@ public class WatchdogService {
     }
     public void delete(long id,HttpServletRequest request) {
         var row=rule(id,request);
-        db.sql("DELETE FROM agent_watchdog_rule WHERE id=:id AND field_id=:f").param("id",id)
-                .param("f",row.get("fieldId").longValue()).update();
+        long field=row.required("fieldId").longValue();
+        transactions.executeWithoutResult(tx->{
+            var locked=db.sql("SELECT id FROM agent_watchdog_rule WHERE id=:id AND field_id=:f FOR UPDATE")
+                    .param("id",id).param("f",field).query(Long.class).optional();
+            if (locked.isEmpty()) return;
+            db.sql("""
+                    UPDATE agent_action_audit a SET status='REJECTED',decided_at=now(),
+                        veto_reason='关联的哨兵规则已删除'
+                    FROM agent_watchdog_event e WHERE e.rule_id=:rule AND e.field_id=:field
+                        AND a.id=e.action_audit_id AND a.field_id=:field AND a.status='PENDING'
+                    """).param("rule",id).param("field",field).update();
+            db.sql("DELETE FROM agent_watchdog_rule WHERE id=:id AND field_id=:f").param("id",id)
+                    .param("f",field).update();
+        });
     }
     public void acknowledge(long id,HttpServletRequest request) {
         writer(request);
@@ -177,7 +189,7 @@ public class WatchdogService {
                     if (event!=null) events.add(event);
                 }
             }
-            return Map.of("events",events,"actions",events.stream().map(e->e.required("action")).toList());
+            return Map.of("events",events,"actions",events.stream().map(e->e.required("action")).filter(action->!action.isNull()).toList());
         });
     }
 
@@ -210,15 +222,16 @@ public class WatchdogService {
         boolean dry=rule.path("requireDryWeather12h").asBoolean() && weather.dryNext12Hours(fieldId);
         if (!matches(rule,field.currentGrowthStage(),value,dry)) return null;
         var card=proposals.watchdogAction(field,rule,operations,scenarios.active(),LocalDate.now(clock.withZone(Agronomy.ZONE)));
-        repo.insertAction(null,scene,card);
         ObjectNode snapshot=rule.deepCopy();
+        if (card==null) snapshot.put("advisory",AgentProposals.LOW_FLOW_MESSAGE);
+        else repo.insertAction(null,scene,card);
         snapshot.put("value",value).put("growthStage",field.currentGrowthStage());
         if (rule.path("requireDryWeather12h").asBoolean()) snapshot.put("dryWeather12h",dry);
         long event=db.sql("""
                 INSERT INTO agent_watchdog_event(rule_id,field_id,scenario_key,snapshot_json,action_audit_id)
                 VALUES(:rule,:field,:scene,CAST(:snapshot AS jsonb),:action) RETURNING id
                 """).param("rule",id).param("field",fieldId).param("scene",scene)
-                .param("snapshot",snapshot.toString()).param("action",card.id()).query(Long.class).single();
+                .param("snapshot",snapshot.toString()).param("action",card==null?null:card.id()).query(Long.class).single();
         db.sql("UPDATE agent_watchdog_rule SET last_triggered_at=now() WHERE id=:id").param("id",id).update();
         return db.sql(EVENTS+" WHERE e.id=:id").param("id",event).query((r,n)->repo.parse(r.getString(1))).single();
     }

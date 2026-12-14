@@ -46,7 +46,7 @@ watch([open, () => props.fieldId, () => scenarios.revision], async ([visible, id
       <template v-else>
         <div class="season-heading">
           <strong>{{ summary.fieldName }}</strong>
-          <span>{{ summary.variety }} · {{ summary.varietyCycleDays }} 天参考周期</span>
+          <span><template v-if="summary.variety">{{ summary.variety }} · </template>{{ summary.varietyCycleDays }} 天参考周期</span>
           <small v-if="summary.scenario.active" class="season-demo">演练情景</small>
           <small v-if="summary.sowDate">{{ summary.scenario.active ? '档案播期' : '播种日期' }} {{ summary.sowDate }}</small>
         </div>

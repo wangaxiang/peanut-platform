@@ -33,6 +33,7 @@ import org.springframework.web.server.ResponseStatusException;
 class KnowledgeController {
     private final KnowledgeService knowledge;
     private final KnowledgeFileImportService fileImport;
+    private final com.peanut.module.field.DemoScenarioService scenarios;
 
     private final String adminToken;
     private final com.peanut.common.SseStreams streams = new com.peanut.common.SseStreams();
@@ -41,10 +42,11 @@ class KnowledgeController {
     void stopStreams() { streams.close(); }
 
     KnowledgeController(KnowledgeService knowledge, KnowledgeFileImportService fileImport,
-            @Value("${knowledge.admin-token:}") String adminToken) {
+            com.peanut.module.field.DemoScenarioService scenarios, @Value("${knowledge.admin-token:}") String adminToken) {
         this.adminToken = adminToken;
         this.knowledge = knowledge;
         this.fileImport = fileImport;
+        this.scenarios = scenarios;
     }
 
     @GetMapping("/chunks")
@@ -133,12 +135,14 @@ class KnowledgeController {
     ResponseEntity<SseEmitter> stream(@Valid @RequestBody Question question, HttpServletRequest request) {
         var user = AuthHttp.user(request);
         if (user != null && question.fieldId() != null) user.checkField(question.fieldId());
-        return streams.open(events -> {
+        var snapshot = scenarios.snapshot();
+        return streams.open(events -> scenarios.with(snapshot, () -> {
             events.accept("stage",Map.of("phase","profile","message","正在读取地块实时画像"));
             var answer = knowledge.stream(question,user==null?null:user.id(),events::accept);
             events.accept("sources",answer.sources());
             events.accept("done",answer);
-        });
+            return null;
+        }));
     }
 
     @GetMapping("/citations/documents/{id}")

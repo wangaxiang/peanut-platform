@@ -99,6 +99,37 @@ def test_intent(message, intent, action, budget):
         assert data["constraints"] == ["预算60元/亩"]
 
 
+@pytest.mark.parametrize("message,day,dose", [
+    ("今天施了15-15-15复合肥花了200元", "2026-07-12", None),
+    ("滴灌10-20方水", "2026-07-12", "10-20方"),
+    ("打了1/2桶吡唑醚菌酯", "2026-07-12", "1/2桶"),
+    ("昨天5月12日清了排水沟", "2026-05-12", None),
+    ("2026-06-08追钙", "2026-06-08", None),
+    ("5月12号清了排水沟", "2026-05-12", None),
+    ("2026/06/08追钙", "2026-06-08", None),
+    ("06/08追钙", "2026-06-08", None),
+    ("今天施 3-5 公斤", "2026-07-12", "3-5 公斤"),
+    ("今天施 3-5kg复合肥", "2026-07-12", "3-5kg"),
+    ("灌溉10-12L水", "2026-07-12", "10-12L"),
+    ("昨天2月30日清了排水沟", "2026-07-11", None),
+])
+def test_event_dates_do_not_consume_ratios_or_doses(message, day, dose):
+    result = client.post("/agent/parse-events", json={
+        "message": message, "field_name": "东田", "today_date": "2026-07-12"})
+    assert result.status_code == 200
+    event, = result.json()["events"]
+    assert (event["eventDate"], event["dosageText"]) == (day, dose)
+    if "15-15-15" in message:
+        assert event["totalCostYuan"] == 200 and "15-15-15复合肥" in event["remark"]
+
+
+def test_memory_without_content_and_watchdog_cooldown():
+    result = client.post("/agent/parse-intent", json={"message": "帮我记住东田", "field_name": "东田"})
+    assert result.json()["intent"] == "FIELD_ADVICE"
+    rule = client.post("/agent/parse-watchdog", json={"message": "墒情低于50%时提醒，冷却0小时"}).json()
+    assert rule["valid"] and rule["cooldownHours"] == 1
+
+
 def test_parse_events():
     message = "刚给东区3号田打完 2 桶吡唑醚菌酯花了 180 块，顺便把西边排水沟清了"
     assert client.post("/agent/parse-intent", json={"message": message}).json()["intent"] == "FARM_LOG"
@@ -153,6 +184,34 @@ def cloud(monkeypatch, lines, status=200):
 
 def frame(text):
     return "data: " + json.dumps({"choices": [{"delta": {"content": text}}]})
+
+
+def test_cloud_sse_ignores_heartbeats_and_accepts_token_limit(monkeypatch):
+    cloud(monkeypatch, [": heartbeat", "data:", 'data: {"usage":{"total_tokens":5}}',
+                        'data: {"choices":[{"delta":null}]}', frame("复核墒情【资料 1】。"),
+                        'data: {"choices":[{"finish_reason":"length","delta":null}]}'])
+    hit = {"id": 3, "content": "复核墒情"}
+    meta, done = events({"ragPassages": [hit], "fieldProfile": None, "scenario": None,
+                         "safetyVeto": None, "whatIf": None, "options": None, "conflicts": None,
+                         "history": None, "expertSteps": [{"metrics": None}],
+                         "vision": {"targetCount": None, "intervals": None}})
+    assert meta["provider"] == "openai_compat"
+    assert done["answer"] == "复核墒情【资料 1】。" and done["sources"] == [hit]
+
+
+def test_null_passages_and_nested_evidence_fall_back_cleanly(monkeypatch):
+    monkeypatch.setattr(llm_provider, "resolve", lambda *_: ("deterministic", "template", None))
+    _, done = events({"fieldProfile": {"growthStage": None}, "safetyVeto": None, "whatIf": {"recommended": None},
+                      "ragPassages": None, "conflicts": [None], "expertSteps": [
+                          None, {"metrics": {"soil": None, "radar": {"aflatoxin": None, "growthControl": None}}}]})
+    assert done["answer"] and done["sources"] == []
+
+
+@pytest.mark.parametrize("models", [None, []])
+def test_status_counts_empty_ollama_model_list_as_reachable(monkeypatch, models):
+    monkeypatch.setattr(httpx, "get", lambda url, **kwargs: httpx.Response(
+        200, json={"models": models}, request=httpx.Request("GET", url)))
+    assert llm_provider.status(llm_provider.Settings.load())["ollamaReachable"]
 
 
 def test_cloud_sse(monkeypatch):

@@ -22,7 +22,8 @@ const draft = ref()
 const quota = ref()
 watch(() => props.action, action => {
   draft.value = JSON.parse(JSON.stringify(action.finalPayload ?? action.proposedPayload))
-  if (action.actionType==='IRRIGATION_TASK') quota.value = draft.value.waterM3PerMu.toFixed(2)
+  if (action.actionType==='IRRIGATION_TASK') quota.value = Number.isFinite(draft.value.waterM3PerMu)
+    ? draft.value.waterM3PerMu.toFixed(2) : ''
   confirm.value = false
 }, { immediate:true })
 const status = computed(() => ({
@@ -37,8 +38,10 @@ const depth = computed(() => draft.value.waterM3PerMu * 1.5)
 function changeWater(event) {
   const d = draft.value
   quota.value = event.target.value
-  d.waterM3PerMu = event.target.valueAsNumber
-  d.totalWaterM3 = Math.round((d.waterM3PerMu * d.treatedAreaMu + Number.EPSILON) * 100) / 100
+  const value = event.target.valueAsNumber
+  d.waterM3PerMu = Number.isFinite(value) ? value : null
+  const total = Math.round((value * d.treatedAreaMu + Number.EPSILON) * 100) / 100
+  d.totalWaterM3 = Number.isFinite(total) ? total : null
   if (d.fertilizer && d.totalWaterM3 > 0) d.fertilizer.concentrationPct = Math.ceil(d.fertilizer.calciumNitrateKg * 100000 / d.totalWaterM3) / 1000000
 }
 const warning = computed(() => {
@@ -111,7 +114,7 @@ async function decide(approve,confirmed=false) {
             <span>当前浓度 {{ draft.fertilizer.concentrationPct.toFixed(2) }}%</span>
           </template>
         </div>
-        <small v-if="draft.waterM3PerMu !== Number(draft.waterM3PerMu.toFixed(2))">定额为约数，本次按总水量派发。</small>
+        <small v-if="Number.isFinite(draft.waterM3PerMu) && draft.waterM3PerMu !== Number(draft.waterM3PerMu.toFixed(2))">定额为约数，本次按总水量派发。</small>
         <small>{{ draft.advisory }}</small>
         <aside v-if="pending && warning">{{ warning }}</aside>
       </template>

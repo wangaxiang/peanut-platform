@@ -20,6 +20,7 @@ const badgeCount = computed(() => {
 const badgeTone = computed(() => alertTotal.value > 0 ? 'alert' : maintenanceTotal.value > 0 ? 'maintenance' : 'clear')
 function dueText(value) {
   const days=(Date.parse(value)-Date.now())/86400000
+  if (!Number.isFinite(days)) return '定检日期待补充'
   return days<=0 ? '定检逾期 · 超 '+Math.max(1,Math.ceil(-days))+' 天' : '定检临期 · 剩 '+Math.ceil(days)+' 天'
 }
 async function load() {

@@ -1,4 +1,6 @@
+import base64
 from io import BytesIO
+from types import SimpleNamespace
 from pathlib import Path
 import os
 import shutil
@@ -14,7 +16,7 @@ import rasterio
 from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 
-from pest_detection import api, engine, slicing
+from pest_detection import api, engine, explain, slicing, video
 from pest_detection.training.benchmark_slicing import score
 from pest_detection.training.evaluate import optimal_thresholds
 from pest_detection.training.export_onnx import export_checkpoint
@@ -152,7 +154,7 @@ def test_threshold_curve_and_benchmark_matching():
     assert score(truth, predictions) == dict(mAP50=1, smallObjectRecall=1)
 
 
-def test_engine_prefers_fresh_onnx_and_falls_back(tmp_path, monkeypatch):
+def test_engine_prefers_onnx_even_with_older_mtime_and_falls_back(tmp_path, monkeypatch):
     checkpoint = tmp_path / "model.pt"
     checkpoint.touch()
     artifact = checkpoint.with_suffix(".onnx")
@@ -162,10 +164,66 @@ def test_engine_prefers_fresh_onnx_and_falls_back(tmp_path, monkeypatch):
     assert engine.select_engine(checkpoint) == ("onnx", "onnxruntime")
     engine.load_onnx.side_effect = ValueError
     assert engine.select_engine(checkpoint) == ("pt", "pytorch")
-    engine.load_onnx.reset_mock()
+    engine.load_onnx.side_effect = None
     os.utime(artifact, (1, 1))
+    assert engine.select_engine(checkpoint) == ("onnx", "onnxruntime")
+    engine.load_onnx.reset_mock()
+    monkeypatch.setenv("PEST_PREFER_ONNX", "false")
     assert engine.select_engine(checkpoint) == ("pt", "pytorch")
     engine.load_onnx.assert_not_called()
+
+
+def test_saliency_clips_boxes_on_1047_pixel_image_edges():
+    image = Image.new("RGB", (1047, 773), "green")
+    boxes = [{"bbox": [-4, -3, 300, 220], "confidence": .9},
+             {"bbox": [1010, 750, 1047, 773], "confidence": .9},
+             {"bbox": [1020, 740, 1050, 780], "confidence": .9},
+             {"bbox": [1100, 800, 1150, 850], "confidence": .9}]
+    with Image.open(BytesIO(explain.heatmap_png(image, boxes))) as result:
+        assert result.size == (960, 709)
+        assert result.getchannel("A").getextrema()[1] > 0
+
+
+def test_heic_upload_is_decoded_as_rgb():
+    # 12×8 solid RGB image generated with pillow-heif. pi-heif only decodes HEIC in the service image.
+    encoded = (
+        "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAXxtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAA"
+        "AAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAABoAABAAAAAAAAADIAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMx"
+        "AAAAAA5waXRtAAAAAAABAAAA/GlwcnAAAADcaXBjbwAAAHVodmNDAQNwAAAAkAAAAAAAHvAA/P34+AAADwNgAAEAGEABDAH//wNw"
+        "AAADAJAAAAMAAAMAHroCQGEAAQApQgEBA3AAAAMAkAAAAwAAAwAeoCCBBZbqrprm4CGgwIAAAAyAAAADAIRiAAEABkQBwXPBiQAA"
+        "ABNjb2xybmNseAABAA0ABoAAAAAUaXNwZQAAAAAAAABAAAAAQAAAAChjbGFwAAAADAAAAAEAAAAIAAAAAf///8wAAAAC////yAAAA"
+        "AIAAAAQcGl4aQAAAAADCAgIAAAAGGlwbWEAAAAAAAAAAQABBYECAwWEAAAAOm1kYXQAAAAuKAGvEyFiY0D4EPdn/+bSl/2aqPi7"
+        "HpzshHTA0iCAm0BIk11QCxYQgId2pVbc+A=="
+    )
+    pytest.importorskip("pi_heif")
+    image, _, image_format, _ = api.read_image(SimpleNamespace(file=BytesIO(base64.b64decode(encoded))))
+    assert image.size == (12, 8) and image.mode == "RGB" and image_format == "jpg"
+
+
+def test_bmp_upload_is_decoded_as_rgb():
+    data = BytesIO()
+    Image.new("RGB", (32, 24), "green").save(data, "BMP")
+    data.seek(0)
+    image, _, image_format, _ = api.read_image(SimpleNamespace(file=data))
+    assert image.size == (32, 24) and image.mode == "RGB" and image_format == "jpg"
+
+
+def test_large_leaf_image_is_rescaled_instead_of_rejected():
+    data = BytesIO()
+    Image.new("L", (8000, 6000), 128).save(data, "PNG")
+    data.seek(0)
+    image, _, image_format, _ = api.read_image(SimpleNamespace(file=data))
+    assert image.mode == "RGB" and image_format == "png"
+    assert image.width * image.height <= api.MAX_PIXELS
+    assert image.width / image.height == pytest.approx(4 / 3, rel=.001)
+
+
+def test_16bit_png_is_scaled_to_rgb():
+    data = BytesIO()
+    Image.fromarray(np.array([[0, 32768, 65535]], dtype=np.uint16)).save(data, "PNG")
+    data.seek(0)
+    image, _, _, _ = api.read_image(SimpleNamespace(file=data))
+    assert np.asarray(image).tolist() == [[[0, 0, 0], [128, 128, 128], [255, 255, 255]]]
 
 
 def test_explain_demo_returns_transparent_png(client):
@@ -210,6 +268,38 @@ def test_geotiff_stress_zones_use_actual_pixel_area(tmp_path, monkeypatch, clien
     assert real_response.status_code == 200, real_response.text
     real_zone, = real_response.json()["ndviStressZones"]
     assert real_zone["matchedDetectionCount"] == 1 and not real_zone["needsGroundCheck"]
+
+
+@pytest.mark.parametrize("frames", [0.0, 0.5, float("nan")])
+def test_video_decodes_variable_rate_webm_without_frame_count(monkeypatch, frames):
+    timestamps = iter([0, 200, 1150, 1490, 2100])
+    frame = np.zeros((24, 32, 3), dtype=np.uint8)
+    stream = Mock()
+    stream.isOpened.return_value = True
+    stream.read.side_effect = [(True, frame)] * 5 + [(False, None)]
+    props = {cv2.CAP_PROP_FPS: 4, cv2.CAP_PROP_FRAME_COUNT: frames,
+             cv2.CAP_PROP_FRAME_WIDTH: 32, cv2.CAP_PROP_FRAME_HEIGHT: 24}
+    stream.get.side_effect = lambda key: next(timestamps) if key == cv2.CAP_PROP_POS_MSEC else props[key]
+    monkeypatch.setattr(video.cv2, "VideoCapture", lambda _: stream)
+    duration, samples = video.sample_video(SimpleNamespace(filename="capture.webm", file=BytesIO(b"source")))
+    assert duration == pytest.approx(2.35)
+    assert [timestamp for timestamp, _ in samples] == pytest.approx([0, 1.15, 2.1])
+    stream.set.assert_not_called()
+    stream.release.assert_called_once()
+
+
+def test_video_skips_failed_sample_and_avoids_final_frame(monkeypatch):
+    stream = Mock()
+    stream.isOpened.return_value = True
+    stream.set.return_value = True
+    stream.read.side_effect = [(False, None), (True, np.zeros((24, 32, 3), dtype=np.uint8))]
+    props = {cv2.CAP_PROP_FPS: 5, cv2.CAP_PROP_FRAME_COUNT: 10, cv2.CAP_PROP_POS_MSEC: 0,
+             cv2.CAP_PROP_FRAME_WIDTH: 32, cv2.CAP_PROP_FRAME_HEIGHT: 24}
+    stream.get.side_effect = props.__getitem__
+    monkeypatch.setattr(video.cv2, "VideoCapture", lambda _: stream)
+    duration, samples = video.sample_video(SimpleNamespace(filename="capture.webm", file=BytesIO(b"source")))
+    assert duration == 2 and len(samples) == 1
+    assert [call.args[1] for call in stream.set.call_args_list] == [0, 8]
 
 
 def test_video_samples_real_mp4_and_summarizes_mocked_boxes(tmp_path, monkeypatch, client):

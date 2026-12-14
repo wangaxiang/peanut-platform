@@ -132,6 +132,8 @@ public class PrescriptionExecution {
     public void dispatch(long id) {
         var row=store.require(id,true);
         if (!activeMqtt(row)) return;
+        jdbc.sql("SELECT id FROM field WHERE id=:field FOR UPDATE").param("field",row.required("field_id").longValue())
+                .query(Long.class).single();
         var device=store.device(row.hasNonNull("device_id")?row.path("device_id").longValue():null,true);
         if (!suitable(row,device) || simulated(row)!= "simulated".equals(device.path("access_mode").asText())) {
             fail(row,"执行设备已解绑或配置已变更","system");

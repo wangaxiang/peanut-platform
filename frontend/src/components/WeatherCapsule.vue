@@ -8,9 +8,14 @@ const props=defineProps({field:Object,weather:Object})
 const scenarios=useScenarioStore()
 const container=ref(null), trigger=ref(null)
 const open=ref(false), pinned=ref(false), forecast=ref(null), loading=ref(false), failed=ref(false)
-const days=computed(()=>forecast.value?.days.slice(0,3)??[])
+const days=computed(()=>forecast.value?.days?.slice(0,3)??[])
 const source=computed(()=>props.weather?.source==='scenario'?'演练气象':props.weather?.source==='open-meteo'?'Open-Meteo':'地块气象站')
 const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
+const observedAt=computed(()=>{
+  if (props.weather?.time == null) return null
+  const time=new Date(props.weather.time).getTime()
+  return Number.isFinite(time) ? date.format(time) : null
+})
 let request=0, refreshedAt=0
 
 function hover(event) {
@@ -84,12 +89,12 @@ const reading=(value,unit,digits=0)=>Number.isFinite(value)?value.toFixed(digits
             <div><dt>当前气温</dt><dd>{{ reading(weather?.value,' °C',1) }}</dd></div>
             <div><dt>相对湿度</dt><dd>{{ reading(weather?.humidityPct,'%') }}</dd></div>
           </dl>
-          <p v-if="weather" class="weather-meta">{{ source }} · 更新于 {{ date.format(new Date(weather.time)) }}</p>
+          <p v-if="weather" class="weather-meta">{{ source }}<template v-if="observedAt"> · 更新于 {{ observedAt }}</template></p>
           <p v-else class="weather-meta">暂无当前观测</p>
           <h3>未来三天 <small v-if="forecast?.cached">缓存预报</small></h3>
           <ul v-if="days.length" class="weather-days">
             <li v-for="day in days" :key="day.date">
-              <time :datetime="day.date">{{ day.date.slice(5) }}</time>
+              <time :datetime="day.date">{{ day.date?.slice(5) || '—' }}</time>
               <strong>{{ day.condition }}</strong><span>{{ reading(day.lowC,'') }}–{{ reading(day.highC,' °C') }}</span>
               <small>降水 {{ reading(day.precipitationProbabilityPct,'%') }}</small>
             </li>
@@ -97,7 +102,7 @@ const reading=(value,unit,digits=0)=>Number.isFinite(value)?value.toFixed(digits
           <p v-else-if="loading" role="status">正在读取预报…</p>
           <p v-else-if="failed">预报读取失败 <el-button link @click="load">重试</el-button></p>
           <p v-else>暂无可用预报</p>
-          <ul v-if="forecast?.tips.length" class="weather-tips"><li v-for="tip in forecast.tips" :key="tip">{{ tip }}</li></ul>
+          <ul v-if="forecast?.tips?.length" class="weather-tips"><li v-for="tip in forecast.tips" :key="tip">{{ tip }}</li></ul>
           <p v-else-if="days.length" class="weather-meta">暂无农事气象风险提示，作业前请核对现场条件。</p>
         </template>
         <p v-else>登记地块后可查看当地天气和农事提示。</p>

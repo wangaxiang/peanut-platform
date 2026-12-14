@@ -1,10 +1,12 @@
 <script setup>
+import { decodeBlobError } from '../api/blobError'
 import { ref, watch } from 'vue'
 import { deviceCsvTemplate, previewDevicesCsv, executeDevicesCsv } from '../api/iot'
 import { requestMessage } from '../api/patrol'
 const props=defineProps({ modelValue:Boolean })
 const emit=defineEmits(['update:modelValue','saved'])
 const file=ref(null)
+const fileInput=ref(null)
 const job=ref(null)
 const error=ref('')
 const busy=ref(false)
@@ -17,10 +19,15 @@ async function downloadTemplate() {
     link.download='patrol-devices-template.csv'
     link.click()
     setTimeout(()=>URL.revokeObjectURL(url),1000)
-  } catch(cause) { error.value=requestMessage(cause,'下载 CSV 模板失败') }
+  } catch(cause) { error.value=await decodeBlobError(cause,'下载 CSV 模板失败') }
 }
-watch(()=>props.modelValue,open=>{if(open){file.value=null;job.value=null;error.value=''}})
+watch(()=>props.modelValue,open=>{
+  if(!open) return
+  file.value=null;job.value=null;error.value=''
+  if(fileInput.value) fileInput.value.value=''
+})
 async function action(){
+  if(busy.value||!file.value) return
   busy.value=true
   error.value=''
   try {
@@ -39,7 +46,7 @@ async function action(){
       <small>必填列为 deviceType、deviceSn、deviceName。绑定地块用 fieldId，指标编号用 | 分隔。</small>
       <el-button @click="downloadTemplate">下载 UTF-8 标准模板</el-button>
       <label for="iot-csv">CSV 文件</label>
-      <input id="iot-csv" type="file" accept=".csv,text/csv" @change="file=$event.target.files[0]; job=null; error=''" />
+      <input id="iot-csv" ref="fileInput" type="file" accept=".csv,text/csv" @change="file=$event.target.files[0]; job=null; error=''" />
       <template v-if="job">
         <p role="status">{{ job.importedCount!=null ? '已导入 '+job.importedCount+' 台设备' : '通过 '+job.rows.length+' 行，错误 '+job.errors.length+' 行' }}</p>
         <ul v-if="job.errors.length" class="iot-import-rows">

@@ -4,10 +4,12 @@ import { ArrowRight, Coin, DataAnalysis, Finished, Location, Plus, Refresh } fro
 import { errorMessage, getOperationsLedger, number, statuses } from '../api/prescriptions'
 import { displayActor, estimateSolubleFertilizers, formatFarmRemark, formatWaterFeel, parseFarmRemark } from '../api/irrigation'
 import { tableTime } from '../composables/tableTime'
+import { useScenarioStore } from '../stores/scenario'
 import FieldEconomicsPanel from './FieldEconomicsPanel.vue'
 const props = defineProps({ fieldId:Number, fieldChoices:{type:Array,default:()=>[]}, canCreate:Boolean, writable:Boolean })
 const emit = defineEmits(['open','start'])
 const type = ref(''), days = ref(180), revision = ref(0)
+const scenarios = useScenarioStore()
 const ledger = ref(null), loading = ref(false), error = ref(''), event = ref(null), eventRow = ref(null), eventOpen = ref(false)
 const fieldAreaById = computed(() => new Map(props.fieldChoices.map(f => [f.id, Number(f.areaMu)])))
 const parsedEvent = computed(() => parseFarmRemark(event.value?.remark))
@@ -25,7 +27,7 @@ function openEvent(row) {
   eventRow.value = row
   eventOpen.value = true
 }
-watch([()=>props.fieldId,type,days,revision],async ([fieldId,mapType,days],_,cleanup)=>{
+watch([()=>props.fieldId,type,days,revision,()=>scenarios.revision],async ([fieldId,mapType,days],_,cleanup)=>{
   const request=new AbortController()
   cleanup(()=>request.abort())
   error.value=''

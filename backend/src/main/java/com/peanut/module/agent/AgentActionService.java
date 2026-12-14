@@ -8,6 +8,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -36,16 +38,23 @@ public class AgentActionService {
     }
 
     private ObjectNode read(long id) {
-        return db.sql(SELECT+"id=:id AND field_id IS NOT NULL) a").param("id",id)
+        return read(id,false);
+    }
+
+    private ObjectNode read(long id,boolean lock) {
+        return db.sql(SELECT+"id=:id AND field_id IS NOT NULL"+(lock?" FOR UPDATE":"")+") a").param("id",id)
                 .query((r,n)->(ObjectNode)repo.parse(r.getString(1))).optional()
                 .orElseThrow(()->new ResponseStatusException(NOT_FOUND,"审批记录不存在"));
     }
 
-    private ObjectNode pending(long id,HttpServletRequest request) {
+    private static void requireWriter(HttpServletRequest request) {
         var user=AuthHttp.user(request);
         if (user!=null && !"OPERATOR".equals(user.role()) && !"ADMIN".equals(user.role()))
             throw new ResponseStatusException(FORBIDDEN,"当前账户无权审批或驳回");
-        var row=read(id);
+    }
+
+    private ObjectNode pending(long id,HttpServletRequest request,boolean lock) {
+        var row=read(id,lock);
         AuthHttp.requireField(request,row.required("fieldId").longValue(),true);
         if ("VETOED_BLOCKED".equals(row.path("status").textValue()) || "VETOED_BLOCKED".equals(row.path("actionType").textValue()))
             throw new ResponseStatusException(BAD_REQUEST,"已触发农学红线，禁止派发："+row.path("vetoReason").asText());
@@ -63,7 +72,8 @@ public class AgentActionService {
     }
 
     public JsonNode reject(long id,String reason,HttpServletRequest request) {
-        var action=pending(id,request);
+        requireWriter(request);
+        var action=pending(id,request,false);
         int changed=db.sql("""
                 UPDATE agent_action_audit SET status='REJECTED',veto_reason=:reason,decided_at=now(),operator_name=:actor
                 WHERE id=:id AND field_id=:field AND status='PENDING'
@@ -74,7 +84,12 @@ public class AgentActionService {
     }
 
     public JsonNode approve(long id,JsonNode finalPayload,HttpServletRequest request) {
-        var action=pending(id,request);
+        requireWriter(request);
+        return transactions.execute(tx->executePending(id,finalPayload,request));
+    }
+
+    private ObjectNode executePending(long id,JsonNode finalPayload,HttpServletRequest request) {
+        var action=pending(id,request,true);
         long field=action.required("fieldId").longValue();
         var proposed=action.required("proposedPayload");
         var payload=finalPayload==null || finalPayload.isNull() ? proposed : finalPayload;
@@ -84,36 +99,26 @@ public class AgentActionService {
         String decision=decision(proposed,payload);
         var receipt=json.createObjectNode().put("decision",decision);
         String actor=actor(request);
-        // Claim once before any external dispatch. Concurrent approve/reject requests cannot both win.
-        int changed=db.sql("""
-                UPDATE agent_action_audit SET status=:status,final_payload_json=CAST(:payload AS jsonb),
-                    operator_name=:actor,decided_at=now(),reflection_json=CAST(:receipt AS jsonb)
-                WHERE id=:id AND field_id=:field AND status='PENDING'
-                """).param("status",decision).param("payload",payload.toString()).param("actor",actor)
-                .param("receipt",receipt.toString()).param("id",id).param("field",field).update();
-        if (changed!=1) throw decided();
-        try {
-            transactions.executeWithoutResult(tx->{
-                var link=execution.execute(action,payload,actor,request);
-                receipt.put("deepLink",link.deepLink()).put("memoryHint",link.memoryHint());
-                receipt.set("entityIds",json.valueToTree(link.ids()));
-                db.sql("""
-                        UPDATE agent_action_audit SET status='EXECUTED',executed_at=now(),linked_entity_type=:type,
-                            linked_entity_id=:linked,reflection_json=CAST(:receipt AS jsonb) WHERE id=:id
-                        """).param("type",link.type()).param("linked",link.ids().getFirst()).param("id",id)
-                        .param("receipt",receipt.toString()).update();
-                if ("MODIFIED_APPROVED".equals(decision) && "IRRIGATION_TASK".equals(action.path("actionType").asText()))
-                    memories.learnFromEdit(field);
+        var link=execution.execute(action,payload,actor,request);
+        receipt.put("deepLink",link.deepLink()).put("memoryHint",link.memoryHint());
+        receipt.set("entityIds",json.valueToTree(link.ids()));
+        db.sql("""
+                UPDATE agent_action_audit SET status='EXECUTED',final_payload_json=CAST(:payload AS jsonb),
+                    operator_name=:actor,decided_at=now(),executed_at=now(),linked_entity_type=:type,
+                    linked_entity_id=:linked,reflection_json=CAST(:receipt AS jsonb) WHERE id=:id
+                """).param("payload",payload.toString()).param("actor",actor).param("type",link.type())
+                .param("linked",link.ids().getFirst()).param("id",id).param("receipt",receipt.toString()).update();
+        if ("MODIFIED_APPROVED".equals(decision) && "IRRIGATION_TASK".equals(link.type())) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try {
+                        memories.learnFromEdit(field);
+                    } catch (RuntimeException failure) {
+                        org.slf4j.LoggerFactory.getLogger(AgentActionService.class).warn("审批动作 {} 的习惯学习失败",id,failure);
+                    }
+                }
             });
-        } catch (RuntimeException failure) {
-            String reason=failure instanceof ResponseStatusException e && e.getReason()!=null ? e.getReason()
-                    : "执行失败，请核对动作参数、设备状态及业务服务";
-            org.slf4j.LoggerFactory.getLogger(AgentActionService.class).warn("审批动作 {} 执行失败",id,failure);
-            db.sql("""
-                    UPDATE agent_action_audit SET status='FAILED',reflection_json=CAST(:receipt AS jsonb)
-                    WHERE id=:id AND status=:decision
-                    """).param("id",id).param("decision",decision)
-                    .param("receipt",json.createObjectNode().put("decision",decision).put("errorMessage",reason).toString()).update();
         }
         var result=read(id);
         result.setAll((ObjectNode)result.required("receipt"));

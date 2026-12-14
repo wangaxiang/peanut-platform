@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
   ArrowRight, CircleCheck, CircleClose, Clock, Cloudy, Connection, Cpu,
   DataAnalysis, DocumentChecked, EditPen, Finished, Lightning, Location,
@@ -122,10 +122,10 @@ const stageProgress = computed(() => {
   }
   const prePct = phase === 'pre_flush' ? Math.min(100, Math.round((pct / 20) * 100)) : (pct >= 20 ? 100 : 0)
   const fertPct = phase === 'fertigating'
-    ? Math.min(100, Math.round(((pct - 20) / 65) * 100))
+    ? Math.max(0, Math.min(100, Math.round(((pct - 20) / 65) * 100)))
     : (pct >= 85 ? 100 : 0)
   const postPct = phase === 'post_flush'
-    ? Math.min(100, Math.round(((pct - 85) / 15) * 100))
+    ? Math.max(0, Math.min(100, Math.round(((pct - 85) / 15) * 100)))
     : (pct >= 100 ? 100 : 0)
   return [
     { key: 'pre_flush', label: '① 清水润管', pct: prePct, active: phase === 'pre_flush' },
@@ -222,6 +222,30 @@ watch(activeDevice, (dev, prev) => {
     }
   }
 })
+
+const refreshTimers = new Set()
+let refreshScope = new AbortController()
+
+function clearRefreshTimers() {
+  refreshScope.abort()
+  for (const timer of refreshTimers) clearTimeout(timer)
+  refreshTimers.clear()
+}
+watch(() => props.fieldId, () => {
+  clearRefreshTimers()
+  refreshScope = new AbortController()
+}, { flush:'sync' })
+onBeforeUnmount(clearRefreshTimers)
+
+function refreshAfter(delay, scope = refreshScope) {
+  const fieldId = props.fieldId
+  if (scope.signal.aborted || !fieldId) return
+  const timer = setTimeout(() => {
+    refreshTimers.delete(timer)
+    if (!scope.signal.aborted) loadAll(fieldId, scope.signal, true)
+  }, delay)
+  refreshTimers.add(timer)
+}
 
 async function loadAll(fieldId, signal, silent = false) {
   if (!fieldId) {
@@ -398,14 +422,16 @@ function selectAllZones() {
 
 async function createDemoDevice() {
   if (!props.fieldId || busy.value) return
+  const fieldId = props.fieldId, scope = refreshScope
   busy.value = 'demo'
   try {
-    const dev = await createDemoIrrigationDevice(props.fieldId)
+    const dev = await createDemoIrrigationDevice(fieldId)
+    if (scope.signal.aborted) return
     selectedDeviceId.value = dev.id
     ElMessage.success('模拟水肥一体机已就绪，正在同步在线状态…')
-    await loadAll(props.fieldId, undefined, true)
+    await loadAll(fieldId, scope.signal, true)
     // Simulator sends first heartbeat within ~150ms; refresh once more to guarantee online state immediately
-    setTimeout(() => loadAll(props.fieldId, undefined, true), 600)
+    refreshAfter(600, scope)
   } catch (cause) {
     ElMessage.error(await errorMessage(cause))
   } finally {
@@ -427,7 +453,7 @@ function onDeviceSaved(saved) {
   if (saved?.id) selectedDeviceId.value = saved.id
   revision.value++
   if (saved?.accessMode === 'simulated') {
-    setTimeout(() => loadAll(props.fieldId, undefined, true), 600)
+    refreshAfter(600)
   }
 }
 
@@ -440,7 +466,7 @@ function onDeviceRetired() {
 async function toggleValve(valve) {
   const dev = activeDevice.value
   if (!writable.value || !dev || !dev.online || dev.activeTask || busy.value) return
-  const opening = !valve.valve
+  const opening = !valve.valve, scope = refreshScope
   let acknowledgeWarnings = false
   let overrideBlockReason
 
@@ -484,6 +510,7 @@ async function toggleValve(valve) {
     }
   }
 
+  if (scope.signal.aborted || busy.value) return
   busy.value = `valve-${valve.id}`
   try {
     await controlIrrigationDevice(dev.id, {
@@ -494,7 +521,7 @@ async function toggleValve(valve) {
       overrideBlockReason,
     })
     ElMessage.success(opening ? `已发送开启 ${valve.name || `分区 ${valve.id}`} 指令` : `已发送关闭 ${valve.name || `分区 ${valve.id}`} 指令`)
-    setTimeout(() => loadAll(props.fieldId, undefined, true), 450)
+    refreshAfter(450, scope)
   } catch (cause) {
     ElMessage.error(await errorMessage(cause))
   } finally {
@@ -505,11 +532,12 @@ async function toggleValve(valve) {
 async function emergencyStop() {
   const dev = activeDevice.value
   if (!writable.value || !dev || busy.value) return
+  const scope = refreshScope
   busy.value = 'estop'
   try {
     await controlIrrigationDevice(dev.id, { action: 'emergency_stop', acknowledgeWarnings: true })
     ElMessage.warning('已下发紧急停机指令，正在关闭全部阀门')
-    setTimeout(() => loadAll(props.fieldId, undefined, true), 500)
+    refreshAfter(500, scope)
   } catch (cause) {
     ElMessage.error(await errorMessage(cause))
   } finally {
@@ -561,6 +589,7 @@ async function submitTask() {
 
 async function cancelTask(task) {
   if (!writable.value || busy.value) return
+  const scope = refreshScope
   try {
     await ElMessageBox.confirm(`确认停止并取消水肥任务 #${task.id}？`, '取消作业', {
       type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '继续运行',
@@ -568,11 +597,12 @@ async function cancelTask(task) {
   } catch {
     return
   }
+  if (scope.signal.aborted || busy.value) return
   busy.value = `cancel-${task.id}`
   try {
     await cancelIrrigationTask(task.id)
     ElMessage.success(`任务 #${task.id} 取消指令已下发`)
-    setTimeout(() => loadAll(props.fieldId, undefined, true), 450)
+    refreshAfter(450, scope)
   } catch (cause) {
     ElMessage.error(await errorMessage(cause))
   } finally {

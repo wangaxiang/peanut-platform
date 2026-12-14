@@ -3,6 +3,7 @@ import { computed, reactive, ref } from 'vue'
 import { ArrowRight, Check, DataAnalysis, Warning } from '@element-plus/icons-vue'
 import { ElButton, ElDatePicker, ElDialog, ElInput, ElInputNumber } from 'element-plus'
 import { submitFieldYieldCalibration } from '../api/fields'
+import { shanghaiDate } from '../api/agronomy'
 import { errorMessage } from '../api/prescriptions'
 
 const props = defineProps({
@@ -26,14 +27,14 @@ const calOpen = ref(false)
 const calSaving = ref(false)
 const calError = ref('')
 const calForm = reactive({
-  harvestDate: new Date().toISOString().slice(0, 10),
+  harvestDate: shanghaiDate(),
   actualYieldKgPerMu: 350,
   notes: '',
 })
 
 function openCalibration() {
   calForm.actualYieldKgPerMu = Number(props.evaluation?.estimatedYieldKgPerMu) || 350
-  calForm.harvestDate = new Date().toISOString().slice(0, 10)
+  calForm.harvestDate = shanghaiDate()
   calForm.notes = ''
   calError.value = ''
   calOpen.value = true
@@ -41,6 +42,10 @@ function openCalibration() {
 
 async function saveCalibration() {
   if (!props.evaluation?.fieldId || calSaving.value) return
+  if (!Number.isFinite(calForm.actualYieldKgPerMu) || calForm.actualYieldKgPerMu < 0.1) {
+    calError.value = '实收干果亩产须不少于 0.1 kg/亩'
+    return
+  }
   calSaving.value = true
   calError.value = ''
   try {
@@ -185,7 +190,7 @@ function signedYuan(val) {
         </div>
         <div class="yield-cal-field">
           <label>实收干果亩产（kg/亩）</label>
-          <el-input-number v-model="calForm.actualYieldKgPerMu" :min="10" :max="2000" :precision="2" :step="5" :controls="false" :disabled="calSaving" />
+          <el-input-number v-model="calForm.actualYieldKgPerMu" :min="0.1" :max="2000" :precision="2" :step="5" :controls="false" :disabled="calSaving" />
         </div>
         <div class="yield-cal-field yield-cal-full">
           <label>测产备注（选填）</label>

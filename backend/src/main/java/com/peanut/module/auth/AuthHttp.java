@@ -88,9 +88,15 @@ public class AuthHttp implements WebMvcConfigurer {
                     user.checkField(Long.parseLong(path.split("/")[4]));
                     return true;
                 }
-                if (path.matches("/api/fields(?:/stats|/map-metrics|/economics|/geocode(?:/reverse)?)?") && "GET".equals(request.getMethod())) return true;
+                if (path.matches("/api/fields(?:/stats|/map-metrics|/economics|/agronomy|/geocode(?:/reverse)?)?") && "GET".equals(request.getMethod())) return true;
                 if ("PUT".equals(request.getMethod()) && "OPERATOR".equals(user.role())
                         && path.matches("/api/fields/[0-9]{1,18}/economics-profile")) {
+                    user.checkField(Long.parseLong(path.split("/")[3]));
+                    return true;
+                }
+                if (("GET".equals(request.getMethod()) && path.matches("/api/fields/[0-9]{1,18}/yield-evaluation"))
+                        || ("POST".equals(request.getMethod()) && "OPERATOR".equals(user.role())
+                        && path.matches("/api/fields/[0-9]{1,18}/yield-calibration"))) {
                     user.checkField(Long.parseLong(path.split("/")[3]));
                     return true;
                 }

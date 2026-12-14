@@ -76,6 +76,7 @@ class TelemetryController {
         var selection=new Query(query.deviceIds(),query.fieldId(),codes,query.start(),query.end(),query.interval(),query.source());
         if (fieldIds==null || fieldIds.isEmpty()) return ApiResult.ok(load(actor,selection));
         if (fieldIds.size()>5 || (query.deviceIds()!=null && !query.deviceIds().isEmpty())) throw IotCatalog.bad("最多对比五个地块或设备");
+        if (fieldIds.stream().anyMatch(java.util.Objects::isNull)) throw IotCatalog.bad("地块 ID 不能为空");
         var definitions=validate(selection);
         var rows=new java.util.ArrayList<IotInflux.Row>();
         for (Long field:fieldIds.stream().distinct().toList()) {
@@ -136,6 +137,7 @@ class TelemetryController {
         var definitions=validate(query);
         var selection=query.deviceIds();
         if (selection==null || selection.isEmpty() || selection.size()>5) throw IotCatalog.bad("请选择一至五台设备");
+        if (selection.stream().anyMatch(java.util.Objects::isNull)) throw IotCatalog.bad("设备 ID 不能为空");
         var matching=selection.stream().distinct().map(id -> device(actor,id)).filter(row ->
                 (query.fieldId()==null || query.fieldId().equals(row.fieldId()))
                 && (query.source()==null || query.source().equals(row.accessMode()))).toList();

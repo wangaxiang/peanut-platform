@@ -8,7 +8,7 @@ from PIL import Image
 
 from .catalog import LABEL_MAP
 from .peanut_sdnet import register_peanut_sdnet
-from .slicing import MIN_CONF
+from .slicing import MIN_CONF, clamp_box
 
 MODEL_LOCK = RLock()
 LOG = logging.getLogger(__name__)
@@ -40,15 +40,16 @@ def load_onnx(path, modified):
 
 def onnx_path(path):
     candidate = path.with_suffix(".onnx")
-    try:
-        return candidate if candidate.stat().st_mtime_ns >= path.stat().st_mtime_ns else None
-    except OSError:
-        return None
+    return candidate if candidate.is_file() else None
+
+
+def prefer_onnx():
+    return os.getenv("PEST_PREFER_ONNX", "true").lower() == "true"
 
 
 def select_engine(path):
-    artifact = onnx_path(path)
-    if artifact and os.getenv("PEST_PREFER_ONNX", "true").lower() == "true":
+    artifact = onnx_path(path) if prefer_onnx() else None
+    if artifact:
         try:
             return load_onnx(artifact, artifact.stat().st_mtime_ns), "onnxruntime"
         except Exception:
@@ -61,7 +62,7 @@ def predict(model, engine, images):
     # A static ONNX export accepts one image per call. PyTorch can batch frames.
     groups = [[image] for image in images] if engine == "onnxruntime" else [images]
     try:
-        return [extract(result.boxes) for group in groups for result in model.predict(
+        return [extract(result.boxes, result.orig_shape) for group in groups for result in model.predict(
             group, imgsz=640, rect=False, conf=MIN_CONF, iou=.5, verbose=False, **kwargs)]
     except Exception as exc:
         if engine == "onnxruntime":
@@ -69,7 +70,11 @@ def predict(model, engine, images):
         raise
 
 
-def extract(boxes):
-    return [(int(cls), float(score), box) for cls, score, box in
-            zip(boxes.cls.tolist(), boxes.conf.tolist(), boxes.xyxy.tolist())
-            if int(cls) in LABEL_MAP and box[2] > box[0] and box[3] > box[1]]
+def extract(boxes, shape):
+    height, width = shape
+    candidates = []
+    for cls, score, box in zip(boxes.cls.tolist(), boxes.conf.tolist(), boxes.xyxy.tolist()):
+        box = clamp_box(box, width, height)
+        if int(cls) in LABEL_MAP and box[2] > box[0] and box[3] > box[1]:
+            candidates.append((int(cls), float(score), box))
+    return candidates

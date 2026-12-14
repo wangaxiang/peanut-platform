@@ -146,7 +146,7 @@ class DeviceCsv {
                         """).param("ids",ids).query((rs,n)->names.put(rs.getLong("device_id"),rs.getString("names"))).list();
                 for (PatrolDevice row:result.getContent()) {
                     boolean parentVisible=row.parentDeviceId()==null || actor.fields()==null
-                            || actor.fields().contains(devices.get(row.parentDeviceId()).fieldId());
+                            || actor.canAccessField(devices.get(row.parentDeviceId()).fieldId());
                     csv.printRecord(row.deviceType(),row.deviceSn(),safe(row.deviceName()),safe(row.brand()),safe(row.model()),
                             row.fieldId(),parentVisible?row.parentDeviceId():null,row.accessMode(),row.protocol(),safe(row.installLocation()),
                             row.sampleIntervalSeconds(),row.longitude(),row.latitude(),

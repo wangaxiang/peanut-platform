@@ -11,12 +11,18 @@ const dialog = ref(), panel = ref(), bar = ref()
 const text = ref(''), query = ref('')
 const prompts = ['定位当前地块并查看 NDVI 长势地图','切换到病虫害图层','查看处方地图']
 function open() {
+  if (!dialog.value || dialog.value.open) return
   bar.value?.stop()
   dialog.value.showModal()
-  nextTick(() => panel.value.focus())
+  nextTick(() => {
+    if (dialog.value?.open) panel.value?.focus()
+  })
+}
+function close() {
+  dialog.value?.close()
 }
 function send(message,file) {
-  dialog.value.close()
+  close()
   store.pendingPrompt = {message,file}
   emit('submit')
 }
@@ -26,9 +32,9 @@ defineExpose({open})
 <template>
   <AgentInput v-if="mapActive" ref="bar" class="spatial-bar" v-model="text" shortcut
     placeholder="定位、看长势或记农事" @submit="send" />
-  <dialog ref="dialog" aria-label="空间指令" class="command-panel" @close="panel.clear()" @click.self="dialog.close()">
+  <dialog ref="dialog" aria-label="空间指令" class="command-panel" @close="panel?.clear()" @click.self="close">
     <section>
-      <header>Agri-Agent · 空间指令<button aria-label="关闭空间指令" @click="dialog.close()"><Close /></button></header>
+      <header>Agri-Agent · 空间指令<button aria-label="关闭空间指令" @click="close"><Close /></button></header>
       <AgentInput ref="panel" v-model="query" placeholder="输入指令、说话或上传叶图" @submit="send" />
       <button v-for="prompt in prompts" :key="prompt" @click="send(prompt)">{{ prompt }}</button>
     </section>
@@ -52,12 +58,6 @@ dialog.command-panel::backdrop { background:rgba(16, 43, 32, 0.36); backdrop-fil
 @media(prefers-reduced-motion:no-preference) {
   .command-panel[open],.action,.vision { animation:agent-rise .2s ease-out }
   @keyframes agent-rise { from { opacity:0; transform:translateY(5px) } }
-}
-@media(min-width:1180px) {
-  .bp-grid.is-map .map-bottom-stack { bottom:20px }
-}
-@media(min-width:761px) and (max-width:1179px) {
-  .bp-grid.is-map .map-bottom-stack { bottom:78px }
 }
 @media(min-width:761px) {
   .bp-grid.is-map .field-detail { max-height:calc(100% - 150px) }

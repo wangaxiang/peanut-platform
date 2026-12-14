@@ -103,6 +103,7 @@ class AgentProposals {
         return switch (plan.action()) {
             case "IRRIGATION_AND_CALCIUM" -> {
                 var task=task(field,plan,rehearsal,mode);
+                if (task==null) yield List.of();
                 yield plan.calciumNitrateKg()==null ? List.of(task,draft(field,false)) : List.of(task);
             }
             case "SPRAY_AND_GROWTH_CONTROL" -> "rain_wait".equals(agro.radar().growthControl().status())
@@ -124,19 +125,23 @@ class AgentProposals {
         var payload=json.createObjectNode().put("fieldId",field.id()).put("mapType",spray?"spray":"fertilize")
                 .put("title",customTitle).put("growthStage",field.currentGrowthStage())
                 .put("targetPestCode",targetPestCode)
-                .put("targetYieldKgMu",target);
+                .put("targetYieldKgMu",Math.clamp(target,200,600));
         return card("PRESCRIPTION_DRAFT",payload,null);
     }
 
     Card task(FieldVO field,OperationsAgent.Preview plan,boolean rehearsal,AgentStrategyMode mode) {
         var payload=json.createObjectNode().put("fieldId",field.id())
                 .put("maxConcentrationPct",mode==AgentStrategyMode.ECO_GREEN ? 0.4 : 0.5);
-        return card("IRRIGATION_TASK",irrigation(payload,field,plan,rehearsal),null);
+        var planned=irrigation(payload,field,plan,rehearsal);
+        return planned==null ? null : card("IRRIGATION_TASK",planned,null);
     }
 
     record Device(long id,int zones,BigDecimal flow) {
         int zoneCount(BigDecimal coverage) {
             return Math.max(1,coverage.multiply(BigDecimal.valueOf(zones)).intValue());
+        }
+        BigDecimal capacity(BigDecimal coverage) {
+            return flow.multiply(BigDecimal.valueOf(240L*zoneCount(coverage))).movePointLeft(3);
         }
         BigDecimal hourly(BigDecimal coverage) {
             return flow.multiply(BigDecimal.valueOf(60L*zoneCount(coverage))).movePointLeft(3);
@@ -154,6 +159,9 @@ class AgentProposals {
 
     BigDecimal waterScale(long field) { return memories.scale(field).orElse(BigDecimal.ONE); }
 
+    static final BigDecimal MIN_BATCH_WATER=new BigDecimal("0.01");
+    static final String LOW_FLOW_MESSAGE="当前水量或控制器流量过低，无法生成有效的首批水肥任务";
+
     private ObjectNode irrigation(ObjectNode payload,FieldVO field,OperationsAgent.Preview plan,boolean rehearsal) {
         var device=device(field,rehearsal);
         var area=field.areaMu().multiply(plan.coverage());
@@ -169,7 +177,8 @@ class AgentProposals {
             int count=d.zoneCount(plan.coverage());
             payload.put("deviceId",d.id()).set("zoneIds",json.valueToTree(IntStream.rangeClosed(1,count).toArray()));
             payload.put("maxFlowLMin",d.flow());
-            var capacity=d.flow().multiply(BigDecimal.valueOf(240L*count)).movePointLeft(3);
+            var capacity=d.capacity(plan.coverage());
+            if (capacity.compareTo(MIN_BATCH_WATER)<0) return null;
             if (water.compareTo(capacity)>0) {
                 var single=capacity.setScale(2,RoundingMode.DOWN);
                 var quota=single.divide(area,10,RoundingMode.DOWN);
@@ -209,6 +218,7 @@ class AgentProposals {
             }
             advisory+="。请选择该地块在线"+(rehearsal?"模拟":"")+"控制器并核对阀区与时长";
         }
+        if (water.signum()<=0) return null;
         payload.put("mode","water_only").putNull("fertilizer").put("advisory",advisory);
         if (mass!=null && mass.signum()>0) {
             payload.put("mode","fertigation").putObject("fertilizer").put("name","水溶硝酸钙")

@@ -23,6 +23,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.client.RestClientException;
 
 @Service
 class PatrolImages {
@@ -104,8 +105,16 @@ class PatrolImages {
 
     Map<String, Object> tileJson(long id) {
         String imagePath = ndviPath(id);
-        JsonNode metadata = ai.get().uri(uri -> uri.path("/ndvi/metadata").queryParam("path", imagePath).build())
-                .retrieve().body(JsonNode.class);
+        JsonNode metadata;
+        try {
+            metadata = ai.get().uri(uri -> uri.path("/ndvi/metadata").queryParam("path", imagePath).build())
+                    .retrieve().body(JsonNode.class);
+        } catch (RestClientException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"NDVI 元数据服务不可用",error);
+        }
+        if (metadata == null || !metadata.path("bounds").isArray() || metadata.path("bounds").size() != 4) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"NDVI 元数据缺少有效边界");
+        }
         return Map.of("tilejson", "3.0.0", "scheme", "xyz", "minzoom", 0, "maxzoom", 22,
                 "bounds", metadata.get("bounds"),
                 "tiles", List.of("/api/patrol/flights/" + id + "/ndvi/tiles/{z}/{x}/{y}.png"));
@@ -116,8 +125,17 @@ class PatrolImages {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "切片不存在");
         }
         String imagePath = ndviPath(id);
-        return ai.get().uri(uri -> uri.path("/ndvi/tile/{z}/{x}/{y}.png").queryParam("path", imagePath)
-                .build(z, x, y)).retrieve().body(byte[].class);
+        byte[] image;
+        try {
+            image = ai.get().uri(uri -> uri.path("/ndvi/tile/{z}/{x}/{y}.png").queryParam("path", imagePath)
+                    .build(z, x, y)).retrieve().body(byte[].class);
+        } catch (RestClientException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"NDVI 切片服务不可用",error);
+        }
+        if (image == null || image.length == 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"NDVI 切片服务返回了空响应");
+        }
+        return image;
     }
 
     private String ndviPath(long id) {

@@ -13,7 +13,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -36,7 +35,6 @@ class AgentVisionController {
     }
 
     @PostMapping(value="/vision-diagnose", consumes="multipart/form-data")
-    @Transactional(rollbackFor=IOException.class)
     public ApiResult<?> diagnose(@RequestParam long fieldId, @RequestParam MultipartFile file,
             @RequestParam(required=false) UUID sessionId, @RequestParam(required=false) AgentStrategyMode strategyMode,
             @RequestParam(defaultValue="诊断这张叶图") String message, HttpServletRequest request) throws IOException {

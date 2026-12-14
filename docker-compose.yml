@@ -150,13 +150,8 @@ services:
       PEST_PREFER_ONNX: ${PEST_PREFER_ONNX:-true}
       PEST_TTA_UNCERTAINTY: ${PEST_TTA_UNCERTAINTY:-false}
       PEST_FUSION_MODEL_PATH: ${PEST_FUSION_MODEL_PATH:-weights/agronomic_fusion.pt}
-      MQTT_BROKER_URL: tcp://emqx:1883
-      MQTT_USERNAME: ${MQTT_USERNAME:-}
-      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
-      INFLUXDB_URL: http://influxdb:8086
-      INFLUXDB_TOKEN: ${INFLUXDB_TOKEN:-peanut-token-dev}
-      INFLUXDB_ORG: ${INFLUXDB_ORG:-peanut}
-      INFLUXDB_BUCKET: ${INFLUXDB_BUCKET:-sensors}
+      BGE_MODEL_PATH: ${BGE_MODEL_PATH:-BAAI/bge-m3}
+      BGE_DEVICE: ${BGE_DEVICE:-cpu}
       DB_HOST: postgres
       DB_USER: ${DB_USER:-peanut}
       DB_PASS: ${DB_PASS:-peanut123}
@@ -181,6 +176,7 @@ services:
     depends_on:
       backend: {condition: service_healthy}
       ollama: {condition: service_healthy}
+      postgres: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=3)"]
       start_period: 30s

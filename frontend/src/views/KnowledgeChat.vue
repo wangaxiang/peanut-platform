@@ -1,4 +1,5 @@
 <script setup>
+import { decodeBlobError } from '../api/blobError'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Clock, Cloudy, Delete, FirstAidKit, Odometer, Sunrise } from '@element-plus/icons-vue'
 import { ElDrawer, ElMessageBox } from 'element-plus'
@@ -60,7 +61,9 @@ const date = value => new Date(value).toLocaleString('zh-CN', { dateStyle: 'shor
 watch(fieldId, (id,_,cleanup) => {
   reset()
   openRequest++
+  reportRequest++
   openingSession.value=false
+  generating.value=false
   keyword.value=''
   report.value = null
   fieldMetrics.value=null
@@ -170,7 +173,7 @@ async function createReport() {
   } catch (error) {
     if (request===reportRequest&&fieldId.value===target) reportError.value = error.response?.data?.msg || '无法生成生长报告。'
   } finally {
-    generating.value = false
+    if (request===reportRequest) generating.value = false
   }
 }
 
@@ -192,7 +195,7 @@ async function readPdf(entry, download=false) {
     }
   } catch(error) {
     tab?.close()
-    reportError.value=error.response?.data?.msg||'无法打开 PDF'
+    reportError.value=await decodeBlobError(error,'无法打开 PDF')
   }
 }
 </script>

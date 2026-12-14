@@ -10,6 +10,7 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import static org.springframework.http.HttpStatus.*;
@@ -98,6 +99,7 @@ public class FieldMemoryService {
                 """).param("f",field).query(BigDecimal.class).optional();
     }
 
+    @Transactional(propagation=Propagation.REQUIRES_NEW)
     void learnFromEdit(long field) {
         db.sql("SELECT id FROM field WHERE id=:f FOR UPDATE").param("f",field).query(Long.class).single();
         var ratios=db.sql("""
@@ -137,8 +139,8 @@ public class FieldMemoryService {
         AuthHttp.requireField(request,field,true);
         return scenes.with(scenes.snapshot(),()->{
             var scene=scenes.status();
-            var soil=overview.metrics(List.of(field)).getFirst();
             var health=yields.evaluate(field).healthScore();
+            var soil=overview.metrics(List.of(field)).stream().findFirst().orElse(null);
             var results=new ArrayList<JsonNode>();
             var rows=db.sql("""
                     SELECT id,executed_at,expected_gain_yuan_per_mu FROM agent_action_audit
@@ -150,7 +152,7 @@ public class FieldMemoryService {
             for (var row:rows) {
                 long id=((Number)row.get("id")).longValue();
                 var executed=((java.sql.Timestamp)row.get("executed_at")).toInstant();
-                boolean fresh=!scene.active() && "real".equals(soil.moistureSource()) && soil.relativeFcPct()!=null && soil.moistureAt()!=null
+                boolean fresh=soil!=null && !scene.active() && "real".equals(soil.moistureSource()) && soil.relativeFcPct()!=null && soil.moistureAt()!=null
                         && !soil.moistureStale() && soil.moistureAt().toInstant().isAfter(executed);
                 var gain=row.get("expected_gain_yuan_per_mu");
                 String summary=(gain==null?"":"预期止损 "+gain+" 元/亩。")+(fresh?

@@ -106,12 +106,13 @@ async function parse() {
 }
 
 async function confirm() {
+  if (busy.value) return
   const signal=operation.signal
-  if (overwrite.value && !await ElMessageBox.confirm('同名文档的旧切片将在新稿入库时替换。继续？',
-    '确认覆盖同名文档', { type: 'warning' }).then(() => true, () => false)) return
-  if(signal.aborted) return
   busy.value = true
   try {
+    if (overwrite.value && !await ElMessageBox.confirm('同名文档的旧切片将在新稿入库时替换。继续？',
+      '确认覆盖同名文档', { type: 'warning' }).then(() => true, () => false)) return
+    if(signal.aborted) return
     await Promise.all(ready.value.map(async job => {
       try {
         job.result = await confirmKnowledgeImport(job.result.id, overwrite.value, props.token)
@@ -188,7 +189,7 @@ async function confirm() {
             <div class="studio-tags">
               <el-tag v-for="tag in Object.values(file.tags).filter(Boolean)" :key="tag" effect="plain" round>{{ tag }}</el-tag>
             </div>
-            <el-progress v-if="job.result.state === 'importing'" :percentage="Math.round(file.processed / file.chunks * 100)" />
+            <el-progress v-if="job.result.state === 'importing'" :percentage="file.chunks > 0 && Number.isFinite(file.processed) ? Math.round(file.processed / file.chunks * 100) : 0" />
             <small v-if="job.result.state === 'complete'">写入 {{ file.imported }} 段 · 跳过 {{ file.skipped }} 段</small>
             <details v-else><summary>查看前 {{ file.samples.length }} 段</summary>
               <div v-for="(sample, part) in file.samples" :key="part" class="studio-sample">

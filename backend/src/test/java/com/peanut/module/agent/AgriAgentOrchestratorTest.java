@@ -38,6 +38,36 @@ class AgriAgentOrchestratorTest {
         }
     }
 
+    @Test
+    void viewerChatDoesNotCreateSharedApprovalCards() {
+        var json=new ObjectMapper();
+        var repo=mock(AgentRepository.class);
+        var fields=mock(FieldService.class);
+        var field=mock(FieldVO.class);
+        when(fields.get(6L)).thenReturn(field);
+        when(field.name()).thenReturn("东田");
+        var scenarios=mock(DemoScenarioService.class);
+        when(scenarios.status()).thenReturn(new DemoScenarioService.Status(false,"live","实况","",null,List.of()));
+        var model=mock(KnowledgeModelClient.class);
+        when(model.parseAgentIntent(anyMap())).thenReturn(json.createObjectNode().put("intent","FARM_LOG"));
+        var parsed=json.createObjectNode();
+        parsed.putArray("events").addObject().put("eventType","DRAIN");
+        when(model.parseAgentEvents(any())).thenReturn(parsed);
+        var proposals=mock(AgentProposals.class);
+        var agent=new AgriAgentOrchestrator(fields,scenarios,null,null,null,null,null,null,model,repo,proposals,
+                java.time.Clock.systemUTC(),null,null);
+        var chat=new AgriAgentOrchestrator.Chat(6,null,"今天清沟了",null);
+        var viewer=new AuthService.User(2,"viewer","VIEWER",List.of(6L));
+        var session=agent.prepare(chat,viewer);
+        var output=new HashMap<String,Object>();
+        agent.streamForUser(chat,session,viewer,output::put,viewer.fieldIds());
+        assertThat(output.get("actions")).isEqualTo(List.of());
+        assertThat(output.get("delta").toString()).contains("仅供核对");
+        verify(proposals,never()).batch(anyLong(),any());
+        verify(repo).save(eq(chat),eq(session),eq(viewer.id()),eq("live"),eq("FARM_LOG"),
+                any(),isNull(),any(),anyInt(),eq(List.of()),isNull());
+    }
+
     private static EconomistAgent.Option option(String action,String cost,String saved,String roi,boolean feasible) {
         var amount = new BigDecimal(cost);
         return new EconomistAgent.Option(action,action,BigDecimal.ONE,null,null,new BigDecimal(saved),amount,

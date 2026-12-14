@@ -45,7 +45,7 @@ class AlertRules {
         if (device!=null) actor.checkField(device.fieldId());
         return jdbc.sql(COLUMNS+" ORDER BY id DESC").query(Rule.class).list().stream()
                 .filter(rule -> actor.fields()==null || rule.deviceId()==null
-                        || actor.fields().contains(devices.get(rule.deviceId()).fieldId()))
+                        || actor.canAccessField(devices.get(rule.deviceId()).fieldId()))
                 .filter(rule -> device==null || matches(rule,device))
                 .filter(rule -> type==null || rule.scope().equals("global") || type.equals(rule.deviceType())
                         || (rule.deviceId()!=null && type.equals(devices.get(rule.deviceId()).deviceType())))

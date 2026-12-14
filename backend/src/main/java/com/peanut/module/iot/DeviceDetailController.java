@@ -63,7 +63,7 @@ class DeviceDetailController {
         data.set("lastStatus",redact(data.get("lastStatus")));
         data.set("capabilities",redact(data.get("capabilities")));
         if (actor.fields()!=null && device.parentDeviceId()!=null
-                && !actor.fields().contains(devices.get(device.parentDeviceId()).fieldId())) {
+                && !actor.canAccessField(devices.get(device.parentDeviceId()).fieldId())) {
             data.remove(List.of("parentDeviceId","parentDeviceName","parentDeviceSn","parentOnline"));
         }
         return ApiResult.ok(new Detail(data,catalog.capabilities(id),groups,field,active,work,credential));

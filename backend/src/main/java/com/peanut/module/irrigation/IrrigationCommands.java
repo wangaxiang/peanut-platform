@@ -18,6 +18,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -65,12 +69,29 @@ public class IrrigationCommands {
                 input.waterAmountM3(),input.fertilizer(),input.prescriptionId(),null,input.acknowledgeWarnings(),null,null)).id();
     }
 
+    @Transactional(propagation=Propagation.MANDATORY)
     public long createApproved(HttpServletRequest request,Request input,boolean rehearsal) {
-        if (rehearsal && !devices.find(input.deviceId(),false).simulated()) throw bad("演练方案只能使用模拟控制器");
-        return create(request,input).id();
+        long id=prepare(request,input,rehearsal,true);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    sendStart(tasks.require(id));
+                } catch (RuntimeException error) {
+                    org.slf4j.LoggerFactory.getLogger(IrrigationCommands.class).warn("审批水肥任务 {} 派发未得到确认",id,error);
+                }
+            }
+        });
+        return id;
     }
 
     IrrigationTaskCatalog.Task create(HttpServletRequest request,Request input) {
+        long task=prepare(request,input,false,false);
+        if (!"scheduled".equals(input.triggerType())) sendStart(tasks.require(task));
+        return tasks.require(task);
+    }
+
+    private long prepare(HttpServletRequest request,Request input,boolean rehearsal,boolean approved) {
         access.check(request,input.fieldId(),true);
         boolean scheduled="scheduled".equals(input.triggerType());
         if (scheduled ? input.scheduledAt()==null || !input.scheduledAt().toInstant().isAfter(clock.instant()) : input.scheduledAt()!=null) {
@@ -78,6 +99,7 @@ public class IrrigationCommands {
         }
         var device=devices.find(input.deviceId(),false);
         sameField(device,input.fieldId());
+        if (rehearsal && !device.simulated()) throw bad("演练方案只能使用模拟控制器");
         requireAvailable(device);
         ensureIdle(device);
         var plan=plan(device,input.zoneIds(),input.durationMin(),input.mode(),input.waterAmountM3(),input.fertilizer());
@@ -85,11 +107,13 @@ public class IrrigationCommands {
         String override=access.admin(request) && input.overrideBlockReason()!=null ? input.overrideBlockReason().strip() : "";
         checkGuards(guards,input.acknowledgeWarnings(),override);
         String actor=access.actor(request);
-        long task=transactions.execute(tx->{
+        java.util.function.LongSupplier reserveTask=()->{
             policies.get(input.fieldId(),true);
             var current=lock(input.deviceId());
             sameField(current,input.fieldId());
+            if (rehearsal && !current.simulated()) throw bad("演练方案只能使用模拟控制器");
             requireAvailable(current);
+            checkSerial(current);
             ensureIdle(current);
             if (device.zoneCount()!=current.zoneCount() || device.maxFlowLmin().compareTo(current.maxFlowLmin())!=0) {
                 throw conflict("分区或参考流量已变化，请重新核对任务");
@@ -99,9 +123,8 @@ public class IrrigationCommands {
             devices.audit(current,id,"task_reviewed","审核水肥作业",actor,Map.of("acknowledgeWarnings",input.acknowledgeWarnings(),
                     "overrideBlockReason",override,"approvedBlocks",blocked(guards)));
             return id;
-        });
-        if (!scheduled) sendStart(tasks.require(task));
-        return tasks.require(task);
+        };
+        return approved ? reserveTask.getAsLong() : transactions.execute(tx->reserveTask.getAsLong());
     }
 
     void cancel(HttpServletRequest request,long id) {

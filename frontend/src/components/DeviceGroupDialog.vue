@@ -29,6 +29,7 @@ watch(()=>props.modelValue,async open=>{
   finally{loading.value=false}
 })
 async function save(){
+  if (busy.value) return
   busy.value=true
   error.value=''
   try{

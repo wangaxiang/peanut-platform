@@ -76,6 +76,7 @@ function validate() {
 }
 function next() { error.value=validate(); if (!error.value) step.value++ }
 async function save() {
+  if (saving.value) return
   saving.value=true
   error.value=''
   try {

@@ -13,10 +13,12 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 
-// Disposable PostGIS and a local AI service only. Irrigation reserves tasks in its own transaction.
+// Disposable PostGIS and a local AI service only.
 @SpringBootTest(properties={"jwt.secret=","weather.open-meteo-url=http://127.0.0.1:1",
         "spring.rabbitmq.listener.simple.auto-startup=false"})
 @EnabledIfEnvironmentVariable(named="PEANUT_TEST_AGENT_ACTIONS",matches="true")
@@ -28,6 +30,7 @@ class AgentActionIntegrationTest {
     @Autowired FieldService fields;
     @Autowired AgentProposals proposals;
     @Autowired DemoScenarioService scenarios;
+    @SpyBean FieldMemoryService memories;
     final MockHttpServletRequest request=new MockHttpServletRequest();
     Long field;
 
@@ -49,7 +52,7 @@ class AgentActionIntegrationTest {
     }
 
     @Test
-    void failedBatchRollsBackBothEventsAndMemoryButRetainsAudit() {
+    void invalidBatchRollsBackEventsAndMemoryAndCanBeRetried() {
         var chat=new AgriAgentOrchestrator.Chat(field,null,"刚给东区3号田打完 2 桶吡唑醚菌酯花了 180 块，顺便把西边排水沟清了",null);
         var session=agent.prepare(chat,null);
         agent.stream(chat,session,null,(k,v)->{});
@@ -58,11 +61,14 @@ class AgentActionIntegrationTest {
         assertThat(payload.at("/events/0/productName").asText()).isEqualTo("吡唑醚菌酯");
         assertThat(payload.at("/events/1/eventType").asText()).isEqualTo("DRAIN");
         ((ObjectNode)payload.at("/events/1")).put("totalCostYuan",-1);
-        var failed=actions.approve(card.required("id").longValue(),payload,request);
-        assertThat(failed.path("status").asText()).isEqualTo("FAILED");
-        assertThat(failed.path("errorMessage").asText()).contains("费用");
+        long id=card.required("id").longValue();
+        assertThatThrownBy(()->actions.approve(id,payload,request))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class).hasMessageContaining("费用");
+        assertThat(db.queryForObject("SELECT status FROM agent_action_audit WHERE id=?",String.class,id))
+                .isEqualTo("PENDING");
         for (String table:List.of("farm_event","agent_field_memory"))
             assertThat(db.queryForObject("SELECT count(*) FROM "+table+" WHERE field_id=?",Long.class,field)).isZero();
+        assertThat(actions.approve(id,null,request).path("status").asText()).isEqualTo("EXECUTED");
     }
 
     @Test
@@ -86,11 +92,23 @@ class AgentActionIntegrationTest {
         assertThat(db.queryForObject("SELECT status FROM prescription_map WHERE id=?",String.class,
                 draft.required("linkedEntityId").longValue())).isEqualTo("draft");
         var payload=(ObjectNode)cards.getFirst().proposedPayload();
-        payload.put("acknowledgeWarnings",true);
+        payload.put("acknowledgeWarnings",true).put("operatorNote","复核过现场阀区");
+        long device=payload.required("deviceId").longValue();
+        long action=cards.getFirst().id();
+        db.update("UPDATE irrigation_device SET online=false WHERE id=?",device);
+        assertThatThrownBy(()->scenarios.with(DemoScenarioService.Scenario.FLOWERING,
+                ()->actions.approve(action,payload,request)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error->assertThat(error.getStatusCode().value()).isEqualTo(409));
+        assertThat(db.queryForObject("SELECT status FROM agent_action_audit WHERE id=?",String.class,action))
+                .isEqualTo("PENDING");
+        db.update("UPDATE irrigation_device SET online=true WHERE id=?",device);
+        doThrow(new IllegalStateException("学习服务不可用")).when(memories).learnFromEdit(field);
         var task=scenarios.with(DemoScenarioService.Scenario.FLOWERING,
                 ()->actions.approve(cards.getFirst().id(),payload,request));
         assertThat(task.path("status").asText()).as(task.toString()).isEqualTo("EXECUTED");
         assertThat(task.path("linkedEntityType").asText()).isEqualTo("IRRIGATION_TASK");
+        verify(memories).learnFromEdit(field);
         assertThat(db.queryForObject("SELECT is_simulated FROM irrigation_task WHERE id=?",Boolean.class,
                 task.required("linkedEntityId").longValue())).isTrue();
     }

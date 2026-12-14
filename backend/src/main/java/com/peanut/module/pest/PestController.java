@@ -31,24 +31,26 @@ class PestController {
     private final JdbcClient jdbc;
     private final PestDatasetExporter dataset;
     private final PestPriorityService priorities;
+    private final com.peanut.module.auth.AuthService auth;
 
     record Snapshot(long fieldId, long deviceId, String demoSample) {}
 
     record Demo(long fieldId, String demoSample, boolean placeOnField) {}
 
-    PestController(PestScanService scans, PestWorkbench workbench, JdbcClient jdbc, PestDatasetExporter dataset, PestPriorityService priorities) {
+    PestController(PestScanService scans, PestWorkbench workbench, JdbcClient jdbc, PestDatasetExporter dataset, PestPriorityService priorities, com.peanut.module.auth.AuthService auth) {
         this.scans = scans;
         this.workbench = workbench;
         this.jdbc = jdbc;
         this.dataset = dataset;
         this.priorities = priorities;
+        this.auth = auth;
     }
 
     @GetMapping("/dataset/export")
     ResponseEntity<StreamingResponseBody> export(HttpServletRequest request,
             @RequestParam(defaultValue = "false") boolean includeSimulated) {
         var user = AuthHttp.user(request);
-        if (user == null || !"ADMIN".equals(user.role())) {
+        if (auth.enabled() && (user == null || !"ADMIN".equals(user.role()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅管理员可导出训练数据");
         }
         var fields = AuthHttp.fields(request);

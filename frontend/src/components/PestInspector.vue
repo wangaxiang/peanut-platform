@@ -1,4 +1,5 @@
 <script setup>
+import { withDecodedBlob } from '../api/blobError'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { View, Hide, ChatDotRound, EditPen, DocumentChecked } from '@element-plus/icons-vue'
 import PestEvidence from './PestEvidence.vue'
@@ -41,9 +42,10 @@ async function toggleHeat() {
     const png = await getPestHeatmap(record.value.id, request.signal)
     if (!request.signal.aborted) heatUrl.value = URL.createObjectURL(png)
   } catch (error) {
+    const decoded = await withDecodedBlob(error)
     if (!request.signal.aborted) {
       heatVisible.value = false
-      heatError.value = pestError(error, '暂时无法生成关注热力图')
+      heatError.value = pestError(decoded ?? {}, decoded?.message || '暂时无法生成关注热力图')
     }
   } finally {
     if (heatRequest === request) heatRequest = undefined

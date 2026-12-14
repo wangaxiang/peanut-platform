@@ -209,16 +209,20 @@ async function rename(doc) {
 }
 
 async function removeWhole(doc) {
-  const confirmed = await ElMessageBox.confirm(`删除「${doc.title}」及其包含的 ${doc.chunkCount} 个切片？`,
-    '删除整篇文档', { type: 'warning', confirmButtonText: '删除文档与切片', cancelButtonText: '取消' })
-    .then(() => true, () => false)
-  if (!confirmed) return
+  if (deleting.value) return
+  deleting.value=true
   try {
+    const confirmed = await ElMessageBox.confirm(`删除「${doc.title}」及其包含的 ${doc.chunkCount} 个切片？`,
+      '删除整篇文档', { type: 'warning', confirmButtonText: '删除文档与切片', cancelButtonText: '取消' })
+      .then(() => true, () => false)
+    if (!confirmed) return
     await deleteDocument(doc.id, adminToken.value)
     notice('文档及其切片已删除')
     await load(documents.value.length === 1 && page.value > 0 ? page.value - 1 : page.value)
   } catch (failure) {
     error.value = failure.response?.data?.msg || '无法删除文档。'
+  } finally {
+    deleting.value=false
   }
 }
 
@@ -325,7 +329,7 @@ function imported({ written, skipped }) {
                 @change="checkDocument(doc.id,$event)" /></td>
               <td><div class="document-identity">
                 <span class="document-icon"><el-icon><component :is="formatIcons[doc.format] || Document" /></el-icon></span>
-                <span class="document-name"><strong :title="doc.title">{{ doc.title }}</strong><small>{{ { legacy: '历史资料', manual: '手动录入', url: '网页' }[doc.format] || doc.format.toUpperCase() }}</small></span>
+                <span class="document-name"><strong :title="doc.title">{{ doc.title }}</strong><small>{{ { legacy: '历史资料', manual: '手动录入', url: '网页' }[doc.format] || doc.format?.toUpperCase() || '—' }}</small></span>
                 <ElTag v-if="!doc.enabled" type="info">已停用</ElTag>
               </div></td>
               <td>{{ doc.chunkCount }}</td>

@@ -5,7 +5,7 @@ export function replaceHashParams(changes) {
     if (value == null) params.delete(key)
     else params.set(key, value)
   }
-  const hash = path + (params.size ? '?' + params : '')
+  const hash = (path || '#/fields') + (params.size ? '?' + params : '')
   if (hash === location.hash) return
   const oldURL = location.href
   history.replaceState(history.state, '', location.pathname + location.search + hash)

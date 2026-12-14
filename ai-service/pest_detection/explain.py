@@ -12,7 +12,12 @@ def eigen_cam(model, image):
 
     network = model.model
     parameter = next(network.parameters())
-    prepared = LetterBox(new_shape=(640, 640), auto=False)(image=np.asarray(image))
+    aspect = min(640 / image.width, 640 / image.height)
+    width, height = round(image.width * aspect), round(image.height * aspect)
+    w, h = max(1, width), max(1, height)
+    # LetterBox also rounds the dimensions before its internal resize.
+    source = image if width and height else image.resize((w, h))
+    prepared = LetterBox(new_shape=(640, 640), auto=False)(image=np.asarray(source))
     tensor = torch.as_tensor(np.ascontiguousarray(prepared.transpose(2, 0, 1)),
                              device=parameter.device, dtype=parameter.dtype).unsqueeze(0) / 255
     activation = []
@@ -32,8 +37,6 @@ def eigen_cam(model, image):
     if abs(response.min()) > response.max():
         response = -response
     response = cv2.resize(np.maximum(response, 0), (640, 640))
-    aspect = min(640/image.width, 640/image.height)
-    w, h = round(image.width*aspect), round(image.height*aspect)
     x, y = round((640-w)/2-.1), round((640-h)/2-.1)
     return response[y:y+h, x:x+w]
 
@@ -49,13 +52,16 @@ def saliency(image, boxes, size):
     for item in boxes:
         x1, y1, x2, y2 = item["bbox"]
         x1, y1, x2, y2 = int(x1*sx), int(y1*sy), int(np.ceil(x2*sx)), int(np.ceil(y2*sy))
-        h, w = y2-y1, x2-x1
-        if h <= 0 or w <= 0:
+        x1, x2 = (max(0, min(x, size[0])) for x in (x1, x2))
+        y1, y2 = (max(0, min(y, size[1])) for y in (y1, y2))
+        if x2 <= x1 or y2 <= y1:
             continue
-        window = np.outer(np.hanning(h+2)[1:-1], np.hanning(w+2)[1:-1])
         region = np.s_[y1:y2, x1:x2]
+        target = response[region]
+        h, w = target.shape
+        window = np.outer(np.hanning(h+2)[1:-1], np.hanning(w+2)[1:-1])
         local = (.25 + np.minimum((texture[region] + color[region])/55, 1)) * window * item["confidence"]
-        np.maximum(response[region], local, out=response[region])
+        np.maximum(target, local, out=target)
     return response
 
 

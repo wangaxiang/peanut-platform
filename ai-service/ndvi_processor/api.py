@@ -53,7 +53,7 @@ def create_demo(request: DemoRequest):
             raise ValueError("Invalid field bounds")
         size = 160
         transform = from_bounds(west, south, east, north, size, size)
-        inside = geometry_mask([geometry], (size, size), transform, invert=True)
+        inside = geometry_mask([geometry], (size, size), transform, invert=True, all_touched=True)
     except (TypeError, ValueError, RasterioError) as exc:
         raise HTTPException(422, "Invalid field geometry") from exc
     y, x = np.mgrid[0:size, 0:size] / size
@@ -89,8 +89,13 @@ def process(request: ProcessRequest):
 
 @router.get("/metadata")
 def metadata(path: str):
-    with rasterio.open(image_path(path, generated=True), driver="GTiff") as source:
-        bounds = transform_bounds(source.crs, "EPSG:4326", *source.bounds)
+    try:
+        with rasterio.open(image_path(path, generated=True), driver="GTiff") as source:
+            if not source.crs:
+                raise ValueError("Missing raster CRS")
+            bounds = transform_bounds(source.crs, "EPSG:4326", *source.bounds)
+    except (RasterioError, ValueError) as exc:
+        raise HTTPException(422, "Invalid NDVI raster metadata") from exc
     return {"bounds": bounds}
 
 
@@ -101,10 +106,13 @@ def tile(z: int, x: int, y: int, path: str):
     width = 2 * WEB_MERCATOR_EDGE / (2**z)
     left, top = -WEB_MERCATOR_EDGE + x * width, WEB_MERCATOR_EDGE - y * width
     values = np.full((TILE_SIZE, TILE_SIZE), NODATA, dtype=np.float32)
-    with rasterio.open(image_path(path, generated=True), driver="GTiff") as source:
-        reproject(rasterio.band(source, 1), values, dst_crs="EPSG:3857", dst_nodata=NODATA,
-                  dst_transform=from_bounds(left, top - width, left + width, top, TILE_SIZE, TILE_SIZE),
-                  resampling=Resampling.nearest)
+    try:
+        with rasterio.open(image_path(path, generated=True), driver="GTiff") as source:
+            reproject(rasterio.band(source, 1), values, dst_crs="EPSG:3857", dst_nodata=NODATA,
+                      dst_transform=from_bounds(left, top - width, left + width, top, TILE_SIZE, TILE_SIZE),
+                      resampling=Resampling.nearest)
+    except (RasterioError, ValueError) as exc:
+        raise HTTPException(422, "Unable to render NDVI raster tile") from exc
     rgba = np.zeros((TILE_SIZE, TILE_SIZE, 4), dtype=np.uint8)
     valid = values != NODATA
     rgba[valid & (values < 0.3)] = (220, 58, 53, 235)

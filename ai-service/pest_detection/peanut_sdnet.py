@@ -29,6 +29,9 @@ class SPDConv(nn.Module):
         self.conv = Conv(c1 * 4, c2, k=k, s=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        height, width = x.shape[-2:]
+        if height % 2 or width % 2:
+            x = torch.nn.functional.pad(x, (0, width % 2, 0, height % 2), mode="replicate")
         return self.conv(
             torch.cat(
                 (
@@ -175,6 +178,10 @@ def _proxy_parse_model(d: dict, ch: list[int], verbose: bool = True):
 
 def _infer_layer_out_channels(layer: nn.Module, prev_ch: list[int], initial_ch: int) -> int:
     f = getattr(layer, "f", -1)
+    if isinstance(layer, nn.Sequential) and len(layer):
+        return _infer_layer_out_channels(layer[-1], prev_ch, initial_ch)
+    if isinstance(layer, nn.Conv2d):
+        return layer.out_channels
     if hasattr(layer, "conv") and isinstance(layer.conv, nn.Conv2d):
         return layer.conv.out_channels
     if hasattr(layer, "cv2") and hasattr(layer.cv2, "conv") and isinstance(layer.cv2.conv, nn.Conv2d):

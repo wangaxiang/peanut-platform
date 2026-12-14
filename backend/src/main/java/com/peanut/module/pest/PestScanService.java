@@ -263,7 +263,13 @@ public class PestScanService {
     }
 
     private static int band(String value, int standard) {
-        return value == null ? standard : Integer.parseInt(value);
+        if (value == null) return standard;
+        try {
+            int band = Integer.parseInt(value.strip());
+            return band > 0 ? band : standard;
+        } catch (NumberFormatException invalid) {
+            return standard;
+        }
     }
 
     private long scanFlight(Flight flight) throws IOException {

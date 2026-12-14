@@ -4,8 +4,12 @@ const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
 })
 
 export function tableTime(value, now = new Date()) {
-  const parts = shanghaiClock.formatToParts(new Date(value))
+  if (value == null) return '—'
+  const date = new Date(value)
+  const current = new Date(now)
+  if (!Number.isFinite(date.getTime()) || !Number.isFinite(current.getTime())) return '—'
+  const parts = shanghaiClock.formatToParts(date)
   const { year, month, day, hour, minute } = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
-  const currentYear = shanghaiClock.formatToParts(now).find(({ type }) => type === 'year').value
+  const currentYear = shanghaiClock.formatToParts(current).find(({ type }) => type === 'year').value
   return (year === currentYear ? '' : year + '/') + month + '/' + day + ' ' + hour + ':' + minute
 }

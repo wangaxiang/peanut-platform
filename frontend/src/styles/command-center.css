@@ -43,6 +43,7 @@
   flex:1; min-height:0; grid-template-rows:auto minmax(0,1fr); align-content:stretch;
 }
 .bp-grid:is(.is-map,.is-chat) { min-height:0; overflow:hidden; }
+.bp-grid.is-map { container: map / inline-size; }
 .bp-grid > .monitor-page, .bp-grid > .knowledge-workspace { width: min(100%, 1510px); margin-inline: auto; }
 .command-map { height:100%; min-height:0; overflow:hidden; color:var(--command-ink); }
 .command-map .map-workspace { height: 100%; }
@@ -115,11 +116,14 @@
 }
 .command-map .detail-header, .command-map .detail-body { padding: 14px; }
 .command-map .map-bottom-stack {
-  position:absolute; z-index:4; left:16px; bottom:20px;
+  position:absolute; z-index:4; left:16px; bottom:78px;
   display:flex; flex-direction:column; align-items:flex-start; gap:6px;
   max-width:min(420px,calc(100% - 92px)); pointer-events:none;
 }
 .command-map .map-bottom-stack > * { position:static; transform:none; max-width:100%; pointer-events:auto; }
+@container map (min-width: 1400px) {
+  .command-map .map-bottom-stack { bottom:20px; }
+}
 .command-map .map-caption, .command-map .map-key {
   background: var(--command-frost); color: var(--command-ink);
   border: 1px solid var(--command-line); border-radius: 99px;
@@ -129,6 +133,9 @@
 .command-map .map-notice.map-error button { color:inherit; }
 .command-map .field-device-tools { width:max-content; border-radius:8px; }
 .command-map .maplibregl-ctrl-bottom-right { bottom: 14px; right: 16px; display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+@media (min-width:761px) and (max-width:1380px) {
+  .command-map .maplibregl-ctrl-bottom-right { bottom:84px; }
+}
 .command-map .maplibregl-ctrl-bottom-right .maplibregl-ctrl { margin: 0; }
 .command-map .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
   border-radius:11px; overflow:hidden; border:1px solid rgba(21,94,66,.16);
@@ -181,7 +188,7 @@
 .command-map.is-dark :is(.field-live-links a,.field-live-links button,.field-story-button,.memory-pill,.field-device-tools button,.field-device-tools > span) {
   color:#d7f4e0; background:#204836; border-color:var(--command-line);
 }
-.command-map.is-dark :is(.field-alert-card a,.field-device-popup a,.pest-map-popup a,.text-button) { color:#a9edbf; }
+.command-map.is-dark :is(.field-alert-card a,.field-device-popup a,.field-prescription-popup a,.pest-map-popup a,.text-button) { color:#a9edbf; }
 .command-map.is-dark .timeline-icon { color:#cfeeda; background:#26523a; }
 .command-map.is-dark .timeline-icon.fertilize { color:#ffe5a6; background:#4c3d20; }
 .command-map.is-dark .timeline-icon.irrigate { color:#c5e9ff; background:#244b5e; }

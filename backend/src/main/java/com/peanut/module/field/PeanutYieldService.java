@@ -60,9 +60,9 @@ public class PeanutYieldService {
 
     public PeanutYieldEngine.Evaluation calibrate(long fieldId, CalibrationRequest req) {
         if (req == null || req.actualYieldKgPerMu() == null
-                || req.actualYieldKgPerMu().compareTo(BigDecimal.ZERO) <= 0
+                || req.actualYieldKgPerMu().compareTo(new BigDecimal("0.1")) < 0
                 || req.actualYieldKgPerMu().compareTo(new BigDecimal("2000")) > 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "实收干果亩产须为 0–2000 kg/亩之间的正数");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "实收干果亩产须在 0.1–2000 kg/亩之间");
         }
         LocalDate date = req.harvestDate() != null ? req.harvestDate() : LocalDate.now(clock);
         if (date.isAfter(LocalDate.now(clock).plusDays(7))) {
@@ -74,7 +74,8 @@ public class PeanutYieldService {
         BigDecimal errorPct = actual.subtract(predicted)
                 .divide(actual, 4, RoundingMode.HALF_UP)
                 .movePointRight(2)
-                .setScale(2, RoundingMode.HALF_UP);
+                .setScale(2, RoundingMode.HALF_UP)
+                .max(new BigDecimal("-999.99")).min(new BigDecimal("999.99"));
         String notes = req.notes() == null ? null : req.notes().trim();
         if (notes != null && notes.length() > 240) notes = notes.substring(0, 240);
 

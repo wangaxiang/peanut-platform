@@ -37,7 +37,7 @@ class AgentController {
         var scope = AuthHttp.fields(request);
         var snapshot = scenarios.snapshot();
         return streams.open(emit -> scenarios.with(snapshot,() -> {
-            agent.stream(chat,session,AgentRepository.owner(user),emit,scope);
+            agent.streamForUser(chat,session,user,emit,scope);
             return null;
         }));
     }

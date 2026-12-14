@@ -40,7 +40,7 @@ public interface FieldRepository extends JpaRepository<Field, Long> {
 
     @Query(value = """
             SELECT (SELECT count(*) FROM patrol_device WHERE field_id = :id)
-                 + (SELECT count(*) FROM irrigation_device WHERE field_id = :id)
+                 + (SELECT count(*) FROM irrigation_device WHERE field_id = :id AND status <> 'retired')
             """, nativeQuery = true)
     long countBoundDevices(@Param("id") long id);
 

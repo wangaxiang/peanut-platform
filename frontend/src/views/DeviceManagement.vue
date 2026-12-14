@@ -1,4 +1,5 @@
 <script setup>
+import { decodeBlobError } from '../api/blobError'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElCheckbox, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElMessageBox } from 'element-plus'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
@@ -119,7 +120,7 @@ async function exportCsv() {
     const anchor=document.createElement('a')
     anchor.href=url;anchor.download='patrol-devices.csv';anchor.click()
     setTimeout(()=>URL.revokeObjectURL(url),1000)
-  }catch(e){ElMessage.error(requestMessage(e,'导出失败'))}
+  }catch(e){ElMessage.error(await decodeBlobError(e,'导出失败'))}
   finally{busy.value=false}
 }
 async function batch(group) {

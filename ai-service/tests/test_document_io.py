@@ -1,10 +1,56 @@
+import asyncio
 import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+from fastapi import HTTPException, Request
+from PIL import Image
+from starlette.requests import ClientDisconnect
+
+from rag import document_io
 from rag.document_io import extract, fetch_html, needs_ocr, public_origin
+
+
+@pytest.fixture
+def ocr_staging(tmp_path, monkeypatch):
+    make_staging = tempfile.TemporaryDirectory
+    monkeypatch.setattr(document_io.tempfile, "TemporaryDirectory", lambda prefix: make_staging(prefix=prefix, dir=tmp_path))
+    return tmp_path
+
+
+@pytest.mark.parametrize("error", [Image.DecompressionBombError, ZeroDivisionError])
+def test_extract_cleans_staging_on_invalid_document(ocr_staging, monkeypatch, error):
+    async def receive():
+        return {"type": "http.request", "body": b"document", "more_body": False}
+
+    def fail(*args):
+        raise error()
+
+    monkeypatch.setattr(document_io, "extract", fail)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(document_io.extract_document("pdf", Request({"type": "http"}, receive)))
+    assert caught.value.status_code == 422
+    assert list(ocr_staging.iterdir()) == []
+
+
+@pytest.mark.parametrize("error", [ClientDisconnect, asyncio.CancelledError])
+def test_extract_cleans_staging_when_upload_stops(ocr_staging, error):
+    messages = iter([{"type": "http.request", "body": b"partial", "more_body": True}])
+
+    async def receive():
+        message = next(messages, None)
+        if message is not None:
+            return message
+        if error is ClientDisconnect:
+            return {"type": "http.disconnect"}
+        raise error()
+
+    with pytest.raises(error):
+        asyncio.run(document_io.extract_document("pdf", Request({"type": "http"}, receive)))
+    assert list(ocr_staging.iterdir()) == []
 
 
 def text_pdf(page_count):

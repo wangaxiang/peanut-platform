@@ -36,7 +36,7 @@ const patrolTabs = [
   { href: '#/patrol/missions', title: '无人机巡田', component: defineAsyncComponent(() => import('./views/PatrolMissions.vue')) },
 ]
 
-const hash = ref(window.location.hash)
+const hash = ref(window.location.hash || tabs[0].href)
 const auth = useAuthStore()
 const scenarios = useScenarioStore()
 const spatial = useAgentSpatial()
@@ -143,6 +143,9 @@ watch(() => scenarios.revision, () => {
     loadFieldChoices()
     spatial.refreshWatchdogs()
   }
+})
+watch(() => spatial.watchdogOpen, open => {
+  if (open && !scenarios.scenario) scenarios.load().catch(() => {})
 })
 watch(() => spatial.notifyWatchdog, (show, _, cleanup) => {
   if (!show) return
@@ -268,7 +271,7 @@ function compatibleRoute(value) {
   const device = /^#\/patrol\/devices\/(\d+)$/.exec(path)
   const ndvi = /^#\/patrol\/ndvi\/(\d+)$/.exec(path)
   const sensor = /^#\/sensors\/([A-Za-z0-9_-]{1,64})$/.exec(path)
-  let target = path
+  let target = path || tabs[0].href
   if (path === '#/prescriptions') {
     target = '#/operations'
   } else if (path === '#/irrigation') {

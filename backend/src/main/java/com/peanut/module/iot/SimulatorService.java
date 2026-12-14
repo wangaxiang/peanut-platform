@@ -315,7 +315,7 @@ class SimulatorService {
         var due=jdbc.sql("""
                 SELECT s.device_id FROM iot_simulator_profile s JOIN patrol_device d ON d.id=s.device_id
                   JOIN iot_device_type t ON t.code=d.device_type
-                WHERE s.simulator_status='running' AND s.next_sample_at<=now() AND d.status='active' AND t.enabled
+                WHERE s.simulator_status='running' AND (s.next_sample_at<=now() OR s.next_sample_at>now()+interval '25 days') AND d.status='active' AND t.enabled
                 ORDER BY s.next_sample_at LIMIT 50
                 """).query(Long.class).list();
         for (long id:due) {
@@ -331,13 +331,17 @@ class SimulatorService {
         telemetry.lockDevice(id);
         Profile p=profile(id,true);
         Instant now=Instant.now();
-        if (!"running".equals(p.status()) || p.nextSampleAt()==null || p.nextSampleAt().isAfter(now)) return;
+        if (!"running".equals(p.status()) || p.nextSampleAt()==null) return;
+        var tolerance=java.time.Duration.ofDays(25);
+        boolean ahead=p.nextSampleAt().isAfter(now.plus(tolerance));
+        if (!ahead && p.nextSampleAt().isAfter(now)) return;
         var device=devices.get(id);
         if (!"active".equals(device.status())) return;
         if (!allowedScenarios(device).contains(p.scenario())) {
             setRun(id,"stopped","normal",null,p.run(),p.sequence(),0);
             return;
         }
+        Instant sampled=(ahead || p.nextSampleAt().isBefore(now.minus(tolerance))) ? now : p.nextSampleAt();
         boolean offline="device_offline".equals(p.scenario());
         if (!offline) {
             Map<String,Double> samples=new LinkedHashMap<>();
@@ -346,18 +350,18 @@ class SimulatorService {
             Double capacity=enabled.stream().anyMatch(metric -> "soil_moisture_vwc_pct".equals(metric.code()))
                     ? fieldCapacity(device.fieldId()) : null;
             for (var metric:enabled) {
-                double value=value(metric,p,capacity);
+                double value=value(metric,p,capacity,sampled);
                 samples.put(metric.code(),value);
                 if (isSpike(metric.code(),p)) quality.put(metric.code(),"suspect");
             }
-            telemetry.ingestSimulated(id,new TelemetryIngestionService.Sample(p.run(),p.sequence()+1,p.nextSampleAt(),samples,quality));
+            telemetry.ingestSimulated(id,new TelemetryIngestionService.Sample(p.run(),p.sequence()+1,sampled,samples,quality));
         }
         int duration=p.config().path("durationSeconds").asInt(0);
         boolean finished=duration>0 && (p.step()+1)*p.sampleIntervalSeconds()>=duration;
         String scenario=finished && p.config().path("recoverToNormal").asBoolean()?"normal":p.scenario();
         boolean stop=finished && !p.config().path("recoverToNormal").asBoolean(false);
         advance(id,p.sequence()+(offline?0:1),finished?0:p.step()+1,scenario,
-                stop?null:now.plusSeconds(p.sampleIntervalSeconds()),offline?null:p.nextSampleAt());
+                stop?null:now.plusSeconds(p.sampleIntervalSeconds()),offline?null:sampled);
         if (stop) setRun(id,"stopped",scenario,null,p.run(),p.sequence()+(offline?0:1),0);
     }
 
@@ -390,6 +394,10 @@ class SimulatorService {
     double value(IotCatalog.Metric metric,Profile p) { return value(metric,p,null); }
 
     double value(IotCatalog.Metric metric,Profile p,Double capacity) {
+        return value(metric,p,capacity,p.nextSampleAt());
+    }
+
+    private double value(IotCatalog.Metric metric,Profile p,Double capacity,Instant sampled) {
         String key=metric.code();
         JsonNode tuning=p.config().path("metrics").path(key);
         double baseline=baseline(key,tuning,capacity);
@@ -398,7 +406,7 @@ class SimulatorService {
         double daily=tuning.path("dailyAmplitude").asDouble(0);
         long step=Math.min(10000,p.step());
         var random=new Random(p.randomSeed() ^ key.hashCode() ^ Long.rotateLeft(p.step(),29));
-        int seconds=p.nextSampleAt().atZone(LOCAL_DAY).toLocalTime().toSecondOfDay();
+        int seconds=sampled.atZone(LOCAL_DAY).toLocalTime().toSecondOfDay();
         double result=baseline+(random.nextDouble()*2-1)*noise+trend*step+daily*Math.sin(seconds*2*Math.PI/86400);
         String target=p.config().path("impactMetric").asText("");
         if (target.isBlank() || target.equals(key) || List.of("soil_dry","high_temperature","low_battery").contains(p.scenario())) {

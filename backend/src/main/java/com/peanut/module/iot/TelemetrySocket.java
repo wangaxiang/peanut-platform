@@ -104,7 +104,7 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
         var device=DEVICE.matcher(destination);
         if (!device.matches()) return false;
         if (actor.fields()==null) return true;
-        return actor.fields().contains(devices.get(Long.parseLong(device.group(1))).fieldId());
+        return actor.canAccessField(devices.get(Long.parseLong(device.group(1))).fieldId());
     }
 
     @Override public void onApplicationEvent(SessionDisconnectEvent event) {

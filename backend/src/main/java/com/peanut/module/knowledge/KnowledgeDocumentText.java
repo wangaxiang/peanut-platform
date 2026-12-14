@@ -99,13 +99,17 @@ final class KnowledgeDocumentText {
                         String title = slide.getTitle();
                         line(out, "# " + (title == null || title.isBlank() ? "第 " + (index + 1) + " 张幻灯片" : title));
                         for (var shape : slide.getShapes()) {
-                            if (shape instanceof XSLFTextShape text && !text.getText().equals(title)) line(out, text.getText());
+                            if (shape instanceof XSLFTextShape text) {
+                                String content = text.getText();
+                                if (content != null && !content.equals(title)) line(out, content);
+                            }
                         }
                         if (slide.getNotes() != null) {
                             for (var shape : slide.getNotes().getShapes()) {
                                 if (shape instanceof XSLFTextShape text &&
                                         text.getPlaceholder() == org.apache.poi.sl.usermodel.Placeholder.BODY) {
-                                    line(out, text.getText());
+                                    String content = text.getText();
+                                    if (content != null) line(out, content);
                                 }
                             }
                         }

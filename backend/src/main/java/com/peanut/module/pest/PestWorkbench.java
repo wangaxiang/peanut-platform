@@ -200,8 +200,9 @@ public class PestWorkbench {
         var current = weather.current(detection.fieldId());
         var forecast = weather.daily(detection.fieldId(), field.currentGrowthStage(), null).days();
         boolean rainToday = atLeast(spray.forecastRainMm(), 1) || atLeast(spray.rainProbabilityPct(), 60);
-        boolean rainTomorrow = !forecast.isEmpty() && (atLeast(forecast.getFirst().precipitationMm(), 1)
-                || atLeast(forecast.getFirst().precipitationProbabilityPct(), 60));
+        var tomorrow = LocalDate.now(clock.withZone(ZoneId.of("Asia/Shanghai"))).plusDays(1);
+        boolean rainTomorrow = forecast.stream().filter(day -> tomorrow.equals(day.date()))
+                .anyMatch(day -> atLeast(day.precipitationMm(), 1) || atLeast(day.precipitationProbabilityPct(), 60));
         Double maxConfidence = null;
         for (JsonNode box : detection.detections()) {
             JsonNode value = box.path("confidence");

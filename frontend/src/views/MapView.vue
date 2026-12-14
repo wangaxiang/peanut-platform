@@ -268,11 +268,15 @@ watch([() => scenarios.revision, () => fields.mapRows, () => spatial.contextRevi
     }
   },{immediate:true})
 async function consult(item) {
-  const field = fields.mapRows.find(row=>row.id===item.fieldId) ?? await getField(item.fieldId)
-  await selectField(field)
-  if (selected.value?.id!==item.fieldId) return
-  spatial.pendingPrompt={message:item.suggestedPrompt}
-  emit('consult')
+  try {
+    const field = fields.mapRows.find(row=>row.id===item.fieldId) ?? await getField(item.fieldId)
+    await selectField(field)
+    if (selected.value?.id!==item.fieldId) return
+    spatial.pendingPrompt={message:item.suggestedPrompt}
+    emit('consult')
+  } catch (error) {
+    ElMessage.error(message(error,'无法读取地块，请重试。'))
+  }
 }
 const note = ref(null)
 watch([mapReady, () => spatial.priorityPins, () => fields.mapRows, drawing, fieldForm],

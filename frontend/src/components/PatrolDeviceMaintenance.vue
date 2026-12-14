@@ -47,6 +47,7 @@ function start(record=null) {
 }
 
 async function save() {
+  if (saving.value) return
   if (!form.description.trim()) {
     formError.value = '请填写维护内容'
     return

@@ -2,6 +2,7 @@ import base64
 import json
 from typing import Annotated, Literal
 from io import BytesIO
+import struct
 from datetime import datetime
 import os
 from pathlib import Path
@@ -21,15 +22,23 @@ from pyproj import Geod
 from .catalog import LABEL_MAP, SAMPLES
 from .demo import specimen
 from .metrics import read_history, read_metrics
-from .engine import MODEL_LOCK, LOG, load_model, load_onnx, onnx_path, predict, select_engine
+from .engine import LOG, MODEL_LOCK, load_model, onnx_path, predict, prefer_onnx, select_engine
 from . import explain, slicing, video
 from .agronomic_fusion import router as fusion_router
 from .stress import match_detections, stress_zones
+
+try:
+    from pi_heif import register_heif_opener
+except ImportError:
+    pass
+else:
+    register_heif_opener()
 
 router = APIRouter(prefix="/pest", tags=["Pest"])
 router.include_router(fusion_router)
 SlicingMode = Literal["auto", "standard", "fixed_sahi", "adaptive"]
 MAX_PIXELS = 32_000_000
+MAX_DECODE_PIXELS = 100_000_000
 
 
 def model_path():
@@ -47,11 +56,11 @@ def model_status():
         weight_size = path.stat().st_size if path.is_file() else None
     except OSError:
         weight_size = None
-    configured = weight_size is not None
+    artifact = onnx_path(path) if prefer_onnx() else None
+    configured = weight_size is not None or artifact is not None
     ready = False
     error = "MODEL_NOT_CONFIGURED"
     engine, onnx_ready = None, False
-    artifact = onnx_path(path) if configured else None
     if configured:
         try:
             with MODEL_LOCK:
@@ -59,15 +68,9 @@ def model_status():
             ready, error = True, None
         except Exception:
             error = "MODEL_INVALID"
-        if artifact:
-            try:
-                with MODEL_LOCK:
-                    load_onnx(artifact, artifact.stat().st_mtime_ns)
-                onnx_ready = True
-            except Exception:
-                LOG.debug("ONNX availability check failed", exc_info=True)
+        onnx_ready = engine == "onnxruntime"
     return dict(ready=ready, configured=configured, error=error, demoMode=demo_enabled(), labels=list(LABEL_MAP.values()),
-                weightFileSizeMb=round(weight_size / 1024**2, 4) if configured else None,
+                weightFileSizeMb=round(weight_size / 1024**2, 4) if weight_size is not None else None,
                 engine=engine, onnxReady=onnx_ready, history=read_history(path),
                 onnxFileSizeMb=file_size(path.with_suffix(".onnx")),
                 metrics=read_metrics(path), classMapping=[dict(id=i, name=label["name"]) for i, label in LABEL_MAP.items()],
@@ -89,7 +92,7 @@ def file_size(path):
 
 def require_weights():
     path = model_path()
-    if not path.is_file():
+    if not path.is_file() and not (prefer_onnx() and onnx_path(path)):
         raise HTTPException(503, detail={"code": "MODEL_NOT_CONFIGURED", "message": "Peanut weights are missing"})
     return path
 
@@ -206,14 +209,32 @@ def detect(file: UploadFile | None = File(None), demo_sample: str | None = Form(
 def read_image(file):
     try:
         with Image.open(file.file) as source:
-            formats = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
-            if source.format not in formats or source.width * source.height > MAX_PIXELS:
+            formats = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "HEIF": "jpg", "BMP": "jpg"}
+            pixels = source.width * source.height
+            if source.format not in formats or pixels > MAX_DECODE_PIXELS:
                 raise HTTPException(422, "Unsupported image type or dimensions")
             location = gps(source)
             image_format = formats[source.format]
             captured_at = exif_capture_time(source)
-            image = ImageOps.exif_transpose(source).convert("RGB")
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+            size = None
+            if pixels > MAX_PIXELS:
+                scale = (MAX_PIXELS / pixels) ** 0.5
+                width, height = max(1, int(source.width * scale)), max(1, int(source.height * scale))
+                size = (min(width, MAX_PIXELS // height), height) if width >= height else (
+                    width, min(height, MAX_PIXELS // width))
+                source.draft(source.mode, size)
+            is_16bit_png = source.format == "PNG" and (source.mode.startswith("I;16") or source.mode == "I")
+            if is_16bit_png:
+                # Pillow clips I;16 values when converting directly to RGB.
+                image = Image.fromarray((np.asarray(source, dtype=np.uint16) >> 8).astype(np.uint8))
+                image.info = source.info.copy()
+            else:
+                image = source
+            if size is not None:
+                image.thumbnail(size, Image.Resampling.LANCZOS)
+            image = ImageOps.exif_transpose(image).convert("RGB")
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, ValueError,
+            SyntaxError, EOFError, struct.error) as exc:
         raise HTTPException(422, "Invalid image") from exc
     return image, location, image_format, captured_at
 

@@ -8,7 +8,7 @@ const maintenance=computed(()=>{
   if(row.status!=='active'||!(row.maintenanceIntervalDays>0)||!row.nextMaintenanceAt) return null
   const remaining=Date.parse(row.nextMaintenanceAt)-Date.now()
   if(!Number.isFinite(remaining)) return null
-  if(remaining<=0) return {label:`定检逾期 · 超${Math.ceil(-remaining/86400000)}天`,tone:'danger'}
+  if(remaining<=0) return {label:`定检逾期 · 超${Math.max(1,Math.ceil(-remaining/86400000))}天`,tone:'danger'}
   if(remaining<=7*86400000) return {label:`定检临期 · 剩${Math.ceil(remaining/86400000)}天`,tone:'warning'}
   return props.showScheduled ? {label:`剩 ${Math.ceil(remaining/86400000)} 天`,tone:'success'} : null
 })

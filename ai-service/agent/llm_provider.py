@@ -9,6 +9,11 @@ import httpx
 import ollama
 
 
+LOG = logging.getLogger(__name__)
+DEFAULT_OLLAMA_HOST = "http://ollama:11434"
+DEFAULT_OLLAMA_MODEL = "qwen2.5:3b"
+
+
 @dataclass
 class Settings:
     provider: str
@@ -21,11 +26,14 @@ class Settings:
 
     @classmethod
     def load(cls):
+        provider = os.getenv("LLM_PROVIDER", "auto").strip().lower()
+        if provider not in {"auto", "openai_compat", "ollama"}:
+            LOG.warning("Invalid LLM_PROVIDER; using local Ollama fallback")
         return cls(
-            os.getenv("LLM_PROVIDER", "auto"), os.getenv("LLM_API_BASE", "https://api.deepseek.com/v1").rstrip("/"),
+            provider, os.getenv("LLM_API_BASE", "https://api.deepseek.com/v1").rstrip("/"),
             os.getenv("LLM_API_KEY", "").strip(), os.getenv("LLM_MODEL", "deepseek-chat"),
-            float(os.getenv("LLM_TIMEOUT_SECONDS", "25")), os.getenv("OLLAMA_HOST", "http://ollama:11434"),
-            os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+            float(os.getenv("LLM_TIMEOUT_SECONDS", "25")), os.getenv("OLLAMA_HOST", DEFAULT_OLLAMA_HOST),
+            os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL),
         )
 
     @property
@@ -39,23 +47,29 @@ def cloud_stream(config, messages):
                       json={"model": config.model, "messages": messages, "stream": True},
                       timeout=config.timeout) as response:
         response.raise_for_status()
-        stopped = False
+        saw_content = finished = False
         for line in response.iter_lines():
             if not line.startswith("data:"):
                 continue
             data = line[5:].strip()
+            if not data:
+                continue
             if data == "[DONE]":
-                return
-            for choice in json.loads(data)["choices"][:1]:
+                finished = True
+                break
+            for choice in (json.loads(data).get("choices") or [])[:1]:
                 reason = choice.get("finish_reason")
-                if reason and reason != "stop":
+                if reason and reason not in ("stop", "length"):
                     raise ValueError("Incomplete cloud answer")
-                stopped |= reason == "stop"
-                content = choice["delta"].get("content")
-                if content:
+                finished |= reason in ("stop", "length")
+                content = (choice.get("delta") or {}).get("content")
+                if isinstance(content, str) and content:
+                    saw_content |= bool(content.strip())
                     yield content
-        if not stopped:
-            raise ValueError("Cloud stream closed before completion")
+            if finished and saw_content:
+                return
+        if not (finished and saw_content):
+            raise ValueError("Cloud stream closed before completing a nonempty answer")
 
 
 def local_stream(config, messages):
@@ -96,9 +110,12 @@ def status(config):
     try:
         response = httpx.get(config.host.rstrip("/") + "/api/tags", timeout=min(2, config.timeout))
         response.raise_for_status()
-        names = {entry["name"] for entry in response.json()["models"]}
-        available = config.local_model in names or config.local_model + ":latest" in names
+        payload = response.json()
         reachable = True
+        models = payload.get("models") if isinstance(payload, dict) else None
+        names = {entry["name"] for entry in (models or [])
+                 if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
+        available = config.local_model in names or config.local_model + ":latest" in names
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         pass
     if config.use_cloud:

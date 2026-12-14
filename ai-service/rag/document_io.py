@@ -1,21 +1,21 @@
+import asyncio
 import ipaddress
 import json
 import re
 import socket
 import tempfile
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, suppress
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from urllib.parse import urljoin, urlsplit
 
 import urllib3
+from PIL import Image
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
-from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
 MAX_UPLOAD = 100 * 1024 * 1024
@@ -106,12 +106,36 @@ def extract(source: Path, destination: Path, file_format: str):
                         output.write(line + "\n")
 
 
+class OCRFileResponse(FileResponse):
+    def __init__(self, path, staging):
+        super().__init__(path, media_type="text/plain; charset=utf-8")
+        self.staging = staging
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.staging.cleanup()
+
+
+async def staging_io(function, *args):
+    # Wait for an in-flight file operation before cleaning its directory on cancellation.
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await task
+        raise
+
+
 @router.post("/documents/extract")
 async def extract_document(file_format: str, request: Request):
     if file_format not in IMAGE_FORMATS | {"pdf"}:
         raise HTTPException(400, "不支持的 OCR 文件格式")
     staging = tempfile.TemporaryDirectory(prefix="peanut-ocr-")
     source, output = Path(staging.name) / "input", Path(staging.name) / "text"
+    response = None
     try:
         size = 0
         with source.open("wb") as stream:
@@ -119,18 +143,17 @@ async def extract_document(file_format: str, request: Request):
                 size += len(data)
                 if size > MAX_UPLOAD:
                     raise HTTPException(413, "文件超过 100 MB")
-                stream.write(data)
-        await run_in_threadpool(extract, source, output, file_format)
+                await staging_io(stream.write, data)
+        await staging_io(extract, source, output, file_format)
         if not output.stat().st_size:
             raise HTTPException(422, "文件中未识别到文字")
-        return FileResponse(output, media_type="text/plain; charset=utf-8",
-                            background=BackgroundTask(staging.cleanup))
-    except HTTPException:
-        staging.cleanup()
-        raise
-    except (OSError, ValueError, RuntimeError) as error:
-        staging.cleanup()
+        response = OCRFileResponse(output, staging)
+        return response
+    except (OSError, ValueError, RuntimeError, Image.DecompressionBombError, ZeroDivisionError) as error:
         raise HTTPException(422, "无法提取 PDF 或图片文字，请检查密码与文件完整性") from error
+    finally:
+        if response is None:
+            staging.cleanup()
 
 
 class WebURL(BaseModel):

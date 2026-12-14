@@ -1,10 +1,13 @@
 package com.peanut.module.knowledge;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.NoSuchFileException;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import com.peanut.module.field.Agronomy;
+import com.peanut.module.field.DemoScenarioService;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
@@ -30,9 +33,10 @@ class GrowthReportService {
     private final ZoneId zone;
     private final Clock clock;
     private final FieldWeather weather;
+    private final DemoScenarioService scenarios;
 
     GrowthReportService(NamedParameterJdbcTemplate jdbc, FieldService fields, GrowthReportSensors sensors,
-            GrowthReportRenderer renderer, GrowthReportStorage storage, Clock clock, FieldWeather weather,
+            GrowthReportRenderer renderer, GrowthReportStorage storage, Clock clock, FieldWeather weather, DemoScenarioService scenarios,
             @Value("${growth-report.zone}") String zone) {
         this.jdbc = jdbc;
         this.fields = fields;
@@ -41,6 +45,7 @@ class GrowthReportService {
         this.storage = storage;
         this.clock = clock;
         this.weather = weather;
+        this.scenarios = scenarios;
         this.zone = ZoneId.of(zone);
     }
 
@@ -56,6 +61,20 @@ class GrowthReportService {
     }
 
     Report generate(long fieldId, LocalDate date) throws IOException {
+        try {
+            return scenarios.live(() -> {
+                try {
+                    return generateLive(fieldId,date);
+                } catch (IOException error) {
+                    throw new UncheckedIOException(error);
+                }
+            });
+        } catch (UncheckedIOException error) {
+            throw error.getCause();
+        }
+    }
+
+    private Report generateLive(long fieldId, LocalDate date) throws IOException {
         FieldVO field = fields.get(fieldId);
         LocalDate start = date.minusDays(6);
         var from = start.atStartOfDay(zone).toInstant();
@@ -136,7 +155,7 @@ class GrowthReportService {
                     SELECT storage_key FROM growth_report WHERE field_id = :fieldId AND report_date = :date
                     """, Map.of("fieldId", fieldId, "date", date), String.class);
             return storage.read(key);
-        } catch (EmptyResultDataAccessException error) {
+        } catch (EmptyResultDataAccessException | NoSuchFileException error) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "生长报告不存在");
         }
     }

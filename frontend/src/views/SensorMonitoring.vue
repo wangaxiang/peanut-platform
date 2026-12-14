@@ -1,4 +1,5 @@
 <script setup>
+import { decodeBlobError } from '../api/blobError'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useStompClient } from '../composables/useStompClient'
 import { ElCheckbox, ElEmpty, ElMessage, ElSkeleton, ElTable, ElTableColumn, ElTag } from 'element-plus'
@@ -252,7 +253,7 @@ async function download() {
     link.href=url;link.download='telemetry.csv';link.click()
     setTimeout(()=>URL.revokeObjectURL(url),1000)
     ElMessage.success('已导出 CSV')
-  } catch(error) { ElMessage.error(requestMessage(error,'导出失败')) }
+  } catch(error) { ElMessage.error(await decodeBlobError(error,'导出失败')) }
 }
 watch(()=>props.fieldId,(id,previous)=>{
   samples.value=[]

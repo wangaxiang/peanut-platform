@@ -174,7 +174,11 @@ def _pick_spatially_balanced(scored_tiles, budget):
 
 def scan(image, predict, mode, thresholds, priority=()):
     mode = ("adaptive" if max(image.size) > 1280 else "standard") if mode == "auto" else mode
-    full_candidates = list(predict(image))
+    full_candidates = []
+    for cls, score, box in predict(image):
+        box = clamp_box(box, *image.size)
+        if box[2] > box[0] and box[3] > box[1]:
+            full_candidates.append((cls, score, box))
     candidates = list(full_candidates)
     count = 1
     if mode == "standard":
@@ -251,12 +255,19 @@ def scan(image, predict, mode, thresholds, priority=()):
             continue
         crop = image.crop(tile)
         for cls, score, box in predict(crop):
-            mapped = [box[0] + x1, box[1] + y1, box[2] + x1, box[3] + y1]
+            box = clamp_box(box, crop.width, crop.height)
+            mapped = clamp_box([box[0] + x1, box[1] + y1, box[2] + x1, box[3] + y1], *image.size)
+            if mapped[2] <= mapped[0] or mapped[3] <= mapped[1]:
+                continue
             if _is_clipped_fragment(mapped, tile, image.size, full_candidates, cls):
                 continue
             candidates.append((cls, score, mapped))
         count += 1
     return merge(candidates), count, mode
+
+
+def clamp_box(box, width, height):
+    return [min(limit, max(0, value)) for value, limit in zip(box, (width, height, width, height), strict=True)]
 
 
 def image_phash(image):

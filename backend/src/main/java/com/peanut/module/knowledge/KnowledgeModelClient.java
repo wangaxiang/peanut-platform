@@ -134,7 +134,15 @@ public class KnowledgeModelClient {
     }
 
     public JsonNode agentStatus() {
-        return client.get().uri("/agent/llm-status").retrieve().body(JsonNode.class);
+        try {
+            var status=client.get().uri("/agent/llm-status").retrieve().body(JsonNode.class);
+            if (status==null || !status.isObject()) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"模型服务返回了无效状态");
+            }
+            return status;
+        } catch (RestClientException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"无法读取模型服务状态",error);
+        }
     }
 
     public JsonNode parseAgentIntent(Map<String,String> request) {

@@ -57,6 +57,7 @@ function review(row) {
 }
 
 async function save() {
+  if (saving.value) return
   saving.value = true
   saveError.value = ''
   try {

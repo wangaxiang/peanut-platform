@@ -13,6 +13,7 @@ const emit = defineEmits(['refresh'])
 const spatial = useAgentSpatial()
 const auth = useAuthStore()
 const scenarios = useScenarioStore()
+const scenarioCode = computed(() => scenarios.scenario?.code ?? 'live')
 const writable = computed(() => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
 const busy = ref(false), removing = ref(null), message = ref('')
 const fieldName = id => props.fields.find(field => field.id===id)?.name ?? '地块 #'+id
@@ -59,8 +60,8 @@ async function decided(event, action) {
         {{ metrics[event.snapshot.metric] }} {{ event.snapshot.value }} {{ units[event.snapshot.metric] }}
         · {{ new Date(event.triggeredAt).toLocaleString('zh-CN') }}</small>
       <AgentActionCard v-if="event.action" :action="event.action" :target-field="fieldName(event.fieldId)"
-        saved :locked="busy || event.scenarioKey!==scenarios.scenario?.code" @updated="decided(event,$event)" />
-      <small v-if="event.scenarioKey!==scenarios.scenario?.code">请切回触发情景后审核</small>
+        saved :locked="busy || event.scenarioKey!==scenarioCode" @updated="decided(event,$event)" />
+      <small v-if="event.scenarioKey!==scenarioCode">请切回触发情景后审核</small>
     </article>
     <small v-if="!spatial.rules.length && !spatial.watchdogError">暂无值守规则，试试对话中的低墒情滴灌哨兵。</small>
     <div v-for="rule in spatial.rules" :key="rule.id" class="rule">
