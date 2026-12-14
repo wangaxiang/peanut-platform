@@ -1,4 +1,5 @@
 <script setup>
+import AgentValueAuditStrip from './AgentValueAuditStrip.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { EditPen } from '@element-plus/icons-vue'
 import { ElDialog, ElInputNumber } from 'element-plus'
@@ -135,6 +136,7 @@ function onCalibrated(updated) {
         </article>
       </div>
 
+      <AgentValueAuditStrip :field-id="fieldId" :revision="revision" />
       <FieldYieldEvaluationCard v-if="fieldId && yieldEval" :evaluation="yieldEval" :writable="writable" @calibrated="onCalibrated" />
 
       <div class="economics-breakdown-box">

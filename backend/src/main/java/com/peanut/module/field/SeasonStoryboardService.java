@@ -49,7 +49,12 @@ public class SeasonStoryboardService {
     public record Counts(long irrigationCount, BigDecimal waterM3, long prescriptionCount, long pestCount,
                          long farmEventCount, long flightCount) {}
     public record Event(LocalDate date, String category, String title, String detail, boolean simulated, String route,
-                        BigDecimal waterM3, Map<String,BigDecimal> actualNutrients) {}
+                        BigDecimal waterM3, Map<String,BigDecimal> actualNutrients,String agentBadge) {
+        public Event(LocalDate date,String category,String title,String detail,boolean simulated,String route,
+                     BigDecimal waterM3,Map<String,BigDecimal> actualNutrients) {
+            this(date,category,title,detail,simulated,route,waterM3,actualNutrients,null);
+        }
+    }
     public record Stage(String code, String name, String dayRange, String agronomyFocus, String status,
                         Counts counts, List<Event> events) {}
     public record Storyboard(Summary summary, List<Stage> stages) {}
@@ -136,6 +141,7 @@ public class SeasonStoryboardService {
                 case "pest" -> pest++;
                 case "farm" -> farm++;
                 case "flight" -> flight++;
+                case "agent_veto" -> { }
                 default -> throw new IllegalStateException("Unknown milestone category");
             }
         }
@@ -158,6 +164,11 @@ public class SeasonStoryboardService {
                     String route;
                     Map<String,BigDecimal> nutrients=Map.of();
                     switch (category) {
+                        case "agent_veto" -> {
+                            title="农艺安全红线";
+                            detail=r.getString("extra");
+                            route="#/fields?fieldId="+id;
+                        }
                         case "irrigation" -> {
                             title="fertigation".equals(subtype)?"水肥同施":"纯水灌溉";
                             detail=amount==null?"已完工 · 实灌量未回传":"已完工 · 实灌 "+formatted(amount)+" m³";
@@ -194,7 +205,7 @@ public class SeasonStoryboardService {
                         }
                     }
                     return new Milestone(new Event(date,category,title,detail,r.getBoolean("simulated"),route,
-                            "irrigation".equals(category)?amount:null,nutrients), "pest".equals(category) && "treated".equals(status));
+                            "irrigation".equals(category)?amount:null,nutrients,r.getString("agent_badge")), "pest".equals(category) && "treated".equals(status));
                 }).list();
     }
 
@@ -241,7 +252,12 @@ public class SeasonStoryboardService {
     }
 
     private static final String SQL = """
-            SELECT * FROM (
+            SELECT milestones.*,CASE WHEN category='agent_veto' THEN '红线拦截'
+                WHEN EXISTS (SELECT 1 FROM agent_action_audit a WHERE a.field_id=:id AND a.status='EXECUTED'
+                    AND a.linked_entity_type=CASE category WHEN 'irrigation' THEN 'IRRIGATION_TASK'
+                        WHEN 'farm' THEN 'FARM_EVENT' WHEN 'prescription' THEN 'PRESCRIPTION_MAP' END
+                    AND (a.linked_entity_id=event_id OR a.reflection_json->'entityIds' @> jsonb_build_array(event_id)))
+                THEN 'Agent 协同' END agent_badge FROM (
                 SELECT t.id event_id, 'irrigation' category, t.mode subtype, t.status,
                     coalesce(t.finished_at,t.created_at) at, t.actual_water_m3 amount, t.is_simulated simulated,
                     t.actual_fertilizer::text extra
@@ -280,6 +296,9 @@ public class SeasonStoryboardService {
                     coalesce(p.end_time,p.start_time,p.created_at), null, coalesce(d.access_mode='simulated',false), null
                 FROM patrol_flight p LEFT JOIN patrol_device d ON d.id=p.drone_device_id
                 WHERE p.field_id=:id AND p.status='done'
+                UNION ALL
+                SELECT a.id,'agent_veto','',a.status,a.created_at,null,a.scenario_key<>'live',a.veto_reason
+                FROM agent_action_audit a WHERE a.field_id=:id AND a.status='VETOED_BLOCKED'
             ) milestones WHERE at>=:from AND at<:to ORDER BY at DESC, category, event_id DESC
             """;
 }

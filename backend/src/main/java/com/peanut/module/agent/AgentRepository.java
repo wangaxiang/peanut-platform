@@ -104,7 +104,17 @@ class AgentRepository {
                 .param("model",done.required("model").textValue()).param("latency",latency)
                 .param("fleet",done.has("fleetPlan")?done.get("fleetPlan").toString():null)
                 .param("spatial",encode(spatial)).query(Long.class).single();
-        for (var card:cards) insertAction(turn,scenario,card);
+        var recommended=tree(whatIf).at("/whatIf/recommended");
+        var saved=recommended.path("savedYuanPerMu");
+        for (var card:cards) {
+            insertAction(turn,scenario,card);
+            // 同一方案的配套处方和主任务共享止损预测，仅归给主动作。
+            if (card.status().equals("PENDING") && saved.isNumber() && !"OBSERVE".equals(recommended.path("action").textValue())) {
+                db.sql("UPDATE agent_action_audit SET expected_gain_yuan_per_mu=:gain WHERE id=:id")
+                        .param("gain",saved.decimalValue()).param("id",card.id()).update();
+                saved=com.fasterxml.jackson.databind.node.NullNode.instance;
+            }
+        }
         return turn;
     }
 

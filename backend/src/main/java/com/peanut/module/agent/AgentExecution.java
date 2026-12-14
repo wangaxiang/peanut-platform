@@ -32,9 +32,11 @@ class AgentExecution {
     private final ObjectMapper json;
     private final Validator validator;
     private final WatchdogService watchdogs;
+    private final FieldMemoryService memories;
 
     AgentExecution(FarmEventService farms,PrescriptionService prescriptions,IrrigationCommands irrigation,
-                   JdbcClient db,ObjectMapper json,Validator validator,WatchdogService watchdogs) {
+                   JdbcClient db,ObjectMapper json,Validator validator,WatchdogService watchdogs,FieldMemoryService memories) {
+        this.memories=memories;
         this.watchdogs=watchdogs;
         this.farms=farms; this.prescriptions=prescriptions; this.irrigation=irrigation;
         this.db=db; this.json=json; this.validator=validator;
@@ -52,6 +54,8 @@ class AgentExecution {
     Link execute(JsonNode action,JsonNode payload,String actor,HttpServletRequest request) {
         long field=action.required("fieldId").longValue();
         return switch (action.required("actionType").asText()) {
+            case "MEMORY_SAVE" -> new Link("FIELD_MEMORY",List.of(memories.create(field,payload,request)),
+                    "#/fields?fieldId="+field,"地块记忆已保存，可随时停用");
             case "WATCHDOG_CREATE" -> new Link("WATCHDOG_RULE",List.of(watchdogs.create(payload,request)),
                     "#/fields?fieldId="+field,"哨兵已启用，触发时只会起草待审批单");
             case "FARM_EVENT_BATCH" -> recordEvents(field,payload.path("events"),actor);

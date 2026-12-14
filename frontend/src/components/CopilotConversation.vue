@@ -4,6 +4,7 @@ import { ElButton, ElOption, ElSelect } from 'element-plus'
 import { ArrowRight, Bell, Clock, Coin, DataAnalysis, Location, Plus, EditPen, Sunny } from '@element-plus/icons-vue'
 import AgentFleetScheduleCard from './AgentFleetScheduleCard.vue'
 import AgentWatchdogPanel from './AgentWatchdogPanel.vue'
+import FieldMemoryPopover from './FieldMemoryPopover.vue'
 import { getFieldSummary } from '../api/fields'
 import { sampleAge } from '../api/agronomy'
 import { getAgentStatus, getAgentTurns, listAgentSessions, streamAgentChat, visionDiagnoseAgent } from '../api/agent'
@@ -64,6 +65,7 @@ const prompts = computed(() => [
   '刚给'+props.field?.name+'打完 2 桶吡唑醚菌酯花了 180 元，顺便清了西边排水沟',
 ])
 const promptIcons = [DataAnalysis,Coin,Sunny,EditPen]
+const fleetBudget = computed(() => props.field?.areaMu > 100 ? 5000 : 2000)
 
 function engineLabel(provider, model) {
   if (provider === 'connecting') return '连接中…'
@@ -158,6 +160,7 @@ function farmLog(turn,provider=turn.provider) {
   return (turn.intent ?? turn.trace?.intent?.intent)==='FARM_LOG' && provider==='deterministic'
 }
 function attribution(turn) {
+  if (turn.model==='memory') return '由地块记忆助手整理'
   if (turn.model==='watchdog') return '由哨兵规则引擎解析'
   if (farmLog(turn)) {
     const status = batch(turn)?.status
@@ -217,11 +220,12 @@ async function send(message, file) {
         case 'spatial': spatial.locate(data); break
         case 'sources': turn.sources = data; break
         case 'meta':
-          if (!farmLog(turn,data.provider) && data.model!=='watchdog') engine.value = data
+          if (!farmLog(turn,data.provider) && !['watchdog','memory'].includes(data.model)) engine.value = data
           break
         case 'delta': turn.answer += data.text; break
         case 'done':
           Object.assign(turn,data)
+          if (turn.actions?.length) spatial.contextRevision++
           sessionId.value = data.sessionId
           loadSessions()
       }
@@ -257,6 +261,7 @@ function updated(turn,index,result) {
     <span class="engine" :class="engine?.provider" :title="engine?.model" tabindex="0">
       {{ engineLabel(engine?.provider,engine?.model) }}
     </span>
+    <FieldMemoryPopover v-if="field" compact :field-id="field.id" :field-name="field.name" @show="historyOpen=spatial.watchdogOpen=false" />
     <button class="icon watchdog-trigger" aria-label="主动哨兵" :title="alertCount+' 条未读 · '+enabledCount+' 条值守中'"
       :aria-expanded="spatial.watchdogOpen" @click="spatial.watchdogOpen=!spatial.watchdogOpen">
       <Bell /><small v-if="alertCount || enabledCount" :class="{unread:alertCount}">{{ alertCount || enabledCount }}</small>
@@ -294,8 +299,9 @@ function updated(turn,index,result) {
         </div>
         <div class="copilot-suggestions">
           <div class="fleet-prompts">
-            <button @click="send('这周全基地只批 2000 元预算，水泵最多开 6 小时，先救哪块地？')">全基地 2,000 元排班</button>
+            <button @click="send('这周全基地只批 '+fleetBudget+' 元预算，先救哪块地？')">全基地 {{ fleetBudget.toLocaleString('zh-CN') }} 元排班</button>
             <button @click="send('盯着'+field.name+'，只要花针期土壤含水量低于 50% FC 且无雨，就自动起草补钙滴灌单发给我审')">设低墒情滴灌哨兵</button>
+            <button class="note-demo" @click="send('记住'+field.name+'西头地势低洼爱积水')">记住{{ field.name }}西头地势低洼爱积水</button>
           </div>
           <button v-for="(prompt,index) in prompts" :key="prompt" @click="send(index===0 && pagePrompt ? prompt+'\n'+pagePrompt : prompt)">
             <span class="copilot-suggestion-icon"><component :is="promptIcons[index]" /></span>
@@ -319,7 +325,7 @@ function updated(turn,index,result) {
       <div class="copilot-answer">
         <p v-if="turn.pending && !turn.answer" class="rag-stage" role="status">{{ turn.stage }}</p>
         <AnswerContent v-if="turn.answer" :hide-quick-event="!!batch(turn)"
-          :answer="farmLog(turn) && batch(turn)?.status==='EXECUTED' ? '农事记录已写入地块档案。请按产品标签复核安全间隔期。' : turn.answer"
+          :answer="turn.model==='memory' ? '地块记忆的保存状态以上方卡片为准。' : farmLog(turn) && batch(turn)?.status==='EXECUTED' ? '农事记录已写入地块档案。请按产品标签复核安全间隔期。' : turn.answer"
           :sources="citations(turn)" :actions="!!(turn.turnId || turn.id)"
           :grounded="turn.grounded" :streaming="turn.pending" :field-id="field.id" :area-mu="field.areaMu == null ? undefined : Number(field.areaMu)"
           event-host="#copilot-drawer" :field-name="field.name" />
@@ -342,6 +348,10 @@ function updated(turn,index,result) {
 .watchdog-trigger small { position:absolute; top:0; right:0; border-radius:12px; background:#155e42; color:white; min-width:15px; font:11px/15px system-ui; font-variant-numeric:tabular-nums }
 .watchdog-trigger .unread { background:#b86b11 }
 .fleet-prompts { display:grid; grid-template-columns:1fr 1fr; gap:8px }
+.fleet-prompts .note-demo { grid-column:1/-1 }
+.bp-drawer .action textarea { border:1px solid #dce8e0; border-radius:10px; padding:8px; font:inherit; color:inherit; resize:vertical }
+.bp-drawer .agent-tools .modes button { padding-inline:5px }
+@media(max-width:400px){.bp-drawer .agent-tools .engine { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }}
 .bp-drawer .copilot-suggestions .fleet-prompts button { display:block; text-align:center; color:#155e42; background:#edf6ef; font-size:13px; padding:7px; min-height:44px }
 .agent-tools .icon:hover,.agent-tools [aria-expanded=true] { background:#edf5ef }
 .agent-tools svg,.copilot-welcome h3 svg { width:18px; height:18px }

@@ -26,7 +26,7 @@ import org.springframework.web.server.ResponseStatusException;
 class AgriAgentOrchestratorTest {
     @Test
     void viewerCannotApproveOrRejectEvenOnAuthorizedField() throws Exception {
-        var service=new AgentActionService(null,null,null,null,null);
+        var service=new AgentActionService(null,null,null,null,null,null);
         var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders
                 .standaloneSetup(new AgentController(null,null,null,service)).build();
         var viewer=new AuthService.User(2,"viewer","VIEWER",List.of(6L));
@@ -62,7 +62,7 @@ class AgriAgentOrchestratorTest {
     @Test
     void rejectsWrongFieldBeforeSubmittingWork() {
         var repo = mock(AgentRepository.class);
-        var agent = new AgriAgentOrchestrator(null,null,null,null,null,null,null,null,null,repo,null,null,null);
+        var agent = new AgriAgentOrchestrator(null,null,null,null,null,null,null,null,null,repo,null,null,null,null);
         var chat = new AgriAgentOrchestrator.Chat(9,UUID.randomUUID(),"查看",null);
         var user = new AuthService.User(3,"viewer","VIEWER",List.of(5L));
         assertThatThrownBy(() -> agent.prepare(chat,user)).isInstanceOf(ResponseStatusException.class);
@@ -173,11 +173,11 @@ class AgriAgentOrchestratorTest {
         when(db.sql(anyString()).param(eq("f"),eq(6L)).query(Integer.class).optional()).thenReturn(Optional.of(350));
         when(db.sql(anyString()).query(Long.class).single()).thenReturn(11L);
         var prescriptions=mock(com.peanut.module.prescription.PrescriptionService.class);
-        var proposals=new AgentProposals(db,json,prescriptions);
+        var proposals=new AgentProposals(db,json,prescriptions,mock(FieldMemoryService.class));
         var repo=mock(AgentRepository.class);
         var agent=new AgriAgentOrchestrator(fields,scenes,mock(PeanutYieldService.class,RETURNS_DEEP_STUBS),
                 mock(ScoutAgent.class,RETURNS_DEEP_STUBS),agro,mock(OperationsAgent.class,RETURNS_DEEP_STUBS),
-                mock(EconomistAgent.class,RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,repo,proposals,java.time.Clock.systemUTC(),null);
+                mock(EconomistAgent.class,RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,repo,proposals,java.time.Clock.systemUTC(),null,mock(FieldMemoryService.class));
         when(model.synthesizeAgent(any(),any())).thenAnswer(call -> {
             Map<String,Object> evidence=call.getArgument(0);
             assertThat(evidence).containsKeys("whatIf","options","vision","ragPassages");
@@ -222,7 +222,7 @@ class AgriAgentOrchestratorTest {
         var agent = new AgriAgentOrchestrator(fields,scenes,mock(PeanutYieldService.class, RETURNS_DEEP_STUBS),
                 mock(ScoutAgent.class, RETURNS_DEEP_STUBS),agro,mock(OperationsAgent.class, RETURNS_DEEP_STUBS),
                 mock(EconomistAgent.class, RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,mock(AgentRepository.class),
-                mock(AgentProposals.class),java.time.Clock.systemUTC(),null);
+                mock(AgentProposals.class),java.time.Clock.systemUTC(),null,mock(FieldMemoryService.class));
         var chat = new AgriAgentOrchestrator.Chat(6,null,"巡田",null);
         var stop = new IllegalStateException("证据已发送");
         when(model.synthesizeAgent(anyMap(),any())).thenThrow(stop);

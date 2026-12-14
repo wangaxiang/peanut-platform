@@ -62,6 +62,7 @@ class FleetSchedulerEngine {
             if (!usable || agro.safety().blocked() || best.costYuanPerMu().signum()==0) continue;
             boolean drip="IRRIGATION_AND_CALCIUM".equals(best.action());
             var device=drip ? proposals.device(field,demo) : Optional.<AgentProposals.Device>empty();
+            var factor=drip ? proposals.waterScale(id) : ONE;
             // 专家半田方案已折算为全田亩均值，不再重复打折。
             for (var coverage:List.of(ONE,new BigDecimal("0.5"))) {
                 if (coverage.compareTo(best.coverage())>0) continue;
@@ -73,6 +74,7 @@ class FleetSchedulerEngine {
                 if (drip) {
                     var flow=device.map(d->d.hourly(coverage)).orElse(valueOf(25));
                     hours=area.multiply(coverage).multiply(valueOf(PeanutYieldEngine.DRIP_WATER_M3_PER_MU))
+                            .multiply(factor)
                             .divide(flow,2,RoundingMode.CEILING);
                     if (device.isEmpty()) note+="；无可用控制器，按 25 m³/h 估算";
                 }
@@ -84,13 +86,21 @@ class FleetSchedulerEngine {
         var cards=new ArrayList<AgentProposals.Card>();
         for (var item:plan.items()) {
             if (cards.size()==2) break;
-            if (!item.status().equals("SCHEDULED")) continue;
+            if (item.status().equals("DEFERRED")) continue;
             var a=reports.get(item.fieldId());
-            var preview=operations.preview(a.field(),mode,a.option(),operations.devices(item.fieldId()),a.spray()).proposedActionPreview();
+            boolean partial="PARTIAL".equals(item.status());
+            var preview=operations.preview(a.field(),mode,item.action(),partial?new BigDecimal("0.5"):ONE,
+                    item.reason(),operations.devices(item.fieldId()),a.spray());
             var actions=proposals.propose(a.field(),"全基地排班",a.agro(),preview,today,demo,mode);
-            if (!actions.isEmpty()) cards.add(actions.getFirst());
+            if (!actions.isEmpty()) {
+                var card=actions.getFirst();
+                if (partial) ((com.fasterxml.jackson.databind.node.ObjectNode)card.proposedPayload())
+                        .put("coverage",new BigDecimal("0.5")).put("scopeLabel","半田先行，作业前核对区域");
+                cards.add(card);
+            }
         }
         var pins=plan.items().stream().map(i->new AgentProposals.Pin(i.fieldId(),i.fieldName(),i.priority(),i.status(),i.actionLabel())).toList();
+        if (pins.isEmpty()) return new Result(plan,cards,new AgentProposals.Spatial(null,null,"暂无可排程地块",null,null,pins));
         var first=pins.getFirst();
         return new Result(plan,cards,new AgentProposals.Spatial(first.fieldId(),first.fieldName(),"全基地作业优先级",null,first.label(),pins));
     }

@@ -28,11 +28,13 @@ class AgriAgentOrchestrator {
     private final AgentProposals proposals;
     private final Clock clock;
     private final FleetSchedulerEngine fleet;
+    private final FieldMemoryService memories;
 
     AgriAgentOrchestrator(FieldService fields,DemoScenarioService scenarios,PeanutYieldService yields,ScoutAgent scout,
                           AgronomistAgent agronomist,OperationsAgent operations,EconomistAgent economist,
                           CoordinatorAgent coordinator,KnowledgeModelClient model,AgentRepository repo,
-                          AgentProposals proposals,Clock clock,FleetSchedulerEngine fleet) {
+                          AgentProposals proposals,Clock clock,FleetSchedulerEngine fleet,FieldMemoryService memories) {
+        this.memories=memories;
         this.fleet=fleet;
         this.proposals=proposals; this.clock=clock;
         this.fields=fields; this.scenarios=scenarios; this.yields=yields; this.scout=scout; this.agronomist=agronomist;
@@ -81,7 +83,8 @@ class AgriAgentOrchestrator {
         var intentKey = intent.required("intent").textValue();
         var today=LocalDate.now(clock.withZone(Agronomy.ZONE));
         var spatial=proposals.spatial(field,intent);
-        if ("FLEET_SCHEDULE".equals(intentKey) || "WATCHDOG_SETUP".equals(intentKey)) {
+        boolean note="MEMORY_NOTE".equals(intentKey);
+        if ("FLEET_SCHEDULE".equals(intentKey) || "WATCHDOG_SETUP".equals(intentKey) || note) {
             var trace=new LinkedHashMap<String,Object>();
             trace.put("scenario",scene); trace.put("intent",intent); trace.put("expertSteps",List.of());
             trace.put("ragPassages",List.of()); trace.put("grounded",true);
@@ -104,13 +107,15 @@ class AgriAgentOrchestrator {
                 result=done.deepCopy();
                 result.set("fleetPlan",repo.tree(plan));
             } else {
-                var parsed=model.parseWatchdog(Map.of("message",question,"field_name",field.name(),"growth_stage",stage));
-                cards=parsed.path("valid").asBoolean()?List.of(proposals.watchdog(id,question,parsed)):List.of();
-                var answer=cards.isEmpty()?parsed.required("reason").asText():"已拟定哨兵规则："+parsed.required("name").asText()
+                var parsed=note?intent:model.parseWatchdog(Map.of("message",question,"field_name",field.name(),"growth_stage",stage));
+                cards=note?List.of(proposals.memory(id,intent)):
+                        parsed.path("valid").asBoolean()?List.of(proposals.watchdog(id,question,parsed)):List.of();
+                var answer=note?"已整理地块记忆，确认后保存："+intent.required("memoryContent").asText():
+                        cards.isEmpty()?parsed.required("reason").asText():"已拟定哨兵规则："+parsed.required("name").asText()
                         +"。确认后开始监测，命中时仅起草待审批单。";
                 emit.accept("actions",cards); emit.accept("spatial",spatial); emit.accept("sources",List.of());
                 result=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
-                        .put("provider","deterministic").put("model","watchdog").put("fallbackUsed",false);
+                        .put("provider","deterministic").put("model",note?"memory":"watchdog").put("fallbackUsed",false);
                 emit.accept("meta",result.deepCopy()); emit.accept("delta",Map.of("text",answer));
                 result.put("answer",answer).put("grounded",true).putArray("sources");
             }
@@ -155,7 +160,8 @@ class AgriAgentOrchestrator {
                 vision != null || budget != null || "BUDGET_COMPARE".equals(intentKey) || scene.active() || "high".equals(agro.radar().aflatoxin().level()),
                 field.areaMu() != null && field.areaMu().signum() > 0);
         var ops = operations.preview(field,mode,money.whatIf().recommended(),devices,observations.data().sprayWindow());
-        var steps = List.of(observations.step(),agro.step(),ops.step(),money.step());
+        var notes=memories.active(id);
+        var steps = List.of(observations.step(),agro.step().withMemories(notes),ops.step().withMemories(notes),money.step());
         var conflicts = new ArrayList<>(coordinator.arbitrate(observations.data(),agro,money,budget,mode));
         if (vision!=null && !vision.path("intervals").isEmpty()) {
             var reminders=new StringJoiner("；");
@@ -182,6 +188,11 @@ class AgriAgentOrchestrator {
         emit.accept("sources",agro.passages());
         var evidence = new LinkedHashMap<String,Object>();
         evidence.put("message",question);
+        if (!notes.isEmpty()) {
+            String summary=String.join("；",notes);
+            int length=Math.min(160,summary.codePointCount(0,summary.length()));
+            evidence.put("activeMemories",summary.substring(0,summary.offsetByCodePoints(0,length)));
+        }
         if (vision!=null) evidence.put("vision",vision.deepCopy().without(List.of("detections","imageUrl","imageWidth","imageHeight")));
         evidence.put("fieldProfile",Map.of("id",id,"name",field.name(),"growthStage",stage));
         evidence.put("scenario",scene); evidence.put("strategyMode",mode); evidence.put("expertSteps",steps);

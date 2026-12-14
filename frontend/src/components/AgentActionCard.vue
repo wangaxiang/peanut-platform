@@ -5,12 +5,14 @@ import { Delete } from '@element-plus/icons-vue'
 import { approveAgentAction, rejectAgentAction } from '../api/agent'
 import { useAuthStore } from '../stores/auth'
 import { metrics, units, operators } from './watchdogLabels'
+import { memoryTypes } from './memoryTypes'
 
 const props = defineProps({ action:{ type:Object, required:true }, saved:Boolean, targetField:String, locked:Boolean })
 const emit = defineEmits(['updated'])
 const auth = useAuthStore()
-const titles = { IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线', WATCHDOG_CREATE:'启用主动哨兵' }
-const links = { IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案', WATCHDOG_CREATE:'查看监测地块' }
+const titles = { IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线', WATCHDOG_CREATE:'启用主动哨兵', MEMORY_SAVE:'保存地块记忆' }
+const links = { IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案', WATCHDOG_CREATE:'查看监测地块', MEMORY_SAVE:'查看地块档案' }
+const confirmLabels = { MEMORY_SAVE:'确认记住', WATCHDOG_CREATE:'确认启用哨兵', IRRIGATION_TASK:'审批并派发' }
 const types = { SOW:'播种', FERTILIZE:'施肥', SPRAY:'施药', HARVEST:'采收', IRRIGATE:'灌溉', INSPECT:'巡田', CLEARING:'清田', DRAIN:'排涝', GROWTH_CONTROL:'控旺', FOLIAR_CALCIUM:'叶面补钙', MULCH_WEED:'覆膜除草', DRYING:'晾晒' }
 const writable = computed(() => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
 const pending = computed(() => props.action.status === 'PENDING')
@@ -76,6 +78,15 @@ async function decide(approve,confirmed=false) {
       <b>已触农学安全红线，禁止直接派发</b><div>{{ action.vetoReason }}</div>
     </template>
     <fieldset v-else :disabled="!pending || disabled || confirm">
+      <template v-if="action.actionType==='MEMORY_SAVE'">
+        <label>标题<input required maxlength="120" v-model.trim="draft.title"></label>
+        <label>分类
+          <el-select v-model="draft.memoryType" :disabled="!pending || disabled" :teleported="false" class="botanical-select">
+            <el-option v-for="(label,type) in memoryTypes" :key="type" :value="type" :label="label" />
+          </el-select>
+        </label>
+        <label>内容<textarea required rows="3" v-model.trim="draft.content" /></label>
+      </template>
       <template v-if="action.actionType==='WATCHDOG_CREATE'">
         <label>哨兵名称<input required maxlength="120" v-model.trim="draft.name"></label>
         <label>{{ draft.growthStageFilter ? draft.growthStageFilter+' · ' : '' }}{{ metrics[draft.metric] }}{{ operators[draft.operator] }} ({{ units[draft.metric] }})
@@ -141,7 +152,7 @@ async function decide(approve,confirmed=false) {
         <small v-if="!writable">只读账号仅支持查看推演</small>
         <small v-else-if="!saved">会话保存后可审批</small>
         <button type="button" :disabled="disabled" @click="decide(false)">驳回</button>
-        <button type="submit" class="primary" :disabled="disabled || !!warning">{{ action.actionType==='WATCHDOG_CREATE'?'确认启用哨兵':action.safetyLevel==='L3'?'审批并派发':'确认写入' }}</button>
+        <button type="submit" class="primary" :disabled="disabled || !!warning">{{ confirmLabels[action.actionType] ?? '确认写入' }}</button>
       </footer>
     </Transition>
     <div v-if="error || action.receipt?.errorMessage" role="alert">{{ error || action.receipt.errorMessage }}</div>
@@ -167,8 +178,9 @@ section+section,footer { border-top:1px solid #dce8e0; margin-top:12px; padding:
 footer { flex-wrap:wrap }
 .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:8px 0 }
 .costs { grid-template-columns:30% minmax(0,1fr) }
-input { display:block; color:#203d31; font:inherit; font-variant-numeric:tabular-nums; border:1px solid #dce8e0; width:100%; height:34px; background:#f6f9f6; border-radius:9px; padding:5px 8px; box-sizing:border-box }
-input:disabled { background:transparent; border-color:transparent; padding:0 }
+input,textarea { display:block; color:#203d31; font:inherit; font-variant-numeric:tabular-nums; border:1px solid #dce8e0; width:100%; height:34px; background:#f6f9f6; border-radius:9px; padding:5px 8px; box-sizing:border-box }
+textarea { height:auto; min-height:70px; padding:7px 8px; resize:none; line-height:1.55 }
+input:disabled,textarea:disabled { background:transparent; border-color:transparent; padding:0 }
 button { color:#155e42; border:1px solid #dce8e0; border-radius:10px; background:white; min-height:34px; padding:0 12px; cursor:pointer; transition:transform .16s }
 button:enabled:hover { transform:scale(1.03) }
 button:disabled { opacity:.5; cursor:default }
@@ -177,7 +189,7 @@ svg { width:15px; vertical-align:middle }
 a { color:inherit; font-weight:600; margin-left:10px }
 @media(max-width:760px) {
   button,input,:deep(.el-select__wrapper) { min-height:44px }
-  input,:deep(.el-select__wrapper) { font-size:16px }
+  input,textarea,:deep(.el-select__wrapper) { font-size:16px }
   a { display:inline-flex; align-items:center; min-height:44px }
 }
 </style>

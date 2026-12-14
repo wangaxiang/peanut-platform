@@ -27,6 +27,28 @@ def test_single_field_schedule_prompt(monkeypatch):
     assert "东区3号田" in evidence["content"]
 
 
+@pytest.mark.parametrize("message,kind", [
+    ("记住东区3号田西头地势低洼爱积水", "AGRONOMY_NOTE"),
+    ("帮我记住这块地沙壤土滴灌过滤网偏堵", "HARDWARE_NOTE"),
+    ("记一下以后优先节水", "PREFERENCE"),
+    ("帮我记住刚打完药，花了180元", None),
+    ("记一下清了排水沟", None),
+])
+def test_field_memory(message, kind):
+    result = client.post("/agent/parse-intent", json={"message": message, "field_name": "东区3号田"}).json()
+    if kind:
+        assert result["intent"] == "MEMORY_NOTE" and result["memoryType"] == kind
+        assert result["memoryTitle"] and result["memoryContent"] in message
+    else:
+        assert result["intent"] == "FARM_LOG"
+
+
+def test_memory_compaction():
+    evidence = {"activeMemories": "过滤网易堵" + "西" * 300}
+    compact = build_compact_evidence(evidence)
+    assert "过滤网易堵" in compact and compact.count("西") <= 155
+
+
 def test_fleet_and_watchdog():
     fleet = client.post("/agent/parse-intent", json={"message": "全基地总预算2000元，水泵最多开6小时，先救哪块？"}).json()
     assert (fleet["intent"], fleet["total_budget_yuan"], fleet["max_pump_hours"]) == ("FLEET_SCHEDULE", 2000, 6)

@@ -1,5 +1,7 @@
 <script setup>
 import { useAgentSpatial } from '../stores/agentSpatial'
+import ProactiveBriefingCard from '../components/ProactiveBriefingCard.vue'
+import { getAgentBriefing } from '../api/agent'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { Aim, Box, Close, FirstAidKit, Grid, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -27,42 +29,74 @@ import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMa
 import { addMetricScale, mapMotion, useMapPosition } from '../composables/mapNavigation'
 
 const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, initialPestLayer: Boolean, initialPestPoint: Array, dark: Boolean })
-const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot'])
+const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot','consult'])
 const fields = useFields()
 const auth = useAuthStore()
 const canWrite = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
 const canDelete = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
 const canDraw = computed(() => canDelete.value && mapReady.value && !drawing.value && !fieldForm.value)
 const mapElement = ref(null)
-const orbDock = ref(null), orbTrigger = ref(null), toolsOpen = ref(false)
-const panelTop = ref(80), showLabels = ref(true)
-const basemap=ref('satellite'), mobileList=ref(true)
+const orbDock = ref(null), orbTrigger = ref(null), listTrigger = ref(null), toolsOpen = ref(false), listOpen = ref(false)
+const panelTop = ref(16), showLabels = ref(true)
+const basemap = ref('satellite')
 const query = ref(''), results = ref([]), searching = ref(false), searchMessage = ref('')
 const center = ref(null), region = ref('')
 let mapResizeObserver, regionTimer, regionRequest = 0, regionKey
 const { locatePosition, positionMessage, positionPending } = useMapPosition(() => map)
 const hasActiveLayers = computed(() => deviceLayer.value || pestLayer.value || prescriptionLayer.value || theme.value !== 'standard' || props.dark || !showLabels.value)
+const showLegend = computed(() => theme.value !== 'standard' || showPrescription.value || deviceLayer.value || pestLayer.value)
 
 function toggleTools() {
-  toolsOpen.value = !toolsOpen.value
+  const next = !toolsOpen.value
+  toolsOpen.value = next
+  if (next) listOpen.value = false
+}
+function toggleList() {
+  const next = !listOpen.value
+  listOpen.value = next
+  if (next) toolsOpen.value = false
 }
 function closeTools(restoreFocus = false) {
   if (!toolsOpen.value) return
   toolsOpen.value = false
   if (restoreFocus) orbTrigger.value?.focus()
 }
+function closeList(restoreFocus = false) {
+  if (!listOpen.value) return
+  listOpen.value = false
+  if (restoreFocus) listTrigger.value?.focus()
+}
+function closePanels() {
+  closeTools()
+  closeList()
+}
+function onSelectFromList(field) {
+  closeList()
+  selectField(field)
+}
 function dismissTools(event) {
-  if (toolsOpen.value && !orbDock.value?.contains(event.target)) closeTools()
+  if ((toolsOpen.value || listOpen.value) && !orbDock.value?.contains(event.target)) closePanels()
 }
 function handleToolsKeydown(event) {
-  if (event.key==='Escape' && drawing.value && adjusting.value) {
+  if (event.key !== 'Escape') return
+  if (drawing.value && adjusting.value) {
     event.preventDefault()
     cancelDrawing()
     return
   }
-  if (toolsOpen.value && event.key === 'Escape') {
+  if (toolsOpen.value) {
     event.stopPropagation()
     closeTools(true)
+    return
+  }
+  if (listOpen.value) {
+    event.stopPropagation()
+    closeList(true)
+    return
+  }
+  if (selected.value && !fieldForm.value && !eventForm.value) {
+    event.stopPropagation()
+    closeDetails()
   }
 }
 function runLocatePosition() {
@@ -217,6 +251,29 @@ const listRows=computed(()=>isFiltered.value?filteredRows.value.slice(page.value
 const listTotal=computed(()=>isFiltered.value?filteredRows.value.length:fields.total)
 const theme = ref('standard')
 const spatial = useAgentSpatial()
+const briefing = ref(null), briefHeight = ref(0)
+watch([() => scenarios.revision, () => fields.mapRows, () => spatial.contextRevision, () => spatial.activeWatchdogAlerts.map(e=>e.id).join(',')],
+  async ([scene],prev,cleanup) => {
+    let current = true
+    cleanup(() => { current=false })
+    if (scene!==prev?.[0]) briefing.value=null
+    try {
+      const report = await getAgentBriefing()
+      if (current) briefing.value=report
+    } catch (error) {
+      if (current) {
+        briefing.value=null
+        ElMessage.warning(message(error,'农情晨报暂不可用'))
+      }
+    }
+  },{immediate:true})
+async function consult(item) {
+  const field = fields.mapRows.find(row=>row.id===item.fieldId) ?? await getField(item.fieldId)
+  await selectField(field)
+  if (selected.value?.id!==item.fieldId) return
+  spatial.pendingPrompt={message:item.suggestedPrompt}
+  emit('consult')
+}
 const note = ref(null)
 watch([mapReady, () => spatial.priorityPins, () => fields.mapRows, drawing, fieldForm],
   ([ready,pins,rows,editing,form],_,cleanup) => {
@@ -245,7 +302,7 @@ watch([mapReady, () => spatial.priorityPins, () => fields.mapRows, drawing, fiel
       label.textContent = rank+' '+(pin.status==='DEFERRED'?'暂缓观察':pin.label)
       element.title = pin.fieldName+' · '+pin.label
       element.append(label)
-      markers.push(new maplibregl.Marker({element,anchor:'bottom'}).setLngLat([lng+x/(3*area),lat+y/(3*area)]).addTo(map))
+      markers.push(new maplibregl.Marker({element,anchor:'bottom',offset:[0,-24]}).setLngLat([lng+x/(3*area),lat+y/(3*area)]).addTo(map))
     }
   })
 const layerNames = { ndvi:'长势', prescription:'处方', pest:'病虫害' }
@@ -455,12 +512,12 @@ onMounted(() => {
         ],
       },
     })
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
     addMetricScale(map)
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right')
     map.on('move', updateCenter)
     map.on('moveend', updateRegion)
-    map.on('click', event => { closeTools(); if(!zonesOverlay?.hit(event.point)) zonesOverlay?.close() })
-    map.on('dragstart', () => { closeTools(); zonesOverlay?.close() })
+    map.on('click', event => { closePanels(); if(!zonesOverlay?.hit(event.point)) zonesOverlay?.close() })
+    map.on('dragstart', () => { closePanels(); zonesOverlay?.close() })
     mapResizeObserver = new ResizeObserver(() => map.resize())
     mapResizeObserver.observe(mapElement.value)
     document.addEventListener('pointerdown', dismissTools, true)
@@ -515,7 +572,7 @@ onMounted(() => {
         if (drawing.value || fieldForm.value || zonesOverlay?.hit(event.point) || (map.getLayer('pest-spread-fill') &&
           map.queryRenderedFeatures(event.point, { layers: ['pest-spread-fill'] }).length)) return
         const row = fields.mapRows.find(field => field.id === event.features?.[0]?.properties.id)
-        if (row) selectField(row, false)
+        if (row) selectField(row, true)
       })
       mapReady.value = true
       updateRegion()
@@ -761,7 +818,7 @@ function changePage(value) {
 
 function startDrawing() {
   if (!mapReady.value || fieldForm.value) return
-  closeTools()
+  closePanels()
   if (!redrawingBoundary.value) {
     if (!canDraw.value) return
     closeDetails()
@@ -861,10 +918,13 @@ function locate(field) {
 
 function fitFields(bounds) {
   if (!map || !mapElement.value || !bounds || bounds.isEmpty()) return
+  const width = mapElement.value.clientWidth
+  const rightPad = selected.value && width > 820 ? Math.min(416, Math.round(width * 0.48)) : 56
+  const leftPad = listOpen.value && width > 820 ? 304 : 56
   const camera = map.cameraForBounds(bounds, {
-    padding: mapElement.value.clientWidth > 850
-      ? { top: panelTop.value, left: 270, bottom: 65, right: 324 }
-      : { top: panelTop.value, left: 28, bottom: 110, right: 28 },
+    padding: width > 760
+      ? { top: 72, left: leftPad, bottom: 96, right: rightPad }
+      : { top: 72, left: 28, bottom: 110, right: 28 },
     maxZoom: 17,
   })
   if (camera) map.flyTo({ ...camera, duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320 })
@@ -1082,10 +1142,14 @@ async function saveEvent(values) {
 
 <template>
   <div class="command-map" :class="{ 'is-dark': dark }">
-    <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px'}"
-      :class="{ 'field-device-layer': deviceLayer, 'has-detail':selected, 'has-mobile-list':mobileList&&!selected, 'has-tools':toolsOpen }"
+    <main class="map-workspace" :style="{'--map-panels-top': panelTop + 'px','--detail-top': panelTop + 'px'}"
+      :class="{ 'field-device-layer': deviceLayer, 'has-detail':selected, 'has-tools':toolsOpen, 'has-list':listOpen }"
       aria-label="地块地图" @pointerover="mapPointerOver">
         <div ref="mapElement" class="map-canvas"></div>
+        <Transition name="agent-fade">
+          <ProactiveBriefingCard v-if="briefing && !selected && !drawing && !fieldForm && !toolsOpen" :briefing="briefing"
+            :compact="!!spatial.priorityPins.length || !!note" @consult="consult" @height="briefHeight=$event" />
+        </Transition>
         <Transition name="agent-fade">
           <div v-if="spatial.priorityPins.length && !toolsOpen && !drawing && !fieldForm" class="spatial-note" role="status">
             <span>优先排程 · {{ spatial.priorityPins.length }} 块田</span>
@@ -1099,25 +1163,44 @@ async function saveEvent(values) {
           </div>
         </Transition>
         <div ref="orbDock" class="map-orb-dock">
-          <button ref="orbTrigger" type="button" class="map-orb-btn" :class="{ 'is-open': toolsOpen }"
-            :aria-expanded="toolsOpen" aria-controls="map-toolbox-panel"
-            :title="toolsOpen ? '收起地图工具箱' : '展开地图工具箱'"
-            :aria-label="toolsOpen ? '收起地图工具箱' : '展开地图工具箱'"
-            @click="toggleTools">
-            <Close v-if="toolsOpen" aria-hidden="true" />
-            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3 3 7.5 12 12l9-4.5L12 3Z" />
-              <path d="M3 12l9 4.5 9-4.5" />
-              <path d="M3 16.5 12 21l9-4.5" />
-            </svg>
-            <span v-if="hasActiveLayers && !toolsOpen" class="map-orb-dot" aria-hidden="true"></span>
-          </button>
-          <button v-if="canDelete" class="map-primary map-orb-draw" type="button" :disabled="!canDraw" @click="startDrawing">
-            <Plus aria-hidden="true" /> 绘制地块
-          </button>
-          <button v-if="!selected && !toolsOpen" class="map-primary map-mobile-list-toggle" type="button" :aria-expanded="mobileList"
-            @click="mobileList=!mobileList">{{ mobileList?'收起地块':'查看地块' }}</button>
+          <div class="map-unified-bar" role="toolbar" aria-label="地图操作栏">
+            <button ref="listTrigger" type="button" class="dock-btn" :class="{ 'is-active': listOpen }"
+              :aria-expanded="listOpen" aria-controls="map-field-list"
+              :title="listOpen ? '收起地块列表' : '查看地块列表'" @click="toggleList">
+              <MapLocation aria-hidden="true" />
+              <span>地块</span>
+              <em class="dock-badge" :class="{ 'has-risk': briefing && !briefing.calm && selected }">
+                {{ fields.stats?.totalCount ?? listTotal ?? 0 }}
+              </em>
+            </button>
+            <span class="dock-sep" aria-hidden="true" />
+            <button ref="orbTrigger" type="button" class="dock-btn" :class="{ 'is-active': toolsOpen }"
+              :aria-expanded="toolsOpen" aria-controls="map-toolbox-panel"
+              :title="toolsOpen ? '收起图层与工具' : '展开图层与工具'" @click="toggleTools">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3 3 7.5 12 12l9-4.5L12 3Z" />
+                <path d="M3 12l9 4.5 9-4.5" />
+                <path d="M3 16.5 12 21l9-4.5" />
+              </svg>
+              <span>图层</span>
+              <span v-if="hasActiveLayers && !toolsOpen" class="dock-active-dot" aria-hidden="true" />
+            </button>
+            <template v-if="canDelete">
+              <span class="dock-sep" aria-hidden="true" />
+              <button type="button" class="dock-btn dock-primary" :disabled="!canDraw" @click="startDrawing">
+                <Plus aria-hidden="true" />
+                <span>绘制</span>
+              </button>
+            </template>
+          </div>
+          <Transition name="map-orb-pop">
+            <FieldList v-if="listOpen && !drawing && !fieldForm" id="map-field-list" class="dock-list-popover"
+              :fields="listRows" :metrics="mapMetrics" :selected-id="selected?.id" :loading="fields.loading"
+              :total="listTotal" :page="page" :can-draw="canDraw" :has-fields="fields.mapRows.length>0 || fields.total>0"
+              v-model:keyword="keyword" v-model:stage="stageFilter" v-model:alerts-only="alertsOnly"
+              @update:page="changePage" @select="onSelectFromList" @draw="startDrawing" @close="closeList(true)" />
+          </Transition>
           <Transition name="map-orb-pop">
             <section v-if="toolsOpen" id="map-toolbox-panel" class="map-orb-panel" role="group" aria-label="地图工具">
               <div class="map-orb-head">
@@ -1175,10 +1258,6 @@ async function saveEvent(values) {
             </section>
           </Transition>
         </div>
-        <FieldList :fields="listRows" :metrics="mapMetrics" :selected-id="selected?.id" :loading="fields.loading"
-          :total="listTotal" :page="page" :can-draw="canDraw" :has-fields="fields.mapRows.length>0 || fields.total>0"
-          v-model:keyword="keyword" v-model:stage="stageFilter" v-model:alerts-only="alertsOnly"
-          @update:page="changePage" @select="selectField" @draw="startDrawing" />
         <div class="map-bottom-stack">
         <p v-if="positionMessage" class="map-position-message" role="status">{{ positionMessage }}</p>
         <div v-if="deviceLoading || deviceNotice || deviceError" class="field-device-tools">
@@ -1193,7 +1272,7 @@ async function saveEvent(values) {
           <button type="button" @click="routeRetry++">重试读取地块</button>
         </div>
         <div v-if="mapFailure" class="map-notice map-error" role="alert">{{ mapFailure }}</div>
-        <div class="map-key" aria-label="地图图例">
+        <div v-if="showLegend" class="map-key" aria-label="地图图例">
           <span v-for="[label,color] in themes[theme].legend" :key="label"><i :style="{background:color}"></i>{{ label }}</span>
           <span v-if="theme==='moisture'">按当前生育期评估</span>
           <span v-if="theme==='moisture'||theme==='ndvi'">浅色表示采样过期或时效未知</span>
@@ -1212,7 +1291,7 @@ async function saveEvent(values) {
           </template>
         </div>
         <div class="map-caption map-region">
-          <span class="map-dot"></span><span v-if="region || !center" class="map-region-label" :title="region">{{ region || (basemap==='street'?'矢量底图':basemapName) }}</span>
+          <span v-if="region || !center" class="map-region-label" :title="region">{{ region || (basemap==='street'?'矢量底图':basemapName) }}</span>
           <span v-if="center" class="map-region-coords">{{ center.lng.toFixed(5) }}, {{ center.lat.toFixed(5) }}</span>
         </div>
         </div>
@@ -1244,30 +1323,62 @@ async function saveEvent(values) {
 </template>
 
 <style scoped>
-.map-orb-dock { position:absolute; top:18px; left:18px; z-index:7; display:flex; align-items:center; gap:8px; }
-.map-orb-btn {
-  position:relative; width:48px; height:48px; border-radius:50%; padding:0;
-  display:grid; place-items:center; cursor:pointer;
-  color:#f4fcf7; background:linear-gradient(145deg, #1d7a56, #114c35);
-  border:1.5px solid rgba(255, 255, 255, 0.34);
-  box-shadow:0 10px 26px rgba(10, 35, 24, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-  transition:transform 170ms ease, opacity 170ms ease;
+.map-orb-dock { position:absolute; top:16px; left:16px; z-index:7; display:flex; align-items:center; gap:8px; }
+.map-unified-bar {
+  display:inline-flex; align-items:center; gap:2px; padding:4px;
+  border-radius:14px;
+  background:rgba(255, 255, 255, 0.94);
+  backdrop-filter:blur(12px);
+  border:1px solid rgba(21, 94, 66, 0.14);
+  box-shadow:0 8px 24px rgba(12, 38, 26, 0.16), 0 1px 3px rgba(12, 38, 26, 0.08);
 }
-.map-orb-btn svg { width:21px; height:21px; }
-.map-orb-btn:hover { transform:translateY(-1px) scale(1.06); }
-.map-orb-btn:active { transform:scale(0.95); }
-.map-orb-btn.is-open { box-shadow:0 0 0 4px rgba(21, 97, 68, 0.24), 0 10px 26px rgba(10, 35, 24, 0.38); }
-.map-orb-dot {
-  position:absolute; top:2px; right:2px; width:10px; height:10px; border-radius:50%;
-  background:#f59e0b; border:2px solid #fff; box-shadow:0 1px 4px rgba(0, 0, 0, 0.28);
+.dock-btn {
+  position:relative; display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  height:34px; padding:0 11px; border:0; border-radius:10px;
+  background:transparent; color:#1c3f30;
+  font:inherit; font-size:13px; font-weight:650; white-space:nowrap; cursor:pointer;
+  transition:background 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.dock-btn svg { width:15px; height:15px; flex:none; }
+.dock-btn:hover:not(:disabled) { background:#edf5f0; color:#155e42; }
+.dock-btn:active:not(:disabled) { transform:scale(0.97); }
+.dock-btn:disabled { opacity:0.45; cursor:default; }
+.dock-btn.is-active { background:#e3f1e8; color:#155e42; }
+.dock-btn.dock-primary {
+  background:#155e42; color:#ffffff; padding-inline:12px;
+}
+.dock-btn.dock-primary:hover:not(:disabled) { background:#114e36; color:#ffffff; }
+.dock-sep {
+  width:1px; height:18px; background:rgba(21, 94, 66, 0.14); margin-inline:2px; flex:none;
+}
+.dock-badge {
+  display:inline-flex; align-items:center; justify-content:center;
+  min-width:19px; height:19px; padding:0 5px; border-radius:999px;
+  background:#e6f2ea; color:#155e42;
+  font-style:normal; font-size:11.5px; font-weight:700; font-variant-numeric:tabular-nums;
+}
+.dock-badge.has-risk {
+  background:#fef0d7; color:#9a5208;
+}
+.dock-active-dot {
+  position:absolute; top:5px; right:5px; width:7px; height:7px; border-radius:50%;
+  background:#d97706; box-shadow:0 0 0 2px #fff;
+}
+.dock-list-popover {
+  position:absolute !important; top:50px !important; left:0 !important; right:auto !important; bottom:auto !important;
+  width:min(296px, calc(100vw - 32px)) !important;
+  max-height:calc(100dvh - 180px) !important;
+  transform-origin:top left;
 }
 .map-orb-panel {
-  position:absolute; top:58px; left:0; width:min(412px, calc(100vw - 36px));
-  max-height:calc(100dvh - 175px); overflow-y:auto;
-  display:grid; gap:12px; padding:14px; border-radius:18px;
-  color:var(--command-ink); background:var(--command-frost); border:1px solid var(--command-line);
-  box-shadow:0 16px 40px rgba(10, 31, 22, 0.3);
+  position:absolute; top:50px; left:0; width:min(404px, calc(100vw - 32px));
+  max-height:calc(100dvh - 180px); overflow-y:auto;
+  display:grid; gap:12px; padding:14px; border-radius:16px;
+  color:var(--command-ink); background:rgba(255, 255, 255, 0.96); backdrop-filter:blur(12px);
+  border:1px solid var(--command-line);
+  box-shadow:0 14px 36px rgba(10, 31, 22, 0.22);
   transform-origin:top left;
+  scrollbar-width:thin; scrollbar-color:rgba(21, 94, 66, 0.2) transparent;
 }
 .map-orb-panel button {
   display:inline-flex; align-items:center; justify-content:center; gap:5px;
@@ -1290,13 +1401,6 @@ async function saveEvent(values) {
 .map-orb-stats { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
 .map-orb-stats .command-map-stat { padding:0; font-size:12.5px; white-space:nowrap; }
 .map-orb-stats .command-map-stat strong { font-size:15px; }
-.map-orb-draw { flex:0 0 auto; white-space:nowrap; padding:6px 12px; min-height:44px;
-  display:inline-flex; align-items:center; gap:5px; border:1px solid #c7e6d1; border-radius:12px;
-  background:#156144; color:#fff; cursor:pointer; transition:transform 150ms ease; }
-.map-orb-draw svg { width:16px; height:16px; }
-.map-orb-draw:active:not(:disabled) { transform:scale(.97); }
-.map-orb-draw:disabled { opacity:.55; cursor:default; }
-@media(prefers-reduced-motion:reduce) { .map-orb-draw { transition:none; } }
 .map-orb-section { display:grid; gap:7px; }
 .map-orb-label { font-size:11.5px; font-weight:700; letter-spacing:0.04em; color:var(--command-muted); }
 .map-orb-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; }
@@ -1312,23 +1416,38 @@ async function saveEvent(values) {
 .map-search-results button { justify-content:flex-start; text-align:left; }
 .map-themes { display:flex; flex-wrap:wrap; gap:6px; }
 .map-themes button { flex:0 0 auto; white-space:nowrap; border-radius:999px; min-height:32px; padding:4px 11px; font-size:12.5px; }
-.command-map.is-dark .map-orb-btn {
-  border-color:rgba(110, 231, 183, 0.45);
-  box-shadow:0 10px 26px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(110, 231, 183, 0.16);
+.command-map.is-dark .map-unified-bar {
+  background:rgba(12, 28, 21, 0.88);
+  border-color:rgba(110, 231, 183, 0.22);
+  box-shadow:0 10px 28px rgba(0, 0, 0, 0.44);
 }
+.command-map.is-dark .dock-btn { color:#e2f7e9; }
+.command-map.is-dark .dock-btn:hover:not(:disabled),
+.command-map.is-dark .dock-btn.is-active { background:rgba(110, 231, 183, 0.16); color:#ffffff; }
+.command-map.is-dark .dock-badge { background:#214a37; color:#b5f0c9; }
+.command-map.is-dark .dock-sep { background:rgba(110, 231, 183, 0.18); }
+.command-map.is-dark .map-orb-panel { background:var(--command-frost); }
 .command-map.is-dark .map-orb-panel button[aria-pressed=true] {
   background:rgba(110, 231, 183, 0.22); border-color:rgba(110, 231, 183, 0.46); color:#eafff2;
 }
 .map-orb-pop-enter-active, .map-orb-pop-leave-active {
-  transition:opacity 180ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:opacity 170ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.map-orb-pop-enter-from, .map-orb-pop-leave-to { opacity:0; transform:translateY(-6px) scale(0.94); }
-.map-region { gap:6px; font-variant-numeric:tabular-nums; white-space:nowrap; max-width:100%; }
-.map-region .map-dot { flex:none; }
+.map-orb-pop-enter-from, .map-orb-pop-leave-to { opacity:0; transform:translateY(-6px) scale(0.96); }
+.map-region {
+  display:inline-flex; align-items:center; gap:6px;
+  padding:4px 10px; border-radius:999px;
+  background:rgba(12, 29, 21, 0.56) !important;
+  backdrop-filter:blur(8px);
+  border:1px solid rgba(255, 255, 255, 0.14) !important;
+  color:rgba(244, 252, 247, 0.92) !important;
+  font-size:11.5px; font-weight:500; font-variant-numeric:tabular-nums;
+  white-space:nowrap; max-width:100%; box-shadow:none !important;
+}
 .map-region-label { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-.map-region-coords { flex-shrink:0; white-space:nowrap; overflow:visible; }
+.map-region-coords { flex-shrink:0; white-space:nowrap; overflow:visible; opacity:0.92; }
 .map-position-message { margin:0; padding:8px 12px; border-radius:12px; background:var(--command-frost); color:var(--command-ink); }
-.command-map .map-key { flex-wrap:wrap; border-radius:14px; gap:6px 12px; }
+.command-map .map-key { flex-wrap:wrap; border-radius:12px; gap:6px 12px; padding:6px 11px; font-size:12px; }
 .command-map .map-key i { flex:none; margin-inline-end:4px; border:1px solid var(--command-line); }
 .map-hover-card { position:absolute; z-index:4; pointer-events:none; width:234px; max-width:calc(100% - 16px);
   max-height:calc(100% - 16px); overflow:hidden; padding:9px 11px; border:1px solid var(--command-line);
@@ -1340,7 +1459,10 @@ async function saveEvent(values) {
   .map-orb-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .map-search :deep(input) { font-size:16px; min-height:44px; }
 }
+@media (pointer:coarse) {
+  .dock-btn { min-height:40px; }
+}
 @media (prefers-reduced-motion:reduce) {
-  .map-hover-enter-active,.map-hover-leave-active,.map-orb-pop-enter-active,.map-orb-pop-leave-active { transition:none; }
+  .map-hover-enter-active,.map-hover-leave-active,.map-orb-pop-enter-active,.map-orb-pop-leave-active,.dock-btn { transition:none; }
 }
 </style>

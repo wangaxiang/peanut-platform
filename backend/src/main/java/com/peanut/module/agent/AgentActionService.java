@@ -23,7 +23,9 @@ public class AgentActionService {
     private final AgentExecution execution;
     private final TransactionTemplate transactions;
 
-    AgentActionService(JdbcClient db,ObjectMapper json,AgentRepository repo,AgentExecution execution,TransactionTemplate transactions) {
+    private final FieldMemoryService memories;
+    AgentActionService(JdbcClient db,ObjectMapper json,AgentRepository repo,AgentExecution execution,TransactionTemplate transactions,FieldMemoryService memories) {
+        this.memories=memories;
         this.db=db; this.json=json; this.repo=repo; this.execution=execution; this.transactions=transactions;
     }
 
@@ -100,6 +102,8 @@ public class AgentActionService {
                             linked_entity_id=:linked,reflection_json=CAST(:receipt AS jsonb) WHERE id=:id
                         """).param("type",link.type()).param("linked",link.ids().getFirst()).param("id",id)
                         .param("receipt",receipt.toString()).update();
+                if ("MODIFIED_APPROVED".equals(decision) && "IRRIGATION_TASK".equals(action.path("actionType").asText()))
+                    memories.learnFromEdit(field);
             });
         } catch (RuntimeException failure) {
             String reason=failure instanceof ResponseStatusException e && e.getReason()!=null ? e.getReason()

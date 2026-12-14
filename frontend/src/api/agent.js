@@ -10,6 +10,14 @@ export const listAgentActions = fieldId => client.get('/agent/actions', { params
 export const visionDiagnoseAgent = (formData, signal) => client.post('/agent/vision-diagnose', formData, { signal, timeout: 300000 }).then(data)
 
 const watchdogs = '/agent/watchdogs'
+const memories = fieldId => '/agent/fields/' + fieldId + '/memories'
+export const getAgentBriefing = () => client.get('/agent/briefing', { timeout:60000 }).then(data)
+export const listFieldMemories = fieldId => client.get(memories(fieldId)).then(data)
+export const createFieldMemory = (fieldId, body) => client.post(memories(fieldId), body).then(data)
+export const toggleFieldMemory = (fieldId, id, body) => client.patch(memories(fieldId) + '/' + id, body).then(data)
+export const deleteFieldMemory = (fieldId, id) => client.delete(memories(fieldId) + '/' + id).then(data)
+export const runFieldReflections = fieldId => client.post('/agent/fields/' + fieldId + '/reflections/run').then(data)
+export const getAgentValueAudit = fieldId => client.get('/agent/value-audit', { params:{ fieldId } }).then(data)
 export const listAgentWatchdogs = fieldId => client.get(watchdogs, { params: { fieldId } }).then(data)
 export const createAgentWatchdog = body => client.post(watchdogs, body).then(data)
 export const toggleAgentWatchdog = (id, enabled) => client.patch(watchdogs + '/' + id, { enabled }).then(data)

@@ -17,7 +17,7 @@ const waterFeel = computed(() => formatWaterFeel(summary.value?.totalWaterM3, su
 const totalPestCount = computed(() => story.value?.stages?.reduce((sum, stage) => sum + (stage.counts?.pestCount || 0), 0) ?? 0)
 const pendingPestCount = computed(() => Math.max(0, totalPestCount.value - (summary.value?.totalPestHandled || 0)))
 const decimal = new Intl.NumberFormat('zh-CN', { minimumFractionDigits:2, maximumFractionDigits:2 })
-const categories = { irrigation:'水肥', prescription:'处方', pest:'植保', farm:'农事', flight:'巡田' }
+const categories = { irrigation:'水肥', prescription:'处方', pest:'植保', farm:'农事', flight:'巡田', agent_veto:'安全' }
 const phases = { completed:'已完成', current:'进行中', upcoming:'未到阶段' }
 const units = event => formatWaterFeel(event.waterM3, summary.value.areaMu)
 const nutrients = event => formatFertilizerChips(event.actualNutrients).filter(row => !row.muted)
@@ -83,6 +83,7 @@ watch([open, () => props.fieldId, () => scenarios.revision], async ([visible, id
               <article v-for="(event, index) in stage.events.slice(0, expanded[stage.code] ? stage.events.length : previewCount)" :key="index" class="season-event">
                 <div class="season-stage-heading"><time :datetime="event.date">{{ event.date }}</time>
                   <small class="season-cat">{{ categories[event.category] }}</small><strong>{{ event.title }}</strong>
+                  <small v-if="event.agentBadge" class="agent-badge" :class="{veto:event.category==='agent_veto'}">{{ event.agentBadge }}</small>
                   <small v-if="event.simulated" class="season-demo">模拟实绩</small>
                   <a :href="event.route" @click="open=false">查看 <ArrowRight aria-hidden="true" /></a></div>
                 <p>{{ event.detail }}</p>
@@ -112,6 +113,8 @@ watch([open, () => props.fieldId, () => scenarios.revision], async ([visible, id
 </template>
 
 <style scoped>
+.agent-badge { padding:3px 8px; border-radius:14px; font-size:12px; color:#155e42; background:#edf6ef }
+.agent-badge.veto { color:#b43a35; background:#fdf3f2 }
 .season-body { color:#223e32; font-variant-numeric:tabular-nums; }
 .season-heading,.season-stage-heading,.season-chips { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .season-heading { margin-bottom:12px; }

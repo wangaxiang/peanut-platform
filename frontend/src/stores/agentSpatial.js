@@ -3,6 +3,7 @@ import { listAgentWatchdogs } from '../api/agent'
 
 export const useAgentSpatial = defineStore('agentSpatial', {
   state: () => ({
+    contextRevision: 0,
     spatialDirective: null, pendingPrompt: null, revision: 0, priorityPins: [],
     watchdogOpen: false, rules: [], activeWatchdogAlerts: [], watchdogRevision: 0,
     watchdogError: '', notifyWatchdog: false,

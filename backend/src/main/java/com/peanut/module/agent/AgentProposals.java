@@ -19,12 +19,14 @@ class AgentProposals {
     record Card(long id,long fieldId,String actionType,String safetyLevel,String status,String vetoReason,
                 JsonNode proposedPayload) {}
     record Pin(long fieldId,String fieldName,int priority,String status,String label) {}
-    record Spatial(long flyToFieldId,String fieldName,String focusReason,String switchLayer,String highlightLabel,List<Pin> priorityPins) {}
+    record Spatial(Long flyToFieldId,String fieldName,String focusReason,String switchLayer,String highlightLabel,List<Pin> priorityPins) {}
 
     private final JdbcClient db;
     private final ObjectMapper json;
     private final PrescriptionService prescriptions;
-    AgentProposals(JdbcClient db,ObjectMapper json,PrescriptionService prescriptions) {
+    private final FieldMemoryService memories;
+    AgentProposals(JdbcClient db,ObjectMapper json,PrescriptionService prescriptions,FieldMemoryService memories) {
+        this.memories=memories;
         this.db=db; this.json=json; this.prescriptions=prescriptions;
     }
 
@@ -50,6 +52,13 @@ class AgentProposals {
 
     Card batch(long field,JsonNode events) {
         return card("FARM_EVENT_BATCH",json.createObjectNode().put("fieldId",field).set("events",events),null);
+    }
+
+    Card memory(long field,JsonNode intent) {
+        return card("MEMORY_SAVE",json.createObjectNode().put("fieldId",field)
+                .put("memoryType",intent.required("memoryType").asText())
+                .put("title",intent.required("memoryTitle").asText())
+                .put("content",intent.required("memoryContent").asText()),null);
     }
 
     Card watchdog(long field,String message,JsonNode parsed) {
@@ -143,13 +152,17 @@ class AgentProposals {
                 .query((r,n)->new Device(r.getLong(1),r.getInt(2),r.getBigDecimal(3))).optional();
     }
 
+    BigDecimal waterScale(long field) { return memories.scale(field).orElse(BigDecimal.ONE); }
+
     private ObjectNode irrigation(ObjectNode payload,FieldVO field,OperationsAgent.Preview plan,boolean rehearsal) {
         var device=device(field,rehearsal);
         var area=field.areaMu().multiply(plan.coverage());
         var water=plan.totalWaterM3().setScale(2,RoundingMode.HALF_UP);
         var advisory=plan.advisory();
         var mass=plan.calciumNitrateKg();
-        payload.put("treatedAreaMu",area).put("waterM3PerMu",plan.waterM3PerTreatedMu()).put("totalWaterM3",water)
+        var quotaPerMu=plan.waterM3PerTreatedMu();
+        var factor=memories.scale(field.id());
+        payload.put("treatedAreaMu",area).put("waterM3PerMu",quotaPerMu).put("totalWaterM3",water)
                 .putNull("deviceId").putNull("durationMin").put("acknowledgeWarnings",false).putArray("zoneIds");
         if (device.isPresent()) {
             var d=device.get();
@@ -163,11 +176,39 @@ class AgentProposals {
                 if (mass!=null) mass=mass.multiply(single).divide(water,2,RoundingMode.DOWN);
                 payload.put("planTotalWaterM3",water).put("waterM3PerMu",quota).put("totalWaterM3",single);
                 water=single;
+                quotaPerMu=quota;
                 advisory+="。按控制器流量拆分，本次只派发首批，余量需另行复核";
+            }
+            if (factor.isPresent()) {
+                var baseline=water;
+                payload.put("baselineWaterM3",baseline);
+                var scaledQuota=quotaPerMu.multiply(factor.get());
+                var scaledWater=area.multiply(scaledQuota).setScale(2,RoundingMode.HALF_UP);
+                if (scaledWater.compareTo(capacity)>0) {
+                    scaledWater=capacity.setScale(2,RoundingMode.DOWN);
+                    scaledQuota=scaledWater.divide(area,10,RoundingMode.DOWN);
+                }
+                if (mass!=null && scaledWater.compareTo(baseline)<0 && baseline.signum()>0)
+                    mass=mass.multiply(scaledWater).divide(baseline,2,RoundingMode.DOWN);
+                water=scaledWater;
+                quotaPerMu=scaledQuota;
+                payload.put("waterM3PerMu",quotaPerMu).put("totalWaterM3",water);
+                advisory+="。已按地块习惯记忆调整灌水定额（可在地块记忆中随时关闭）";
             }
             payload.put("durationMin",IrrigationContext.durationMinutes(water,d.flow(),count));
             if (plan.coverage().compareTo(BigDecimal.ONE)<0) advisory+="。半田方案须核对实际阀区";
-        } else advisory+="。请选择该地块在线"+(rehearsal?"模拟":"")+"控制器并核对阀区与时长";
+        } else {
+            if (factor.isPresent()) {
+                payload.put("baselineWaterM3",water);
+                quotaPerMu=quotaPerMu.multiply(factor.get());
+                water=area.multiply(quotaPerMu).setScale(2,RoundingMode.HALF_UP);
+                if (mass!=null && factor.get().compareTo(BigDecimal.ONE)<0)
+                    mass=mass.multiply(factor.get()).setScale(2,RoundingMode.DOWN);
+                payload.put("waterM3PerMu",quotaPerMu).put("totalWaterM3",water);
+                advisory+="。已按地块习惯记忆调整灌水定额（可在地块记忆中随时关闭）";
+            }
+            advisory+="。请选择该地块在线"+(rehearsal?"模拟":"")+"控制器并核对阀区与时长";
+        }
         payload.put("mode","water_only").putNull("fertilizer").put("advisory",advisory);
         if (mass!=null && mass.signum()>0) {
             payload.put("mode","fertigation").putObject("fertilizer").put("name","水溶硝酸钙")

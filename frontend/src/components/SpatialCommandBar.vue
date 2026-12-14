@@ -39,7 +39,7 @@ defineExpose({open})
 .bp-grid.is-map { position:relative }
 .spatial-bar textarea { max-height:36px; box-sizing:border-box }
 .spatial-bar:has(.attachment) { z-index:6 }
-.agent-input.spatial-bar { position:absolute; z-index:5; bottom:24px; left:50%; transform:translateX(-50%); width:min(540px,calc(100% - 32px)); border-radius:28px; background:#fffffff5; box-shadow:0 3px 14px #183f2912; border:1px solid #dce8e0; box-sizing:border-box }
+.agent-input.spatial-bar { position:absolute; z-index:5; bottom:20px; left:50%; transform:translateX(-50%); width:min(500px,calc(100% - 32px)); border-radius:26px; background:rgba(255,255,255,.94); backdrop-filter:blur(12px); box-shadow:0 8px 28px rgba(12,38,26,.16),0 1px 3px rgba(12,38,26,.06); border:1px solid #dce8e0; box-sizing:border-box }
 .command-panel { margin:auto; width:min(620px,92vw); border-radius:20px; padding:0; background:#f6f9f6; border:1px solid #dce8e0; color:#155e42; overflow:visible }
 dialog.command-panel::backdrop { background:rgba(16, 43, 32, 0.36); backdrop-filter:blur(3px) }
 .command-panel section { padding:24px; font-variant-numeric:tabular-nums }
@@ -53,9 +53,14 @@ dialog.command-panel::backdrop { background:rgba(16, 43, 32, 0.36); backdrop-fil
   .command-panel[open],.action,.vision { animation:agent-rise .2s ease-out }
   @keyframes agent-rise { from { opacity:0; transform:translateY(5px) } }
 }
+@media(min-width:1180px) {
+  .bp-grid.is-map .map-bottom-stack { bottom:20px }
+}
+@media(min-width:761px) and (max-width:1179px) {
+  .bp-grid.is-map .map-bottom-stack { bottom:78px }
+}
 @media(min-width:761px) {
-  .bp-grid.is-map .map-bottom-stack { bottom:86px }
-  .bp-grid.is-map .field-detail,.bp-grid.is-map .field-sidebar { max-height:calc(100% - var(--map-panels-top) - 94px) }
+  .bp-grid.is-map .field-detail { max-height:calc(100% - 150px) }
 }
 @media(max-width:760px) {
   .command-panel section { padding:14px }

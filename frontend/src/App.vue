@@ -69,6 +69,7 @@ function runCommand() {
   if (!drawer.value?.open) openGlobalCopilot()
 }
 function refreshAgentContext(action) {
+  spatial.contextRevision++
   loadFieldChoices()
   mapView.value?.refreshAgentContext()
   if (action) activePage.value?.refreshAgentContext?.(action)
@@ -387,7 +388,7 @@ onBeforeUnmount(() => {
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
         <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPestCopilot" />
         <MapView v-else-if="current.component === MapView" ref="mapView" v-bind="fieldRoute" :dark="dark"
-                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" />
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" @consult="runCommand" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
                    :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" />
         <component v-else-if="current.href === '#/knowledge/chunks'" :is="current.component" :route="hash" />

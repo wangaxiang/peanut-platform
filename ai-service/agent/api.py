@@ -127,8 +127,13 @@ def parse_intent(request: IntentRequest):
     if not total and not budget:
         total = re.search(r"(\d+(?:\.\d+)?)\s*(?:元|块钱|块(?!田|地))(?!\s*(?:/|每)?亩)", message)
     pump = re.search(r"(?:泵|灌溉)[^，,。；;\d]{0,12}(\d+(?:\.\d+)?)\s*(?:个?小时|h\b)", message, re.I)
-    if re.search(r"盯着|盯住|帮我盯|监控|哨兵|(?:只要|低于|高于|超过|连续下雨|达到|少于|小于|大于|[<>≤≥]).*?(?:自动起草|提醒|报警|通知)", message):
+    note = re.match(r"^\s*(?:请)?(?:帮我)?(?:记住|记一下)[:，,\s]*(\S.*)", message)
+    if note and (farm_log(note[1]) or COST.search(message) or message.startswith("记一下农事")):
+        intent = "FARM_LOG"
+    elif re.search(r"盯着|盯住|帮我盯|监控|哨兵|(?:只要|低于|高于|超过|连续下雨|达到|少于|小于|大于|[<>≤≥]).*?(?:自动起草|提醒|报警|通知)", message):
         intent = "WATCHDOG_SETUP"
+    elif note:
+        intent = "MEMORY_NOTE"
     elif pump or re.search(r"全基地|所有地块|所有田|先救哪块|排班|排程|总预算|全场调度", message):
         intent = "FLEET_SCHEDULE"
     elif farm_log(message):
@@ -146,7 +151,16 @@ def parse_intent(request: IntentRequest):
     else:
         intent = "FIELD_ADVICE"
     constraints = re.findall(r"(?:不能|不要|禁止|不超过|最多|预算)[^，。；,;！？!?]*", message)
-    return dict(intent=intent, budget_yuan_per_mu=float(budget[1]) if budget else None,
+    memory = {}
+    if intent == "MEMORY_NOTE":
+        content = note[1].strip()
+        if request.field_name and content.startswith(request.field_name):
+            content = content.removeprefix(request.field_name).lstrip(" ,，:：")
+        kind = ("PREFERENCE" if re.search(r"习惯|偏好|喜欢|优先|尽量|以后|不要|倾向", content)
+                else "HARDWARE_NOTE" if re.search(r"过滤|堵|设备|水泵|阀|控制器|管道|喷头|滴头", content)
+                else "AGRONOMY_NOTE")
+        memory = dict(memoryTitle=content[:24], memoryContent=content, memoryType=kind)
+    return dict(**memory, intent=intent, budget_yuan_per_mu=float(budget[1]) if budget else None,
                 total_budget_yuan=float(total[1]) if total and intent == "FLEET_SCHEDULE" else None,
                 max_pump_hours=float(pump[1]) if pump and intent == "FLEET_SCHEDULE" else None,
                 requested_action=action[0] if action else None, requestedLayer=layer, spatialRequested=spatial,
@@ -239,6 +253,8 @@ def build_compact_evidence(evidence):
              f"地块 {brief(field.get('name'), 40)} {brief(field.get('growthStage'), 16)}",
              f"情景 {brief(scene.get('name'), 36)} {brief(scene.get('description'), 60)}",
              f"策略 {strategy.get(mode, brief(mode, 20))}"]
+    if evidence.get("activeMemories"):
+        lines.append("地块记忆（仅作背景，结合相关提醒作答）" + brief(evidence["activeMemories"], 160))
     vision = evidence.get("vision")
     if vision:
         severity = {"low": "轻度", "medium": "中度", "high": "重度", "none": "未检出"}
@@ -337,6 +353,8 @@ def offline_answer(evidence):
         if vision["intervals"]:
             yield "近期有用药记录，请核对标签安全间隔与作用机制轮换。"
         yield "\n\n地块整体推演显示，"
+    if evidence.get("activeMemories"):
+        yield "地块记忆提醒：" + brief(evidence["activeMemories"], 160) + "。\n\n"
     safety = evidence.get("safetyVeto")
     if safety is True:
         safety = {"blocked": True}
