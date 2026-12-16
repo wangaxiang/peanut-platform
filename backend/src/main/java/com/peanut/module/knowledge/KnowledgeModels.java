@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.Valid;
@@ -45,23 +46,30 @@ final class KnowledgeModels {
     }
 
     record Answer(long id, String question, String answer, Long fieldId, List<Source> sources,
-                  OffsetDateTime createdAt, boolean truncated, boolean grounded, UUID sessionId) {
+                  OffsetDateTime createdAt, boolean truncated, boolean grounded, UUID sessionId,
+                  @JsonInclude(JsonInclude.Include.NON_NULL) String provider,
+                  @JsonInclude(JsonInclude.Include.NON_NULL) String model) {
     }
 
     record LoggedAnswer(long id, String question, String answer, Long fieldId, List<Long> sourceIds,
                         OffsetDateTime createdAt, UUID sessionId, boolean truncated, Boolean grounded) {
         Answer withSources(Map<Long, Source> titles) {
+            return withSources(titles,null,null);
+        }
+
+        Answer withSources(Map<Long, Source> titles, String provider, String model) {
             return new Answer(id, question, answer, fieldId,
                     sourceIds.stream().map(chunkId -> titles.getOrDefault(chunkId,new Source(chunkId,
                             "资料 #" + chunkId,null,null))).toList(), createdAt, truncated,
-                    grounded==null?!sourceIds.isEmpty():grounded, sessionId);
+                    grounded==null?!sourceIds.isEmpty():grounded, sessionId,provider,model);
         }
     }
 
     record EmbedResponse(@JsonProperty("chunk_id") Long chunkId) {
     }
 
-    record ModelAnswer(String answer, List<Long> sources, boolean truncated, Boolean grounded) {
+    record ModelAnswer(String answer, List<Long> sources, boolean truncated, Boolean grounded, String provider, String model) {
         ModelAnswer(String answer,List<Long> sources,boolean truncated) {this(answer,sources,truncated,null);}
+        ModelAnswer(String answer,List<Long> sources,boolean truncated,Boolean grounded) {this(answer,sources,truncated,grounded,null,null);}
     }
 }

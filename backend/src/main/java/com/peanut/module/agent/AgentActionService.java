@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.peanut.module.auth.AuthHttp;
 import jakarta.servlet.http.HttpServletRequest;
+import com.peanut.module.irrigation.IrrigationCommands;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -55,7 +58,7 @@ public class AgentActionService {
 
     private ObjectNode pending(long id,HttpServletRequest request,boolean lock) {
         var row=read(id,lock);
-        AuthHttp.requireField(request,row.required("fieldId").longValue(),true);
+        if (request!=null) AuthHttp.requireField(request,row.required("fieldId").longValue(),true);
         if ("VETOED_BLOCKED".equals(row.path("status").textValue()) || "VETOED_BLOCKED".equals(row.path("actionType").textValue()))
             throw new ResponseStatusException(BAD_REQUEST,"已触发农学红线，禁止派发："+row.path("vetoReason").asText());
         if (!"PENDING".equals(row.path("status").textValue())) throw decided();
@@ -89,7 +92,65 @@ public class AgentActionService {
     }
 
     private ObjectNode executePending(long id,JsonNode finalPayload,HttpServletRequest request) {
-        var action=pending(id,request,true);
+        return executePending(pending(id,request,true),finalPayload,request,actor(request),null);
+    }
+
+    ObjectNode approveAutomatic(long id,long field,Runnable safetyCheck) {
+        var action=pending(id,null,true);
+        if (action.path("fieldId").longValue()!=field || !"live".equals(action.path("scenarioKey").asText())
+                || !"IRRIGATION_TASK".equals(action.path("actionType").asText()))
+            throw new ResponseStatusException(FORBIDDEN,"自治仅能批准当前地块的真实清水灌溉");
+        return executePending(action,null,null,"agri-agent-autonomy",java.util.Objects.requireNonNull(safetyCheck));
+    }
+
+    public record BatchItem(long id,JsonNode receipt,String reason) {}
+    public record BatchResult(List<BatchItem> approved,List<BatchItem> skipped,List<BatchItem> failed) {}
+
+    BatchResult batchApprove(List<Long> ids,HttpServletRequest request) {
+        requireWriter(request);
+        var approved=new ArrayList<BatchItem>();
+        var skipped=new ArrayList<BatchItem>();
+        var failed=new ArrayList<BatchItem>();
+        var candidates=new LinkedHashMap<Long,ObjectNode>();
+        for (long id:ids.stream().distinct().toList()) {
+            try {
+                var action=read(id);
+                AuthHttp.requireField(request,action.required("fieldId").longValue(),true);
+                candidates.put(id,action);
+            } catch (ResponseStatusException error) {
+                if (error.getStatusCode().value()!=404) throw error;
+                failed.add(new BatchItem(id,null,error.getReason()));
+            }
+        }
+        candidates.forEach((id,action)->{
+            String reason=batchSkip(action);
+            if (reason!=null) {
+                skipped.add(new BatchItem(id,null,reason));
+                return;
+            }
+            try {
+                approved.add(new BatchItem(id,approve(id,null,request),null));
+            } catch (IrrigationCommands.WarningConfirmationRequired warning) {
+                skipped.add(new BatchItem(id,null,warning.getReason()));
+            } catch (ResponseStatusException error) {
+                if (error.getStatusCode().value()==403) throw error;
+                failed.add(new BatchItem(id,null,error.getReason()));
+            }
+        });
+        return new BatchResult(approved,skipped,failed);
+    }
+
+    static String batchSkip(JsonNode action) {
+        if ("VETOED_BLOCKED".equals(action.path("status").asText()) || "VETOED_BLOCKED".equals(action.path("actionType").asText()))
+            return "农学红线拦截";
+        if (!"PENDING".equals(action.path("status").asText())) return "该动作已处理";
+        if (action.at("/proposedPayload/acknowledgeWarnings").asBoolean()
+                || action.at("/proposedPayload/requiresAcknowledgement").asBoolean()) return "须逐条确认安全提醒";
+        return null;
+    }
+
+    private ObjectNode executePending(ObjectNode action,JsonNode finalPayload,HttpServletRequest request,String actor,Runnable safetyCheck) {
+        long id=action.required("id").longValue();
         long field=action.required("fieldId").longValue();
         var proposed=action.required("proposedPayload");
         var payload=finalPayload==null || finalPayload.isNull() ? proposed : finalPayload;
@@ -98,9 +159,14 @@ public class AgentActionService {
             throw new ResponseStatusException(BAD_REQUEST,"审批参数必须属于原地块");
         String decision=decision(proposed,payload);
         var receipt=json.createObjectNode().put("decision",decision);
-        String actor=actor(request);
-        var link=execution.execute(action,payload,actor,request);
+        var link=safetyCheck==null ? execution.execute(action,payload,actor,request) : execution.executeAutomatic(action,safetyCheck);
         receipt.put("deepLink",link.deepLink()).put("memoryHint",link.memoryHint());
+        if ("IRRIGATION_TASK".equals(link.type())) {
+            receipt.putObject("followUp").put("label","已加入 24 小时后自动墒情复盘队列").put("reviewDelayHours",24);
+        } else if ("PRESCRIPTION_MAP".equals(link.type())) {
+            receipt.putObject("followUp").put("label","复核低风晴窗后安排作业")
+                    .put("prompt","请核对本地块低风晴窗、用药安全间隔和处方，给出下一步安排。");
+        }
         receipt.set("entityIds",json.valueToTree(link.ids()));
         db.sql("""
                 UPDATE agent_action_audit SET status='EXECUTED',final_payload_json=CAST(:payload AS jsonb),

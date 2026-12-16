@@ -1,6 +1,8 @@
 package com.peanut.module.pest;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.peanut.module.agent.AgentAutonomyService;
+import org.springframework.context.ApplicationEventPublisher;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.peanut.module.auth.AuthHttp;
@@ -43,6 +45,7 @@ public class PestScanService {
     static final String IMAGE_URL = "/api/pest/images/";
     private final JdbcClient jdbc;
     private final PestAlertService alerts;
+    private final ApplicationEventPublisher autonomyEvents;
     private final TransactionTemplate transaction;
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32), task -> new Thread(task, "pest-patrol-scan"));
@@ -58,10 +61,12 @@ public class PestScanService {
 
     PestScanService(JdbcClient jdbc, PestAlertService alerts, TransactionTemplate transaction,
             PestCaptureEnvironment environment, PestFusionService fusion, Clock clock, PestPriorityService priorities,
+            ApplicationEventPublisher autonomyEvents,
             @Value("${patrol.image-directory}") String directory,
             @Value("${ai-service.base-url}") String aiUrl) {
         this.jdbc = jdbc;
         this.alerts = alerts;
+        this.autonomyEvents = autonomyEvents;
         this.transaction = transaction;
         this.environment = environment;
         this.fusion = fusion;
@@ -352,6 +357,9 @@ public class PestScanService {
                                 .addAll(priority.reasons().stream().map(JsonNodeFactory.instance::textNode).toList()).toString())
                         .query(Long.class).single();
                 alerts.record(field, detection, boxes, severity, simulated);
+                if (!simulated && ("medium".equals(severity) || "high".equals(severity))) {
+                    autonomyEvents.publishEvent(new AgentAutonomyService.Signal(field,AgentAutonomyService.EventKind.PEST_DETECTION,detection));
+                }
                 return detection;
             });
             stored = true;

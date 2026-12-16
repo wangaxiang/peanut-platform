@@ -18,12 +18,19 @@ const experts = [
   { key:'weather', title:'气象灾害应急', icon:Cloudy, tone:'violet', questions:['暴雨积水后花生田应先做什么？','花针期遇到持续高温怎么管理？'] },
 ]
 const props = defineProps({ fieldId: Number, fields: Array, route:String })
+const emit = defineEmits(['open-agent'])
 const fieldId = computed(() => props.fieldId ?? null)
 const history = ref([])
 const historyOpen = ref(false)
 const messages = ref(null)
 const {turns,question,pending,sessionId,send,continueAnswer,stop,reset,openSession,retry,keyboardSend}=useKnowledgeConversation(()=>fieldId.value,messages,loadHistory)
 const auth=useAuthStore()
+function answerEngine(turn) {
+  if (turn.provider === 'openai_compat') return turn.model ? '云端 ' + turn.model : '云端模型'
+  if (turn.provider === 'ollama') return turn.model ? '本地 ' + turn.model : '本地 Ollama'
+  if (turn.provider === 'deterministic') return '离线内核'
+  return turn.model
+}
 const keyword=ref('')
 const deleting=ref(null)
 const selectedField = computed(() => props.fields?.find(item => item.id === fieldId.value))
@@ -51,6 +58,15 @@ const reportError = ref('')
 const report = ref(null)
 const reportHistory=ref([])
 const canGenerate=computed(()=>!auth.enabled||['ADMIN','OPERATOR'].includes(auth.user?.role))
+function handOff(turn) {
+  if (!selectedField.value || !canGenerate.value || turn.pending || !turn.id) return
+  const summary = turn.answer.replace(/【资料\s*\d+】|\[\d+\]|[*`#]/g,'').trim().slice(0,1200)
+  if (!summary) return
+  emit('open-agent',{
+    fieldId:fieldId.value, field:selectedField.value,
+    prompt:'请根据当前地块的实测农情、天气和安全护栏，评估以下文献建议并起草待审批的作业方案卡。证据不足时先列出需复核项目。\n文献建议摘要\n'+summary,
+  })
+}
 const generating = ref(false)
 const historyPage=ref(0), moreHistory=ref(false), openingSession=ref(false)
 let historyRequest = 0
@@ -203,7 +219,7 @@ async function readPdf(entry, download=false) {
 <template>
   <main class="knowledge-workspace knowledge-chat">
     <header class="bp-page-bar">
-      <div><h1>花生知识问答</h1><p>根据知识库资料查询种植与田间管理问题。</p></div>
+      <div><h1>花生知识问答</h1><p>农技文献深度研读与地块生长周报中心</p></div>
       <div class="iot-actions">
         <el-button class="bp-page-action" :icon="Clock" @click="historyOpen=true">问答历史</el-button>
         <button v-if="fieldId&&canGenerate" type="button" class="bp-page-action is-primary" :disabled="generating" @click="createReport">
@@ -247,7 +263,13 @@ async function readPdf(entry, download=false) {
               <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id"
                 :truncated="turn.truncated" :continuing-disabled="pending" :grounded="turn.grounded" :streaming="turn.pending"
                 :field-id="fieldId??undefined" :field-name="selectedField?.name" :area-mu="selectedField?.areaMu==null?undefined:Number(selectedField.areaMu)"
-                @continue="continueAnswer(index)" />
+                @continue="continueAnswer(index)">
+                <template #tools>
+                  <el-button v-if="turn.id && !turn.pending && !turn.error && !turn.stopped && canGenerate && selectedField"
+                    class="knowledge-handoff" link type="primary" @click="handOff(turn)">转交 Agri-Agent 落单</el-button>
+                </template>
+              </AnswerContent>
+              <small v-if="!turn.pending && answerEngine(turn)" class="knowledge-engine">{{ answerEngine(turn) }}</small>
               <p v-if="turn.stopped" role="status">已停止生成</p>
               <p v-if="turn.error" class="knowledge-error" role="alert">{{ turn.error }}</p>
               <el-button v-if="turn.error||turn.stopped" link type="primary" :disabled="pending" @click="retry(index)">重试</el-button>
@@ -287,6 +309,13 @@ async function readPdf(entry, download=false) {
   </main>
 </template>
 <style scoped>
+.knowledge-handoff { min-height:44px }
+.knowledge-engine { display:block; margin-top:8px; color:#557366; font-size:.78rem; overflow-wrap:anywhere }
+.is-dark .knowledge-engine { color:#b0ccb9 }
+@media (prefers-reduced-motion:no-preference) {
+  .knowledge-handoff { transition:transform 150ms }
+  .knowledge-handoff:active { transform:scale(.97) }
+}
 .history-row,.history-search { display:flex; align-items:center; gap:6px; }
 .history-row > .history-entry,.history-search > .el-input { flex:1; min-width:0; }
 .history-entry[aria-current="true"] { background:#eaf5ee; outline:1px solid #a5c8b1; }

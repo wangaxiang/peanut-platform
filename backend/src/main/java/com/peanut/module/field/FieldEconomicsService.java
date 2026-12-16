@@ -93,6 +93,10 @@ public class FieldEconomicsService {
         return summarize(days, id == null ? null : rows.getFirst().profile(), rows);
     }
 
+    public static BigDecimal defaultWaterYuanPerM3() {
+        return DEFAULT.waterYuanPerM3();
+    }
+
     Profile save(long id, Profile profile) {
         if (profile == null) throw invalidProfile();
         var values = new BigDecimal[]{profile.waterYuanPerM3(), profile.fertilizerYuanPerKgPure(),

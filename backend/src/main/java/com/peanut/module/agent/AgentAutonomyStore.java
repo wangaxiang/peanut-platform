@@ -1,0 +1,219 @@
+package com.peanut.module.agent;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.peanut.module.field.FieldEconomicsService;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+@Component
+class AgentAutonomyStore {
+    private static final String RUN_COLUMNS = """
+            SELECT id,field_id AS "fieldId",run_type AS "runType",scenario_key AS "scenarioKey",
+              autonomy_mode AS "autonomyMode",status,headline,summary,metrics_json AS metrics,
+              action_audit_id AS "actionAuditId",created_at AS "createdAt" FROM agent_daily_run
+            """;
+    private final JdbcClient db;
+    private final AgentRepository repo;
+
+    AgentAutonomyStore(JdbcClient db,AgentRepository repo) {
+        this.db=db;
+        this.repo=repo;
+    }
+
+    boolean lock(long field,boolean immediate) {
+        if (immediate) return db.sql("SELECT pg_try_advisory_xact_lock(hashtextextended('agent-autonomy:'||CAST(:f AS text),0))")
+                .param("f",field).query(Boolean.class).single();
+        return db.sql("SELECT pg_advisory_xact_lock(hashtextextended('agent-autonomy:'||CAST(:f AS text),0))")
+                .param("f",field).query((r,n)->true).single();
+    }
+
+    AgentAutonomyService.Policy policy(long field) {
+        return db.sql("""
+                SELECT mode,morning_patrol_enabled,event_trigger_enabled,auto_reflection_enabled,evening_wrap_enabled,
+                    max_auto_water_m3_per_mu,max_daily_auto_budget_yuan,
+                    morning_patrol_time,evening_wrap_time,event_cooldown_hours,
+                    quiet_hours_enabled,quiet_hours_start,quiet_hours_end
+                FROM agent_autonomy_policy WHERE field_id=:f
+                """).param("f",field).query((r,n)->new AgentAutonomyService.Policy(AgentAutonomyService.Mode.valueOf(r.getString(1)),
+                r.getBoolean(2),r.getBoolean(3),r.getBoolean(4),r.getBoolean(5),r.getBigDecimal(6),r.getBigDecimal(7),
+                r.getString(8),r.getString(9),r.getInt(10),r.getBoolean(11),r.getString(12),r.getString(13)))
+                .optional().orElse(AgentAutonomyService.DEFAULT_POLICY);
+    }
+
+    void save(long field,AgentAutonomyService.Policy policy) {
+        db.sql("""
+                INSERT INTO agent_autonomy_policy(field_id,mode,morning_patrol_enabled,event_trigger_enabled,
+                   auto_reflection_enabled,evening_wrap_enabled,max_auto_water_m3_per_mu,max_daily_auto_budget_yuan,
+                   morning_patrol_time,evening_wrap_time,event_cooldown_hours,
+                   quiet_hours_enabled,quiet_hours_start,quiet_hours_end)
+                VALUES (:f,:mode,:morning,:event,:reflection,:evening,:water,:budget,
+                   :morningTime,:eveningTime,:cooldown,:quietEnabled,:quietStart,:quietEnd)
+                ON CONFLICT(field_id) DO UPDATE SET mode=excluded.mode,morning_patrol_enabled=excluded.morning_patrol_enabled,
+                   event_trigger_enabled=excluded.event_trigger_enabled,auto_reflection_enabled=excluded.auto_reflection_enabled,
+                   evening_wrap_enabled=excluded.evening_wrap_enabled,max_auto_water_m3_per_mu=excluded.max_auto_water_m3_per_mu,
+                   max_daily_auto_budget_yuan=excluded.max_daily_auto_budget_yuan,
+                   morning_patrol_time=excluded.morning_patrol_time,evening_wrap_time=excluded.evening_wrap_time,
+                   event_cooldown_hours=excluded.event_cooldown_hours,quiet_hours_enabled=excluded.quiet_hours_enabled,
+                   quiet_hours_start=excluded.quiet_hours_start,quiet_hours_end=excluded.quiet_hours_end,updated_at=now()
+                """).param("f",field).param("mode",policy.mode().name()).param("morning",policy.morningPatrolEnabled())
+                .param("event",policy.eventTriggerEnabled()).param("reflection",policy.autoReflectionEnabled())
+                .param("evening",policy.eveningWrapEnabled()).param("water",policy.maxAutoWaterM3PerMu())
+                .param("budget",policy.maxDailyAutoBudgetYuan())
+                .param("morningTime",policy.morningPatrolTime()).param("eveningTime",policy.eveningWrapTime())
+                .param("cooldown",policy.eventCooldownHours()).param("quietEnabled",policy.quietHoursEnabled())
+                .param("quietStart",policy.quietHoursStart()).param("quietEnd",policy.quietHoursEnd()).update();
+    }
+
+    List<Long> fields(List<Long> scope) {
+        if (scope!=null && scope.isEmpty()) return List.of();
+        var query=db.sql("SELECT id FROM field"+(scope==null?"":" WHERE id IN (:ids)")+" ORDER BY id");
+        if (scope!=null) query.param("ids",scope);
+        return query.query(Long.class).list();
+    }
+
+    boolean hasRun(long field,String scene,String type,OffsetDateTime since) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM agent_daily_run WHERE field_id=:f AND scenario_key=:scene
+                    AND run_type=:type AND created_at>=:since)
+                """).param("f",field).param("scene",scene).param("type",type).param("since",since).query(Boolean.class).single();
+    }
+
+    boolean hasAction(long field,String scene,String type,OffsetDateTime since,OffsetDateTime until) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM agent_action_audit WHERE field_id=:f AND scenario_key=:scene AND action_type=:type
+                    AND created_at>=:since AND created_at<:until)
+                """).param("f",field).param("scene",scene).param("type",type).param("since",since).param("until",until)
+                .query(Boolean.class).single();
+    }
+
+    long record(long field,String scene,AgentAutonomyService.Mode mode,String type,String status,
+                String headline,String summary,JsonNode metrics,Long action) {
+        return db.sql("""
+                INSERT INTO agent_daily_run(field_id,run_type,scenario_key,autonomy_mode,status,headline,summary,metrics_json,action_audit_id)
+                VALUES (:f,:type,:scene,:mode,:status,:headline,:summary,CAST(:metrics AS jsonb),:action) RETURNING id
+                """).param("f",field).param("type",type).param("scene",scene).param("mode",mode.name())
+                .param("status",status).param("headline",headline).param("summary",summary)
+                .param("metrics",metrics.toString()).param("action",action).query(Long.class).single();
+    }
+
+    JsonNode run(long id) {
+        return db.sql("SELECT to_jsonb(r)::text FROM ("+RUN_COLUMNS+" WHERE id=:id) r").param("id",id)
+                .query((r,n)->repo.parse(r.getString(1))).single();
+    }
+
+    List<JsonNode> recent(long field,String scene) {
+        return db.sql("SELECT to_jsonb(r)::text FROM ("+RUN_COLUMNS+
+                " WHERE field_id=:f AND scenario_key=:scene ORDER BY created_at DESC,id DESC LIMIT 20) r")
+                .param("f",field).param("scene",scene).query((r,n)->repo.parse(r.getString(1))).list();
+    }
+
+    List<JsonNode> pending(long field,String scene,List<Long> ids) {
+        if (ids!=null && ids.isEmpty()) return List.of();
+        var query=db.sql("SELECT to_jsonb(a)::text FROM (SELECT "+AgentRepository.ACTION_COLUMNS+
+                " FROM agent_action_audit WHERE field_id=:f AND scenario_key=:scene AND status='PENDING'"+
+                (ids==null?"":" AND id IN (:ids)")+" ORDER BY id DESC) a").param("f",field).param("scene",scene);
+        if (ids!=null) query.param("ids",ids);
+        return query.query((r,n)->repo.parse(r.getString(1))).list();
+    }
+
+    Map<String,Object> counts(long field,String scene,OffsetDateTime since) {
+        return db.sql("""
+                SELECT count(*) FILTER (WHERE status IN ('COMPLETED','AUTO_EXECUTED','NO_ACTION')) AS "autoCompleted",
+                    count(*) FILTER (WHERE status='VETOED') AS "vetoed",
+                    count(DISTINCT action_audit_id) FILTER (WHERE EXISTS
+                        (SELECT 1 FROM agent_action_audit a WHERE a.id=r.action_audit_id AND a.status='PENDING')) AS "pendingApproval"
+                FROM agent_daily_run r WHERE field_id=:f AND scenario_key=:scene AND created_at>=:since
+                """).param("f",field).param("scene",scene).param("since",since).query().singleRow();
+    }
+
+    JsonNode latestWindow(long field,String scene) {
+        return db.sql("""
+                SELECT (metrics_json->'tomorrowWindow')::text FROM agent_daily_run
+                WHERE field_id=:f AND scenario_key=:scene AND run_type='EVENING_WRAP' AND jsonb_exists(metrics_json,'tomorrowWindow')
+                ORDER BY created_at DESC,id DESC LIMIT 1
+                """)
+                .param("f",field).param("scene",scene).query((r,n)->repo.parse(r.getString(1))).optional()
+                .orElse(com.fasterxml.jackson.databind.node.NullNode.instance);
+    }
+
+    BigDecimal charged(long field,long exclude,OffsetDateTime since) {
+        return db.sql("""
+                SELECT coalesce(sum((metrics_json->>'autoCostYuan')::numeric),0) FROM agent_daily_run
+                WHERE field_id=:f AND scenario_key='live' AND id<>:id AND created_at>=:since
+                """).param("f",field).param("id",exclude).param("since",since).query(BigDecimal.class).single();
+    }
+
+    void annotate(long id,String status,String headline,String summary,ObjectNode details) {
+        db.sql("""
+                UPDATE agent_daily_run SET status=:status,headline=:headline,summary=:summary,
+                metrics_json=coalesce(metrics_json,'{}'::jsonb)||CAST(:details AS jsonb) WHERE id=:id
+                """).param("id",id).param("status",status).param("headline",headline).param("summary",summary)
+                .param("details",details.toString()).update();
+    }
+
+    boolean safetyInterval(long field) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM agent_field_memory WHERE field_id=:f AND active
+                    AND memory_type='PESTICIDE_INTERVAL' AND (expires_at IS NULL OR expires_at>now()))
+                """).param("f",field).query(Boolean.class).single();
+    }
+
+    boolean unacknowledgedWarning(long field) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM iot_alert WHERE field_id=:f AND source='real' AND status='active'
+                    AND severity IN ('warning','critical'))
+                """).param("f",field).query(Boolean.class).single();
+    }
+
+    boolean online(long field,long device) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM irrigation_device WHERE id=:id AND field_id=:f AND online
+                    AND status='active' AND access_mode<>'simulated' AND current_phase IS DISTINCT FROM 'fault')
+                """).param("id",device).param("f",field).query(Boolean.class).single();
+    }
+
+    BigDecimal estimatedWaterCost(long field,BigDecimal water) {
+        var price=db.sql("SELECT water_yuan_per_m3 FROM field_economics_profile WHERE field_id=:f")
+                .param("f",field).query(BigDecimal.class).optional().orElseGet(FieldEconomicsService::defaultWaterYuanPerM3);
+        return price.multiply(water).setScale(2,RoundingMode.CEILING);
+    }
+
+    String restoreRejectedDispatch(long action,long task) {
+        return db.sql("""
+                UPDATE agent_action_audit a SET status='PENDING',final_payload_json=NULL,operator_name=NULL,
+                    decided_at=NULL,executed_at=NULL,linked_entity_type=NULL,linked_entity_id=NULL,reflection_json=NULL
+                FROM irrigation_task t WHERE a.id=:action AND a.linked_entity_id=t.id AND t.id=:task
+                    AND a.status='EXECUTED' AND a.operator_name='agri-agent-autonomy' AND t.status='failed'
+                    AND EXISTS (SELECT 1 FROM irrigation_event_log WHERE task_id=t.id AND event_type='command_rejected')
+                    AND NOT EXISTS (SELECT 1 FROM irrigation_event_log WHERE task_id=t.id AND event_type='command_start')
+                RETURNING t.failure_reason
+                """).param("action",action).param("task",task).query(String.class).optional().orElse(null);
+    }
+
+    boolean startAcknowledged(long task) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM irrigation_event_log WHERE task_id=:id AND event_type='command_start'
+                    AND payload->>'acknowledged'='true')
+                """).param("id",task).query(Boolean.class).single();
+    }
+
+    JsonNode totals(long field,LocalDate day,OffsetDateTime since,OffsetDateTime until) {
+        return db.sql("""
+                SELECT jsonb_build_object(
+                 'farmEventCount',(SELECT count(*) FROM farm_event f WHERE f.field_id=:f AND event_date=:day
+                        AND coalesce(remark,'') NOT LIKE '【计划】%' AND coalesce(remark,'') NOT LIKE '【模拟%'),
+                 'irrigationCompleted',count(*),'reportedWaterTaskCount',count(actual_water_m3),
+                 'actualWaterM3',sum(actual_water_m3))::text
+                FROM irrigation_task WHERE field_id=:f AND status='done' AND NOT is_simulated
+                  AND finished_at>=:since AND finished_at<:until
+                """).param("f",field).param("day",day).param("since",since).param("until",until)
+                .query((r,n)->repo.parse(r.getString(1))).single();
+    }
+}

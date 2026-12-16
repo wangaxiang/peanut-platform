@@ -1,0 +1,308 @@
+package com.peanut.module.agent;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.peanut.module.auth.AuthHttp;
+import com.peanut.module.auth.AuthService;
+import com.peanut.module.field.*;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
+
+class Stage4AutonomyTest {
+    private static final long FIELD=6;
+    private final ObjectMapper json=new ObjectMapper().findAndRegisterModules();
+    private final AgentAutonomyStore store=mock(AgentAutonomyStore.class);
+    private final AgentRepository repo=mock(AgentRepository.class);
+    private final AgentActionService actions=mock(AgentActionService.class);
+    private final FieldMemoryService memories=mock(FieldMemoryService.class);
+    private final DemoScenarioService scenarios=mock(DemoScenarioService.class);
+    private final PeanutAgronomyRadar.RadarReport radar=mock(PeanutAgronomyRadar.RadarReport.class,RETURNS_DEEP_STUBS);
+    private final ArrayList<JsonNode> logs=new ArrayList<>();
+    private ObjectNode payload;
+    private double probability=10;
+    private double rainfall=0;
+    private AgentAutonomyService service;
+
+    @BeforeEach
+    void setup() {
+        var fields=mock(FieldService.class);
+        var yields=mock(PeanutYieldService.class);
+        var scout=mock(ScoutAgent.class);
+        var agronomist=mock(AgronomistAgent.class);
+        var economics=mock(EconomistAgent.class);
+        var operations=mock(OperationsAgent.class);
+        var proposals=mock(AgentProposals.class);
+        var weather=mock(FieldWeather.class);
+        var manager=mock(PlatformTransactionManager.class);
+        when(manager.getTransaction(any())).thenAnswer(i->mock(TransactionStatus.class));
+        service=new AgentAutonomyService(store,repo,json,fields,yields,scout,agronomist,economics,operations,
+                proposals,actions,memories,scenarios,weather,mock(AgentAutonomyNotifier.class),
+                new TransactionTemplate(manager),Clock.fixed(Instant.parse("2026-07-15T00:00:00Z"),ZoneOffset.UTC));
+
+        var field=mock(FieldVO.class);
+        when(field.id()).thenReturn(FIELD);
+        when(field.currentGrowthStage()).thenReturn("花针期");
+        when(field.areaMu()).thenReturn(BigDecimal.TEN);
+        when(fields.get(FIELD)).thenReturn(field);
+        var soil=mock(FieldOverview.Metrics.class);
+        when(soil.moistureSource()).thenReturn("real");
+        when(soil.relativeFcPct()).thenReturn(30d);
+        when(scout.read(eq(FIELD),any(),anyBoolean())).thenAnswer(i->new ScoutAgent.Report(
+                new ScoutAgent.Reading(soil,"实测",null,probability,rainfall,null,0,null),null));
+        when(radar.priorityAction().level()).thenReturn("high");
+        when(radar.priorityAction().summary()).thenReturn("地块缺墒");
+        when(radar.aflatoxin().level()).thenReturn("low");
+        var agro=new AgronomistAgent.Report(radar,new AgronomistAgent.Safety(false,"PASS",List.of(),null,
+                BigDecimal.ZERO,"观测"),false,List.of(),null);
+        when(agronomist.read(eq(field),isNull(),eq(false),eq(true),any(),any())).thenReturn(agro);
+        var option=new EconomistAgent.Option("IRRIGATION_AND_CALCIUM","滴灌",BigDecimal.ONE,BigDecimal.TEN,
+                BigDecimal.TEN,BigDecimal.valueOf(45),BigDecimal.ONE,BigDecimal.TEN,true,true,"复核墒情",true);
+        when(economics.compare(any(),any(),eq(agro),eq(AgentStrategyMode.BALANCED),isNull(),eq(true),eq(true)))
+                .thenReturn(new EconomistAgent.Report(new EconomistAgent.WhatIf(option,option,BigDecimal.valueOf(45),"估算"),
+                        List.of(option),null));
+        when(operations.preview(eq(field),eq(AgentStrategyMode.BALANCED),eq(option),any(),isNull()))
+                .thenReturn(new OperationsAgent.Report(null,null));
+        payload=json.createObjectNode().put("fieldId",FIELD).put("mode","water_only").put("deviceId",8)
+                .put("waterM3PerMu",new BigDecimal("0.20")).put("treatedAreaMu",10).put("totalWaterM3",2)
+                .put("maxFlowLMin",40).put("durationMin",50);
+        payload.putArray("zoneIds").add(1);
+        when(proposals.propose(eq(field),anyString(),eq(agro),isNull(),any(),anyBoolean(),eq(AgentStrategyMode.BALANCED)))
+                .thenReturn(List.of(new AgentProposals.Card(9,FIELD,"IRRIGATION_TASK","L3","PENDING",null,payload)));
+        when(weather.daily(eq(FIELD),anyString(),isNull())).thenReturn(new FieldWeather.Forecast(List.of(),List.of(),null,false,null,null));
+        when(scenarios.live(any())).thenAnswer(i->i.<Supplier<?>>getArgument(0).get());
+        when(scenarios.with(any(),any())).thenAnswer(i->i.<Supplier<?>>getArgument(1).get());
+        when(scenarios.status()).thenReturn(new DemoScenarioService.Status(false,"live","实况","",null,List.of()));
+        when(store.fields(null)).thenReturn(List.of(FIELD));
+        when(store.lock(FIELD,true)).thenReturn(true);
+        when(store.online(FIELD,8)).thenReturn(true);
+        when(weather.hasCurrentRainOutlook(FIELD)).thenReturn(true);
+        when(store.charged(eq(FIELD),anyLong(),any())).thenReturn(BigDecimal.ZERO);
+        when(store.estimatedWaterCost(eq(FIELD),any())).thenReturn(BigDecimal.valueOf(3));
+        when(store.startAcknowledged(44)).thenReturn(true);
+        when(actions.approveAutomatic(eq(9L),eq(FIELD),any())).thenReturn(json.createObjectNode().put("linkedEntityId",44));
+        when(store.record(eq(FIELD),anyString(),any(),anyString(),anyString(),anyString(),anyString(),any(),nullable(Long.class)))
+                .thenAnswer(i->{
+                    logs.add(json.createObjectNode().put("runType",i.<String>getArgument(3)).put("status",i.<String>getArgument(4))
+                            .put("summary",i.<String>getArgument(6)));
+                    return (long)logs.size();
+                });
+        when(store.run(anyLong())).thenAnswer(i->logs.get(i.<Long>getArgument(0).intValue()-1));
+    }
+
+    @AfterEach
+    void stopWorker() {
+        service.stop();
+    }
+
+    @Test
+    void incomingSignalsUseLiveScopeAndTwoHourCooldown() throws Exception {
+        mode(AgentAutonomyService.Mode.SEMI_AUTO);
+        var checked=new CountDownLatch(2);
+        var checkedBefore=new AtomicBoolean();
+        when(store.hasRun(eq(FIELD),eq("live"),eq("EVENT_RESPONSE"),any())).thenAnswer(i->{
+            assertThat(i.<java.time.OffsetDateTime>getArgument(3).toInstant())
+                    .isEqualTo(Instant.parse("2026-07-14T22:00:00Z"));
+            checked.countDown();
+            return checkedBefore.getAndSet(true);
+        });
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.IOT_ALERT,100));
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.NDVI_READY,101));
+        assertThat(checked.await(3,TimeUnit.SECONDS)).isTrue();
+        assertThat(logs).extracting(run->run.path("runType").asText()).containsExactly("EVENT_RESPONSE");
+        verify(scenarios,times(2)).live(any());
+        verifyNoInteractions(actions);
+    }
+
+    @Test
+    void advisoryOnlyRecordsAdvice() {
+        mode(AgentAutonomyService.Mode.ADVISORY);
+        service.morning();
+        assertThat(logs).hasSize(1);
+        assertThat(logs.getFirst().path("status").asText()).isEqualTo("COMPLETED");
+        verifyNoInteractions(repo,actions);
+    }
+
+    @Test
+    void semiAutoStagesAndDeduplicatesMorningAndAction() {
+        mode(AgentAutonomyService.Mode.SEMI_AUTO);
+        when(store.hasRun(eq(FIELD),eq("live"),eq("MORNING_PATROL"),any())).thenReturn(false,false,true);
+        when(store.hasAction(eq(FIELD),eq("live"),eq("IRRIGATION_TASK"),any(),any())).thenReturn(false,true);
+        service.morning();
+        service.morning();
+        service.morning();
+        assertThat(logs).extracting(run->run.path("status").asText()).containsExactly("ACTION_STAGED","NO_ACTION");
+        verify(repo).insertAction(isNull(),eq("live"),any());
+        verifyNoInteractions(actions);
+    }
+
+    @Test
+    void guardedAutoExecutesOnlyEligibleWaterAndCountsAcknowledgment() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        service.morning();
+        verify(actions).approveAutomatic(eq(9L),eq(FIELD),any());
+        verify(store).annotate(eq(1L),eq("AUTO_EXECUTED"),anyString(),anyString(),any());
+    }
+
+    @Test
+    void confirmedPreDispatchRejectionRestoresHumanApproval() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.startAcknowledged(44)).thenReturn(false);
+        when(store.restoreRejectedDispatch(9,44)).thenReturn("控制器离线");
+        service.morning();
+        verify(store).annotate(eq(1L),eq("ACTION_STAGED"),anyString(),contains("离线"),
+                argThat(details->details.path("autoCostYuan").isNull()));
+    }
+
+    @Test
+    void guardedAutoAflatoxinAndHeavyRainAreVetoed() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(radar.aflatoxin().level()).thenReturn("high","low");
+        service.morning();
+        probability=80;
+        rainfall=16;
+        service.morning();
+        assertThat(logs).extracting(run->run.path("status").asText()).containsExactly("VETOED","VETOED");
+        assertThat(logs.get(0).path("summary").asText()).contains("黄曲霉");
+        assertThat(logs.get(1).path("summary").asText()).contains("降雨");
+        verifyNoInteractions(actions,repo);
+    }
+
+    @Test
+    void guardedAutoStagesWhenQuotaOrBudgetIsExceeded() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        payload.put("waterM3PerMu",new BigDecimal("0.26")).put("totalWaterM3",new BigDecimal("2.60"));
+        service.morning();
+        verify(store).annotate(eq(1L),eq("ACTION_STAGED"),anyString(),contains("单次"),any());
+        payload.put("waterM3PerMu",new BigDecimal("0.20")).put("totalWaterM3",2);
+        when(store.charged(eq(FIELD),anyLong(),any())).thenReturn(BigDecimal.valueOf(495));
+        service.morning();
+        verify(store).annotate(eq(2L),eq("ACTION_STAGED"),anyString(),contains("预算"),any());
+        payload.put("durationMin",70);
+        service.morning();
+        verify(store).annotate(eq(3L),eq("ACTION_STAGED"),anyString(),contains("放水上限"),any());
+        verifyNoInteractions(actions);
+    }
+
+    @Test
+    void simulatedDayReturnsFourOrderedRunsWithoutDispatch() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(scenarios.active()).thenReturn(true);
+        when(scenarios.snapshot()).thenReturn(DemoScenarioService.Scenario.FLOWERING);
+        when(scenarios.status()).thenReturn(new DemoScenarioService.Status(true,"flowering_drought","演练","",
+                LocalDate.of(2026,7,15),List.of()));
+        when(store.hasAction(eq(FIELD),eq("flowering_drought"),eq("IRRIGATION_TASK"),any(),any())).thenReturn(false,true);
+        when(store.pending(FIELD,"flowering_drought",List.of(9L))).thenReturn(List.of(json.createObjectNode().put("id",9L)));
+        var result=service.simulate(FIELD,List.of(FIELD));
+        assertThat(result.runs()).extracting(run->run.path("runType").asText())
+                .containsExactly("MORNING_PATROL","EVENT_RESPONSE","AUTO_REFLECTION","EVENING_WRAP");
+        assertThat(result.pendingActions()).hasSize(1);
+        verifyNoInteractions(actions);
+        verify(memories,never()).reviewInternal(anyLong());
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked","rawtypes"})
+    void batchSkipsVetoAndUnacknowledgedWarning() {
+        var db=mock(JdbcClient.class);
+        var sql=mock(JdbcClient.StatementSpec.class);
+        var mapped=mock(JdbcClient.MappedQuerySpec.class);
+        when(db.sql(anyString())).thenReturn(sql);
+        when(sql.param(eq("id"),any())).thenReturn(sql);
+        when(sql.query(any(RowMapper.class))).thenReturn(mapped);
+        var veto=json.createObjectNode().put("fieldId",FIELD).put("status","VETOED_BLOCKED");
+        var warn=json.createObjectNode().put("fieldId",FIELD).put("status","PENDING");
+        warn.putObject("proposedPayload").put("requiresAcknowledgement",true);
+        when(mapped.optional()).thenReturn(Optional.of(veto),Optional.of(warn));
+        var real=new AgentActionService(db,json,repo,null,null,memories);
+        var result=real.batchApprove(List.of(11L,12L),new MockHttpServletRequest());
+        assertThat(result.approved()).isEmpty();
+        assertThat(result.failed()).isEmpty();
+        assertThat(result.skipped()).extracting(AgentActionService.BatchItem::id).containsExactly(11L,12L);
+    }
+
+    @Test
+    void customScheduleTimeAndQuietHoursControlAutoTicks() {
+        // Test clock is 2026-07-15T00:00:00Z = 08:00 Asia/Shanghai
+        var custom=new AgentAutonomyService.Policy(AgentAutonomyService.Mode.SEMI_AUTO,true,true,true,true,
+                new BigDecimal("0.25"),BigDecimal.valueOf(500),"08:00","20:30",4,false,"22:00","06:00");
+        when(store.policy(FIELD)).thenReturn(custom);
+        service.scheduleTick();
+        assertThat(logs).extracting(run->run.path("runType").asText()).containsExactly("MORNING_PATROL");
+
+        logs.clear();
+        var quiet=new AgentAutonomyService.Policy(AgentAutonomyService.Mode.SEMI_AUTO,true,true,true,true,
+                new BigDecimal("0.25"),BigDecimal.valueOf(500),"08:00","20:30",4,true,"07:00","09:00");
+        when(store.policy(FIELD)).thenReturn(quiet);
+        service.scheduleTick();
+        assertThat(logs).isEmpty();
+
+        var overnight=new AgentAutonomyService.Policy(AgentAutonomyService.Mode.SEMI_AUTO,true,true,true,true,
+                new BigDecimal("0.25"),BigDecimal.valueOf(500),"06:30","20:30",2,true,"22:00","06:00");
+        assertThat(AgentAutonomyService.inQuietHours(overnight,java.time.LocalTime.of(23,30))).isTrue();
+        assertThat(AgentAutonomyService.inQuietHours(overnight,java.time.LocalTime.of(5,59))).isTrue();
+        assertThat(AgentAutonomyService.inQuietHours(overnight,java.time.LocalTime.of(6,0))).isFalse();
+    }
+
+    @Test
+    void patrolNowRunsInLiveAndRejectsActiveScenario() {
+        mode(AgentAutonomyService.Mode.SEMI_AUTO);
+        when(store.pending(FIELD,"live",List.of(9L))).thenReturn(List.of(json.createObjectNode().put("id",9L)));
+        var result=service.patrolNow(FIELD,List.of(FIELD));
+        assertThat(result.runs()).hasSize(1);
+        assertThat(result.runs().getFirst().path("runType").asText()).isEqualTo("MORNING_PATROL");
+        assertThat(result.runs().getFirst().path("status").asText()).isEqualTo("ACTION_STAGED");
+        assertThat(result.pendingActions()).hasSize(1);
+
+        when(scenarios.active()).thenReturn(true);
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->service.patrolNow(FIELD,List.of(FIELD)))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    @Test
+    void viewerCanReadTheirFieldButCannotWrite() throws Exception {
+        var mvc=MockMvcBuilders.standaloneSetup(new AgentAutonomyController(service,actions)).build();
+        var viewer=new AuthService.User(5,"viewer","VIEWER",List.of(FIELD));
+        String key=AuthHttp.class.getName()+".user";
+        when(store.policy(FIELD)).thenReturn(AgentAutonomyService.DEFAULT_POLICY);
+        mvc.perform(get("/api/agent/autonomy/inbox").param("fieldId","6").requestAttr(key,viewer)).andExpect(status().isOk());
+        mvc.perform(get("/api/agent/autonomy/inbox").param("fieldId","7").requestAttr(key,viewer)).andExpect(status().isForbidden());
+        mvc.perform(put("/api/agent/autonomy/policy/6").requestAttr(key,viewer).contentType("application/json")
+                .content("{\"mode\":\"ADVISORY\"}")).andExpect(status().isForbidden());
+        mvc.perform(post("/api/agent/autonomy/patrol-now").requestAttr(key,viewer)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/agent/autonomy/simulate-day").requestAttr(key,viewer)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/agent/actions/batch-approve").requestAttr(key,viewer).contentType("application/json")
+                .content("{\"actionIds\":[9]}")).andExpect(status().isForbidden());
+    }
+
+    private void mode(AgentAutonomyService.Mode mode) {
+        when(store.policy(FIELD)).thenReturn(new AgentAutonomyService.Policy(mode,true,true,true,true,
+                new BigDecimal("0.25"),BigDecimal.valueOf(500)));
+    }
+}

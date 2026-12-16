@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.peanut.module.agent.AgentAutonomyService;
+import org.springframework.context.ApplicationEventPublisher;
 import com.peanut.module.pest.PestScanService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,13 +34,15 @@ class PatrolImages {
     private final PatrolService patrol;
     private final PatrolDeviceService devices;
     private final PestScanService pests;
+    private final ApplicationEventPublisher autonomyEvents;
     private final RestClient ai;
     private final Path directory;
 
-    PatrolImages(PatrolRepository repository, PatrolService patrol, PatrolDeviceService devices, PestScanService pests,
+    PatrolImages(PatrolRepository repository, PatrolService patrol, PatrolDeviceService devices, PestScanService pests, ApplicationEventPublisher autonomyEvents,
             @Value("${ai-service.base-url}") String aiUrl,
             @Value("${patrol.image-directory}") String directory) {
         this.repository = repository;
+        this.autonomyEvents = autonomyEvents;
         this.patrol = patrol;
         this.devices = devices;
         this.pests = pests;
@@ -79,8 +83,9 @@ class PatrolImages {
     void processNextImage() {
         repository.claimImage().ifPresent(job -> {
             JsonNode result;
+            PatrolFlight flight;
             try {
-                PatrolFlight flight = patrol.flight(job.id());
+                flight = patrol.flight(job.id());
                 JsonNode capabilities = flight.droneDeviceId() == null ? null : devices.get(flight.droneDeviceId()).capabilities();
                 boolean demo=job.rawPath().startsWith("demo/");
                 int red = capabilities == null || demo ? 3 : capabilities.path("redBand").asInt(3);
@@ -99,7 +104,12 @@ class PatrolImages {
                 repository.finishImage(job, null, error);
                 return;
             }
-            if (repository.finishImage(job, result, null)) pests.afterNdvi(job.id(), job.rawPath());
+            if (repository.finishImage(job, result, null)) {
+                if (!job.rawPath().startsWith("demo/") && !"simulated".equals(flight.droneAccessMode())) {
+                    autonomyEvents.publishEvent(new AgentAutonomyService.Signal(flight.fieldId(),AgentAutonomyService.EventKind.NDVI_READY,flight.id()));
+                }
+                pests.afterNdvi(job.id(), job.rawPath());
+            }
         });
     }
 

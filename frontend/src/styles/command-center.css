@@ -96,17 +96,13 @@
   max-height: calc(100% - var(--map-panels-top, 88px) - 85px); overflow:auto; padding: 14px; border: 1px solid var(--command-line);
   background: rgba(255, 255, 255, .95); backdrop-filter: blur(12px); border-radius: 18px;
   box-shadow: 0 12px 32px rgba(15, 42, 30, .14), 0 2px 6px rgba(15, 42, 30, .05);
-  scrollbar-width: thin; scrollbar-color: rgba(21, 94, 66, .2) transparent;
 }
 .command-map.is-dark .field-sidebar, .command-map.is-dark .field-detail {
   background: var(--command-frost); box-shadow: 0 12px 34px #06140d88;
 }
-.command-map .field-sidebar::-webkit-scrollbar, .command-map .field-rows::-webkit-scrollbar { width: 5px; }
-.command-map .field-sidebar::-webkit-scrollbar-thumb, .command-map .field-rows::-webkit-scrollbar-thumb {
-  background: rgba(21, 94, 66, .18); border-radius: 99px;
-}
 .command-map .field-sidebar .el-input__wrapper, .command-map .field-row { border-radius: 10px; }
-.command-map .field-rows { max-height: 51vh; scrollbar-width: thin; scrollbar-color: rgba(21, 94, 66, .2) transparent; }
+.command-map .field-rows { max-height: 51vh; }
+.command-map.is-dark, .bp-drawer.is-dark { --scrollbar-thumb: rgba(169, 237, 191, .24); --scrollbar-hover: rgba(169, 237, 191, .4); }
 .command-map .field-detail { inset:var(--map-panels-top,88px) 18px auto auto; width:min(350px,36%); padding:0;
   display:flex; flex-direction:column; overflow:hidden; }
 .command-map .field-detail .detail-header { flex:none; }
@@ -207,6 +203,17 @@
 .botanical-select { width: 100%; min-width: 104px; }
 .botanical-select .el-select__wrapper, .bp-grid .el-input__wrapper, .bp-grid .el-textarea__inner { border-radius: 11px; min-height: 40px; }
 .bp-grid .monitor-panel { box-shadow: var(--panel-shadow); }
+:where(.dashboard-workbench, .pest-workbench, .ps-workbench) {
+  --workbench-gap: clamp(12px, 1.2vw, 18px);
+  --workbench-wash: #f6faf7;
+  --workbench-line: #dce8e0;
+}
+.bp-grid :is(.dashboard-workbench, .pest-workbench, .ps-workbench) .bp-page-bar {
+  padding-block: 10px 14px; border-bottom-color: var(--workbench-line);
+}
+.bp-grid :is(.dashboard-workbench, .pest-workbench, .ps-workbench) .bp-page-bar h1 {
+  color: #173b2c; font-size: clamp(1.25rem, 1.8vw, 1.56rem); letter-spacing: -.025em;
+}
 .bp-grid .iot-heading h1, .bp-grid .knowledge-heading h1 { letter-spacing: -.045em; }
 .ops-page .ops-filters { margin:0; padding:8px 12px; border-radius:14px; }
 .ops-page .ops-cards { margin-top:0; gap:10px; }
@@ -227,7 +234,7 @@
 .ops-page .ops-section h2 { margin-bottom: 14px; }
 .bp-drawer { width: min(520px, 100vw); padding: 0; background: #f6f9f6; font-variant-numeric: tabular-nums; }
 @media (max-width:760px) { .bp-drawer { width:100vw; border-radius:0; } }
-.bp-drawer[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; grid-template-areas: "head" "context" "timeline" "composer"; overflow: hidden; }
+.bp-drawer[open] { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); grid-template-areas: "head" "tabs" "context" "timeline"; overflow: hidden; }
 .bp-drawer-head { grid-area: head; padding: 20px; color: #f3fbf4; background: linear-gradient(130deg, #102e22, #1c5138); }
 .copilot-title { flex: 1; }
 .copilot-title h2 { margin: 0 0 4px; font-size: 23px; letter-spacing: -.04em; }

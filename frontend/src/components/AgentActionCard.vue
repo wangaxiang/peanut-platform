@@ -1,18 +1,20 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { ElSelect, ElOption } from 'element-plus'
-import { Delete } from '@element-plus/icons-vue'
+import { Delete, Warning } from '@element-plus/icons-vue'
 import { approveAgentAction, rejectAgentAction } from '../api/agent'
+import { decodeBlobError } from '../api/blobError'
+import { getReportPdf } from '../api/knowledge'
 import { useAuthStore } from '../stores/auth'
 import { metrics, units, operators } from './watchdogLabels'
 import { memoryTypes } from './memoryTypes'
 
 const props = defineProps({ action:{ type:Object, required:true }, saved:Boolean, targetField:String, locked:Boolean })
-const emit = defineEmits(['updated'])
+const emit = defineEmits(['updated','follow-up','busy'])
 const auth = useAuthStore()
-const titles = { IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线', WATCHDOG_CREATE:'启用主动哨兵', MEMORY_SAVE:'保存地块记忆' }
-const links = { IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案', WATCHDOG_CREATE:'查看监测地块', MEMORY_SAVE:'查看地块档案' }
-const confirmLabels = { MEMORY_SAVE:'确认记住', WATCHDOG_CREATE:'确认启用哨兵', IRRIGATION_TASK:'审批并派发' }
+const titles = { IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线', WATCHDOG_CREATE:'启用主动哨兵', MEMORY_SAVE:'保存地块记忆', PATROL_MISSION:'无人机巡田任务', GROWTH_REPORT:'农情长势报告 (PDF)' }
+const links = { IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案', WATCHDOG_CREATE:'查看监测地块', MEMORY_SAVE:'查看地块档案', PATROL_MISSION:'前往无人机巡田', GROWTH_REPORT:'查看 / 下载 PDF' }
+const confirmLabels = { MEMORY_SAVE:'确认记住', WATCHDOG_CREATE:'确认启用哨兵', IRRIGATION_TASK:'审批并派发', PATROL_MISSION:'确认创建巡田', GROWTH_REPORT:'一键生成报告' }
 const types = { SOW:'播种', FERTILIZE:'施肥', SPRAY:'施药', HARVEST:'采收', IRRIGATE:'灌溉', INSPECT:'巡田', CLEARING:'清田', DRAIN:'排涝', GROWTH_CONTROL:'控旺', FOLIAR_CALCIUM:'叶面补钙', MULCH_WEED:'覆膜除草', DRYING:'晾晒' }
 const writable = computed(() => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
 const pending = computed(() => props.action.status === 'PENDING')
@@ -20,6 +22,13 @@ const busy = ref(false), confirm = ref(false), error = ref('')
 const disabled = computed(() => !writable.value || busy.value || !props.saved || props.locked)
 const draft = ref()
 const quota = ref()
+const patrol = computed(() => props.action.actionType === 'PATROL_MISSION')
+const blocked = computed(() => props.action.status === 'VETOED_BLOCKED' || props.action.actionType === 'VETOED_BLOCKED')
+const receiptLink = computed(() => props.action.receipt?.deepLink)
+const opensNewTab = computed(() => /^(?:\/api\/|https?:\/\/)/i.test(receiptLink.value ?? ''))
+const warnings = computed(() => Array.isArray(draft.value.warnings) ? draft.value.warnings : [])
+const advisory = computed(() => warnings.value.length
+  ? draft.value.advisory?.replace('。' + warnings.value.join('；'), '') : draft.value.advisory)
 watch(() => props.action, action => {
   draft.value = JSON.parse(JSON.stringify(action.finalPayload ?? action.proposedPayload))
   if (action.actionType==='IRRIGATION_TASK') quota.value = Number.isFinite(draft.value.waterM3PerMu)
@@ -35,6 +44,18 @@ const capacity = computed(() => {
   if (d.maxFlowLMin && d.durationMin) return Math.floor(d.maxFlowLMin * d.zoneIds.length * d.durationMin / 10) / 100
 })
 const depth = computed(() => draft.value.waterM3PerMu * 1.5)
+const scheduledAt = computed({
+  get() {
+    if (!draft.value.scheduledAt) return ''
+    const time = new Date(draft.value.scheduledAt)
+    if (!Number.isFinite(time.getTime())) return ''
+    return new Date(time.getTime() - time.getTimezoneOffset() * 60000).toISOString().slice(0,16)
+  },
+  set(value) {
+    draft.value.scheduledAt = value ? new Date(value).toISOString() : null
+    if (value) draft.value.scheduleCron = null
+  },
+})
 function changeWater(event) {
   const d = draft.value
   quota.value = event.target.value
@@ -45,6 +66,7 @@ function changeWater(event) {
   if (d.fertilizer && d.totalWaterM3 > 0) d.fertilizer.concentrationPct = Math.ceil(d.fertilizer.calciumNitrateKg * 100000 / d.totalWaterM3) / 1000000
 }
 const warning = computed(() => {
+  if (patrol.value && !draft.value.droneDeviceId) return '未匹配在线无人机，请绑定或启用设备后重新起草。'
   if (props.action.actionType !== 'IRRIGATION_TASK') return
   const d = draft.value
   if (!d.deviceId) return '未匹配在线控制器，暂不可派发'
@@ -53,12 +75,12 @@ const warning = computed(() => {
   if (d.fertilizer?.concentrationPct > d.maxConcentrationPct) return '超过安全浓度，请增加水量'
 })
 async function decide(approve,confirmed=false) {
-  if (!pending.value || disabled.value) return
+  if (!pending.value || blocked.value || disabled.value || (approve && warning.value)) return
   if (approve && props.action.safetyLevel === 'L3') {
-    if (warning.value) return
     if (!confirmed || !confirm.value) { confirm.value = true; return }
   }
   busy.value = true
+  emit('busy',true)
   error.value = ''
   try {
     const payload = confirm.value ? { ...draft.value, acknowledgeWarnings:true } : draft.value
@@ -69,18 +91,51 @@ async function decide(approve,confirmed=false) {
     error.value = e.response?.data?.msg ?? e.response?.data?.message ?? e.message
   } finally {
     confirm.value = busy.value = false
+    emit('busy',false)
+  }
+}
+
+async function openReceipt(event) {
+  if (props.action.actionType !== 'GROWTH_REPORT' || !auth.enabled || !receiptLink.value?.startsWith('/api/')) return
+  event.preventDefault()
+  const tab = window.open('about:blank', '_blank')
+  if (!tab) { error.value = '浏览器拦截了 PDF 窗口'; return }
+  tab.opener = null
+  error.value = ''
+  try {
+    const url = URL.createObjectURL(await getReportPdf(receiptLink.value))
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+    tab.location.replace(url)
+  } catch (failure) {
+    tab.close()
+    error.value = await decodeBlobError(failure,'无法打开 PDF')
   }
 }
 </script>
 
 <template>
-  <form class="action" :class="{ blocked:action.actionType==='VETOED_BLOCKED' }" @submit.prevent="decide(true,$event.submitter?.value==='confirm')">
+  <form class="action" :class="{ blocked }" @submit.prevent="decide(true,$event.submitter?.value==='confirm')">
     <header><strong>{{ titles[action.actionType] }}</strong><span :class="action.safetyLevel">{{ action.safetyLevel }}</span><small>{{ status }}</small></header>
     <b v-if="targetField">{{ targetField }}</b>
-    <template v-if="action.actionType==='VETOED_BLOCKED'">
-      <b>已触农学安全红线，禁止直接派发</b><div>{{ action.vetoReason }}</div>
+    <template v-if="blocked">
+      <b>红牌拦截 · 已触发农学安全红线，禁止派发</b><div>{{ action.vetoReason }}</div>
     </template>
     <fieldset v-else :disabled="!pending || disabled || confirm">
+      <template v-if="patrol">
+        <label>任务名称<input required maxlength="100" v-model.trim="draft.taskName"></label>
+        <label>巡检目的<textarea rows="2" maxlength="240" v-model.trim="draft.purpose" /></label>
+        <div class="pair patrol-summary">
+          <span>已按地块边界规划 <b>{{ draft.waypointCount }}</b> 个航点</span>
+          <span v-if="draft.droneDeviceId">匹配无人机 <b>#{{ draft.droneDeviceId }}</b></span>
+        </div>
+        <label>计划执行时间<input type="datetime-local" v-model="scheduledAt"></label>
+        <small v-if="!draft.scheduledAt && !draft.scheduleCron">创建后手动起飞</small>
+      </template>
+      <template v-if="action.actionType==='GROWTH_REPORT'">
+        <p class="report-title">{{ draft.title }}</p>
+        <label>报告截止日期<input type="date" required v-model="draft.reportDate"></label>
+        <p class="report-summary">{{ draft.summaryHint || '汇总近 7 日墒情、气象、农事与长势评估，生成 PDF 报告。' }}</p>
+      </template>
       <template v-if="action.actionType==='MEMORY_SAVE'">
         <label>标题<input required maxlength="120" v-model.trim="draft.title"></label>
         <label>分类
@@ -115,8 +170,7 @@ async function decide(approve,confirmed=false) {
           </template>
         </div>
         <small v-if="Number.isFinite(draft.waterM3PerMu) && draft.waterM3PerMu !== Number(draft.waterM3PerMu.toFixed(2))">定额为约数，本次按总水量派发。</small>
-        <small>{{ draft.advisory }}</small>
-        <aside v-if="pending && warning">{{ warning }}</aside>
+        <small>{{ advisory }}</small>
       </template>
       <template v-if="action.actionType==='PRESCRIPTION_DRAFT'">
         <label>处方标题<input required maxlength="160" v-model.trim="draft.title"></label>
@@ -141,17 +195,32 @@ async function decide(approve,confirmed=false) {
         <aside v-if="pending && event.safetyIntervalDays">入账后将自动记录 {{ event.safetyIntervalDays }} 天安全间隔期记忆，实际以产品标签为准</aside>
       </section>
     </fieldset>
+    <aside v-if="!blocked && (warnings.length || (pending && warning))" class="action-warning">
+      <b><Warning aria-hidden="true" />黄牌提醒<span v-if="pending && !warning"> · 可确认</span></b>
+      <ul v-if="warnings.length"><li v-for="(item,index) in warnings" :key="index">{{ item }}</li></ul>
+      <p v-if="pending && warning">
+        {{ warning }} <a v-if="patrol" :href="'#/patrol/devices?fieldId='+action.fieldId">前往设备接入</a>
+      </p>
+    </aside>
     <Transition name="agent-fade" mode="out-in">
-      <div v-if="action.status==='EXECUTED'" class="receipt">
-        已真实写入系统 <a :href="action.receipt.deepLink">{{ links[action.actionType] }} →</a>
-        <div v-if="action.receipt.memoryHint">{{ action.receipt.memoryHint }}</div>
+      <div v-if="action.status==='EXECUTED'">
+        <div class="receipt">
+          已写入系统 <a v-if="receiptLink" :href="receiptLink" :target="opensNewTab ? '_blank' : undefined"
+            :rel="opensNewTab ? 'noopener' : undefined" @click="openReceipt">{{ links[action.actionType] }}</a>
+          <div v-if="action.receipt?.memoryHint">{{ action.receipt.memoryHint }}</div>
+        </div>
+        <div v-if="action.receipt?.followUp?.label" class="action-follow-up">
+          <span>{{ action.receipt.followUp.prompt ? '下一步建议 · ' : '' }}{{ action.receipt.followUp.label }}</span>
+          <button v-if="writable && action.receipt.followUp.prompt" type="button" :disabled="locked"
+            @click="emit('follow-up',{fieldId:action.fieldId,message:action.receipt.followUp.prompt})">一键衔接</button>
+        </div>
       </div>
-      <footer v-else-if="pending && confirm">
+      <footer v-else-if="pending && !blocked && confirm">
         确认向{{ targetField || '地块' }}下发此水肥任务？
         <button type="button" :disabled="busy" @click="confirm=false">取消</button>
         <button class="primary" type="submit" value="confirm" :disabled="disabled">确认派发</button>
       </footer>
-      <footer v-else-if="pending">
+      <footer v-else-if="pending && !blocked">
         <small v-if="!writable">只读账号仅支持查看推演</small>
         <small v-else-if="!saved">会话保存后可审批</small>
         <button type="button" :disabled="disabled" @click="decide(false)">驳回</button>
@@ -177,6 +246,15 @@ header small { padding:2px 8px; border-radius:12px; background:#f6f9f6 }
 .blocked header small { color:#b43a35; background:white }
 small { color:#607568; font-size:12px }
 fieldset { padding:0; margin:0; border:0; min-width:0 }
+fieldset > label { display:block; margin-top:8px }
+.patrol-summary { padding:8px 10px; border-radius:9px; background:#edf6ef; color:#345947 }
+.report-title { margin:6px 0; font-weight:650 }
+.report-summary { margin:8px 0 0 }
+.action-warning { color:#785019; border:1px solid #efd3a2; border-radius:10px }
+.action-warning b { display:flex; align-items:center; gap:5px }
+.action-warning ul { margin:4px 0 0; padding-inline-start:20px }
+.action-warning p { margin:4px 0 0 }
+.action-warning a { margin-inline-start:0 }
 section+section,footer { border-top:1px solid #dce8e0; margin-top:12px; padding:12px 0 0 }
 footer { flex-wrap:wrap }
 .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:8px 0 }
@@ -189,6 +267,15 @@ button:enabled:hover { transform:scale(1.03) }
 button:disabled { opacity:.5; cursor:default }
 button.primary { background:#155e42; color:white }
 svg { width:15px; vertical-align:middle }
+.action-follow-up { display:flex; flex-wrap:wrap; gap:3px 9px; align-items:center; margin:6px 0 0; color:#4f6c5e }
+.action-follow-up > button { min-height:44px }
+.is-dark .action { background:#163327; border-color:#365747; color:#e7f7ec; color-scheme:dark }
+.is-dark .action :is(strong,button:not(.primary),small,.action-follow-up) { color:#a9edbf }
+.is-dark .action :is(header small,header span,.receipt,button:not(.primary),input,textarea,.patrol-summary) { background:#204635; color:#e7f7ec; border-color:#365747 }
+.is-dark .action :is(aside,.L3,footer:has([value="confirm"])) { background:#47351f; color:#ffc780; border-color:#7d6037 }
+.is-dark .action.blocked,.is-dark .action.blocked :is(strong,header span,header small),.is-dark .action [role="alert"] { background:#4a2526; color:#ffb5ae }
+.is-dark .action :deep(.el-select) { --el-fill-color-blank:#204635; --el-text-color-regular:#e7f7ec; --el-border-color:#365747 }
+@media(prefers-reduced-motion:reduce) { .action button { transition:none } }
 a { color:inherit; font-weight:600; margin-left:10px }
 @media(max-width:760px) {
   button,input,:deep(.el-select__wrapper) { min-height:44px }

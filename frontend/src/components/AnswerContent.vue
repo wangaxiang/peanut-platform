@@ -45,9 +45,19 @@ markdown.renderer.rules.text = (tokens,index) => markdown.utils.escapeHtml(token
   .replace(/\[(\d{1,3})\]|【资料\s*(\d{1,3})】/g,(mark,index,refNumber)=>{
     const number = index ?? refNumber
     return citedSource(number)&&!props.streaming
-    ? '<sup><button type="button" class="inline-citation" aria-label="查看引用 '+number+'" data-citation="'+number+'">'+mark+'</button></sup>' : mark
+    ? '<button type="button" class="inline-citation" aria-label="查看引用 '+number+'" aria-haspopup="dialog" data-citation="'+number+'">'+mark+'</button>' : mark
   })
-const rendered = computed(()=>markdown.render(props.streaming?props.answer.replace(/【资料\s*\d+】/g,''):props.answer))
+const sectionHeading = /^(?:#{1,6}[ \t]+)?(?:\*\*)?(判断依据|本周建议)[:：]?(?:\*\*)?[:：]?[ \t]*$/gm
+const rendered = computed(() => {
+  let answer = props.streaming ? props.answer.replace(/【资料\s*\d+】/g,'') : props.answer
+  if (props.eventHost === '#copilot-drawer') {
+    const organized = answer.replace(sectionHeading, '\n\n**$1**\n')
+    if (organized !== answer) {
+      answer = organized.trimStart().replace(/^[^\n]+/, line => /^(?:\*\*|#|[-*] )/.test(line) ? line : '**'+line+'**')
+    }
+  }
+  return markdown.render(answer)
+})
 const sourceLabel = source => '《'+source.sourceTitle+'》'+(source.sectionTitle?' · '+source.sectionTitle:'')
 function inlineCitation(event) {
   const target=event.target.closest('button.inline-citation')
@@ -127,6 +137,7 @@ function restoreFocus() {
     <div v-if="actions" class="answer-tools">
       <el-button link type="primary" :icon="CopyDocument" @click="copy">复制建议</el-button>
       <el-button link type="primary" :icon="Download" @click="exportMarkdown">导出 Markdown</el-button>
+      <slot name="tools" />
       <el-button v-if="canWrite && !hideQuickEvent" link type="primary" @click="useAdvice">转为农事记录</el-button>
       <a v-if="canWrite" :href="'#/patrol/missions?fieldId='+fieldId+'&draft=1'">创建巡田任务</a>
     </div>
@@ -152,17 +163,29 @@ function restoreFocus() {
   margin-top:8px; color:#4e6758; font-size:.84rem; animation:citation-enter 160ms ease-out; }
 .answer-continuation .el-button { min-height:24px; transition:transform 140ms ease; }
 .answer-continuation .el-button:active:not(:disabled) { transform:scale(.97); }
-.answer-markdown :deep(:is(ol, ul)) { margin: .5rem 0; padding-inline-start: 1.4rem; }
+.answer-markdown { line-height:1.65; }
+.answer-markdown :deep(p) { margin:0 0 .6rem; }
+.answer-markdown :deep(strong) { color:#124c35; font-weight:700; }
+.answer-markdown :deep(:is(ol, ul)) { margin:.25rem 0 .8rem; padding-inline-start:1.35rem; }
+.answer-markdown :deep(li + li) { margin-top:.25rem; }
+.answer-markdown :deep(li > p) { margin-bottom:0; }
+.answer-markdown :deep(> :last-child) { margin-bottom:0; }
+:global(.is-dark .answer-markdown strong) { color:#b2f2c8; }
 .answer-markdown :deep(table) { border-collapse:collapse; max-width:100%; overflow-wrap:anywhere; }
 .answer-markdown :deep(:is(td,th)) { border:1px solid #d5e0d9; padding:.35rem .55rem; }
 .answer-markdown :deep(pre) { white-space:pre-wrap; overflow-wrap:anywhere; }
-.answer-markdown :deep(.inline-citation) { border:0; background:transparent; color:#155a91; cursor:pointer; min-height:24px; }
+.answer-markdown :deep(button.inline-citation) {
+  position:relative; display:inline-block; padding:1px 5px; margin:0 2px; min-height:auto;
+  border:1px solid #c6dfd0; border-radius:5px; background:#e6f3eb; color:#145b40;
+  font-size:.72rem; line-height:1.3; vertical-align:1px; white-space:nowrap; cursor:pointer;
+}
+.answer-markdown :deep(button.inline-citation:focus-visible) { outline:2px solid currentColor; outline-offset:2px; }
+:global(.is-dark .answer-markdown button.inline-citation) { background:#224935; border-color:#3b6a52; color:#b2f2c8; }
 .answer-confidence { padding:8px 12px; background:#fff4dc; color:#713f12; border-radius:8px; }
 .answer-markdown.is-streaming::after { display:inline-block; content:''; width:2px; height:1em; background:#156144; animation:stream-caret 1s steps(2,start) infinite; }
 @keyframes stream-caret { to { opacity:0; } }
 @media (prefers-reduced-motion:reduce) { .answer-markdown.is-streaming::after { animation:none; } }
-@media (pointer:coarse) { .answer-markdown :deep(.inline-citation) { min-height:44px; } }
-.answer-content li + li, .answer-content p + p { margin-top: .4rem; }
+@media (pointer:coarse) { .answer-markdown :deep(button.inline-citation::after) { content:''; position:absolute; inset:-13px 0; } }
 .answer-citations { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
 .answer-citations > button { display: inline-flex; align-items: center; gap: .35rem; min-height: 32px;
   padding: .2rem .65rem; border: 1px solid #c9ded1; border-radius: 24px; color: #156144; cursor: pointer; }

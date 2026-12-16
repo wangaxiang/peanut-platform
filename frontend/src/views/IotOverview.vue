@@ -243,7 +243,7 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
       </section>
       <section class="monitor-panel ops-section">
         <h2>关键环境指标</h2>
-        <p v-if="summary&&!summary.metrics.length" class="ops-muted">当前筛选范围暂无环境指标上报。</p>
+        <p v-if="summary&&!summary.metrics.length" class="ops-muted environment-empty">当前筛选范围暂无环境指标上报。</p>
         <ul v-if="summary" class="ops-list ops-metrics">
           <li v-for="metric in summary.metrics" :key="metric.code">
             <span class="environment-metric-label">{{ plainMetrics[metric.code]??metric.label }}</span>
@@ -281,6 +281,31 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
 </template>
 
 <style scoped>
+.dashboard-workbench { display:grid; gap:var(--workbench-gap); }
+.dashboard-workbench .monitor-panel { border-color:var(--workbench-line); border-radius:16px; box-shadow:none; }
+.dashboard-workbench .ops-filters { padding:0; border:0; background:transparent; overflow:visible; }
+.dashboard-workbench .ops-cards,.dashboard-workbench .ops-split,.dashboard-workbench .ops-triple { gap:var(--workbench-gap); margin:0; }
+.dashboard-workbench .ops-card { gap:12px; min-height:104px; padding:14px; }
+.dashboard-workbench .ops-section { padding:clamp(14px,1.3vw,20px); margin:0; }
+.dashboard-workbench .ops-section h2 { margin:0 0 12px; }
+.dashboard-workbench .ops-list > li { border-color:var(--workbench-line); }
+.dashboard-workbench .ops-list > li:last-child { border-bottom:0; }
+.dashboard-workbench .ops-row-button { background:var(--workbench-wash); border-radius:9px; }
+.dashboard-workbench .ops-row-button[aria-pressed=true] { background:#eaf4ed; }
+.dashboard-workbench .ops-metrics {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); gap:10px; margin:0;
+}
+.dashboard-workbench .ops-metrics > li {
+  grid-template-rows:auto auto auto 1fr; align-content:start; gap:5px; padding:12px;
+  border:0; border-radius:14px; background:var(--workbench-wash);
+}
+.ops-metrics strong { color:#155e42; font-size:clamp(1.18rem,2vw,1.62rem); line-height:1.2; }
+.ops-metrics > li > a { grid-row:auto; align-self:end; }
+.dashboard-workbench .ops-recent-empty,.dashboard-workbench .environment-empty {
+  margin:0; padding:10px 12px; border:0; border-radius:14px; background:var(--workbench-wash);
+}
+.dashboard-workbench .ops-recent-empty svg { color:#678373; }
+.dashboard-workbench .dashboard-map :deep(.iot-location-canvas) { min-height:clamp(290px,40dvh,390px); border-radius:14px; border:0; }
 .device-map-bubble {
   bottom: 14px;
   left: 14px;
@@ -290,10 +315,9 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
   flex-direction: column;
   overflow: hidden;
   border: 1px solid #d9e8de;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 10px 28px rgba(15, 42, 30, 0.16);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 42, 30, .12);
 }
 .bubble-head { flex: 0 0 auto; }
 .bubble-meta {
@@ -324,7 +348,6 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
   flex-wrap: wrap;
   gap: 4px 10px;
   padding-top: 7px;
-  border-top: 1px solid #e5ece8;
 }
 .bubble-toggle { min-height: 24px; padding: 0 4px; border: 0; background: transparent; color: #4b6458; font: inherit; font-size: 13px; cursor: pointer; }
 .bubble-toggle:hover { text-decoration: underline; }
@@ -342,8 +365,8 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
 .bubble-metric { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
 .bubble-readings strong { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bubble-readings small { color: #4c6458; font-weight: 400; }
-.quality-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #718279; }
-.quality-dot[data-quality="good"] { background: #15803d; }
+.quality-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: #718279; }
+.quality-dot[data-quality="good"] { background: #468367; }
 .quality-dot[data-quality="suspect"] { background: #b45309; }
 .quality-dot[data-quality="bad"] { background: #b91c1c; }
 </style>

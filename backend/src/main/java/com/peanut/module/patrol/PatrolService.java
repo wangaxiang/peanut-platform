@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -25,7 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-class PatrolService {
+public class PatrolService {
     private static final Logger LOG = LoggerFactory.getLogger(PatrolService.class);
     private final PatrolRepository repository;
     private final PatrolMqtt mqtt;
@@ -47,6 +48,10 @@ class PatrolService {
         this.transactions = transactions;
         this.catalog = catalog;
         this.demo = demo;
+    }
+
+    public Optional<Long> pickAvailableDroneId(long fieldId) {
+        return devices.pickAvailableDroneId(fieldId);
     }
 
     @Transactional
@@ -273,7 +278,7 @@ class PatrolService {
         return node.isNumber() && Math.abs(node.asDouble()) <= maximum;
     }
 
-    record CreateTask(@NotNull @Positive Long fieldId, @NotBlank @Size(max = 100) String taskName,
+    public record CreateTask(@NotNull @Positive Long fieldId, @NotBlank @Size(max = 100) String taskName,
             @Size(max = 50) String scheduleCron, Instant scheduledAt,
             @NotNull @Positive Long droneDeviceId, @Null String droneSn, boolean requiresDock, @NotNull JsonNode routeGeojson) {}
 

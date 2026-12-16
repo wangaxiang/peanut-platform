@@ -30,6 +30,10 @@ class ScoutAgent {
     }
 
     Report read(long id, PeanutYieldEngine.Evaluation baseline) {
+        return read(id,baseline,false);
+    }
+
+    Report read(long id, PeanutYieldEngine.Evaluation baseline, boolean realOnly) {
         long start = System.nanoTime();
         var soil = overview.metrics(List.of(id)).getFirst();
         String source = switch (String.valueOf(soil.moistureSource())) {
@@ -37,8 +41,8 @@ class ScoutAgent {
         };
         long pests = jdbc.sql("""
                 SELECT count(*) FROM pest_detection WHERE field_id=:id AND expert_status <> 'rejected'
-                AND handling_status NOT IN ('treated','ignored')
-                """).param("id",id).query(Long.class).single();
+                AND handling_status NOT IN ('treated','ignored') AND (NOT :realOnly OR NOT is_simulated)
+                """).param("id",id).param("realOnly",realOnly).query(Long.class).single();
         var data = new Reading(soil, source, weather.current(id), weather.maxPrecipitationProbability48h(id),
                 weather.precipitationMm48h(id), weather.sprayWindow(id), pests, baseline.assimilation());
         var hidden = baseline.assimilation().hiddenStressDetected();

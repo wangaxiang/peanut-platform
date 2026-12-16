@@ -9,14 +9,22 @@
   --line: #dce6dc;
   --muted: #596b61;
   --botanical-green: #156144;
+  --botanical-switch-track: light-dark(#e2ede6, #163327);
+  --botanical-switch-line: light-dark(#c4dbd0, #315342);
+  --botanical-switch-ink: light-dark(#3d5c4e, #a1c4b2);
+  --botanical-switch-active: light-dark(#155e42, #247c58);
+  --botanical-switch-hover: light-dark(#f2f8f4, #203e31);
+  --botanical-switch-shadow: 0 2px 6px rgba(21, 94, 66, .22);
   --botanical-hover: #1d7a56;
   --botanical-amber: #d97706;
   --botanical-canvas: #f4f7f5;
   --botanical-card: #fff;
   --botanical-line: #e5ece8;
-  --simulation-ink: #595265;
-  --simulation-bg: #f5f4f7;
-  --simulation-line: #e1dde7;
+  --simulation-ink: #575361;
+  --simulation-bg: #f7f6f8;
+  --simulation-line: #ebe9ee;
+  --scrollbar-thumb: rgba(21, 94, 66, .2);
+  --scrollbar-hover: rgba(21, 94, 66, .36);
   --simulation-marker: #786b89;
   --botanical-ink: #17332a;
   --botanical-muted: #52655d;
@@ -40,6 +48,15 @@
   --table-cell-padding: 10px 12px;
 }
 *, *::before, *::after { box-sizing: border-box; }
+* { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+@supports selector(::-webkit-scrollbar) {
+  /* Non-auto standard values override the 5px pseudo-elements in Chromium. */
+  * { scrollbar-width: auto; scrollbar-color: auto; }
+  *::-webkit-scrollbar { width: 5px; height: 5px; }
+  *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+  *::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 999px; }
+  *::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
+}
 body { margin: 0; }
 button, input { font: inherit; }
 button { cursor: pointer; }
@@ -82,7 +99,7 @@ h2, h3, p { margin: 0; }
 .empty-symbol { display: inline-grid; place-items: center; width: 45px; height: 43px; border-radius: 10px; background: #e6f0e5; color: #376d4e; font-size: 1.6rem; }
 
 .map-workspace { position: relative; min-height: 0; background: #425747; overflow: hidden; }
-.map-canvas { position: absolute; inset: 0; }
+.map-workspace .map-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .map-caption, .map-key {
   position: absolute; z-index: 1; display: flex; align-items: center; gap: 8px;
   background: #f9fcf5; border: 1px solid #dce5d6; border-radius: 7px; color: #283f31; padding: 8px 11px;

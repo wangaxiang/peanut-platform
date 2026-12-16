@@ -1,12 +1,13 @@
 <script setup>
 import { useAgentSpatial } from '../stores/agentSpatial'
 import ProactiveBriefingCard from '../components/ProactiveBriefingCard.vue'
-import { getAgentBriefing } from '../api/agent'
+import { getAgentBriefing, getAutonomyInbox } from '../api/agent'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { Aim, Box, Close, FirstAidKit, Grid, Location, MapLocation, Moon, Plus, Search, Sunny } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import maplibregl from 'maplibre-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
+import '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css'
 import { basemapName, imagery, labels, labelLayer, street, streetLabels } from '../api/basemap'
 import { createEvent, createField, deleteEvent, deleteField, getEvents, getField, getMapMetrics, lookupRegion, searchPlaces, updateEvent, updateField } from '../api/fields'
 import { getDeviceMap } from '../api/iot'
@@ -29,7 +30,7 @@ import { addDeviceMarkers, removeDeviceMarkers } from '../components/deviceMapMa
 import { addMetricScale, mapMotion, useMapPosition } from '../composables/mapNavigation'
 
 const props = defineProps({ initialFieldId: Number, initialDeviceLayer: Boolean, initialPestLayer: Boolean, initialPestPoint: Array, dark: Boolean })
-const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot','consult'])
+const emit = defineEmits(['toggle-theme', 'field-change', 'field-deleted', 'copilot','consult','open-agent'])
 const fields = useFields()
 const auth = useAuthStore()
 const canWrite = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(auth.user?.role))
@@ -252,14 +253,35 @@ const listTotal=computed(()=>isFiltered.value?filteredRows.value.length:fields.t
 const theme = ref('standard')
 const spatial = useAgentSpatial()
 const briefing = ref(null), briefHeight = ref(0)
+const briefingPending = ref([])
+function openAutonomy(item) {
+  const field = fields.mapRows.find(row=>row.id===item.fieldId)
+  emit('open-agent',{ fieldId:item.fieldId, field:field ?? { id:item.fieldId,name:item.fieldName },tab:'autonomy' })
+}
 watch([() => scenarios.revision, () => fields.mapRows, () => spatial.contextRevision, () => spatial.activeWatchdogAlerts.map(e=>e.id).join(',')],
   async ([scene],prev,cleanup) => {
     let current = true
     cleanup(() => { current=false })
-    if (scene!==prev?.[0]) briefing.value=null
+    if (scene!==prev?.[0]) {
+      briefing.value=null
+      briefingPending.value=[]
+    }
     try {
       const report = await getAgentBriefing()
-      if (current) briefing.value=report
+      if (!current) return
+      briefing.value=report
+      const candidates = new Map(fields.mapRows.map(row=>[row.id,row.name]))
+      for (const item of report.items) candidates.set(item.fieldId,item.fieldName)
+      const entries = [...candidates]
+      const pending = []
+      for (let i=0; i<entries.length && current; i+=4) {
+        const batch = await Promise.allSettled(entries.slice(i,i+4).map(async ([fieldId,fieldName])=>{
+          const inbox = await getAutonomyInbox(fieldId)
+          return {fieldId,fieldName,count:inbox.pendingActions.length}
+        }))
+        for (const result of batch) if (result.status==='fulfilled' && result.value.count) pending.push(result.value)
+      }
+      if (current) briefingPending.value=pending
     } catch (error) {
       if (current) {
         briefing.value=null
@@ -1152,7 +1174,8 @@ async function saveEvent(values) {
         <div ref="mapElement" class="map-canvas"></div>
         <Transition name="agent-fade">
           <ProactiveBriefingCard v-if="briefing && !selected && !drawing && !fieldForm && !toolsOpen" :briefing="briefing"
-            :compact="!!spatial.priorityPins.length || !!note" @consult="consult" @height="briefHeight=$event" />
+            :compact="!!spatial.priorityPins.length || !!note" :pending="briefingPending"
+            @consult="consult" @autonomy="openAutonomy" @height="briefHeight=$event" />
         </Transition>
         <Transition name="agent-fade">
           <div v-if="spatial.priorityPins.length && !toolsOpen && !drawing && !fieldForm" class="spatial-note" role="status">
@@ -1382,7 +1405,6 @@ async function saveEvent(values) {
   border:1px solid var(--command-line);
   box-shadow:0 14px 36px rgba(10, 31, 22, 0.22);
   transform-origin:top left;
-  scrollbar-width:thin; scrollbar-color:rgba(21, 94, 66, 0.2) transparent;
 }
 .map-orb-panel button {
   display:inline-flex; align-items:center; justify-content:center; gap:5px;

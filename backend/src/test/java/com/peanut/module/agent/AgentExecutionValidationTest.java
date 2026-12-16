@@ -14,7 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 class AgentExecutionValidationTest {
     private final ObjectMapper json=new ObjectMapper();
     private final JdbcClient db=mock(JdbcClient.class);
-    private final AgentExecution execution=new AgentExecution(null,null,null,db,json,null,null,null);
+    private final AgentExecution execution=new AgentExecution(null,null,null,db,json,null,null,null,null,null);
 
     @Test
     void rejectsWaterThatRoundsToZero() throws Exception {

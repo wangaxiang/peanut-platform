@@ -42,9 +42,9 @@ function chips(step) {
 <template>
   <section class="trace">
     <button type="button" :aria-expanded="open" @click="open = !open">
-      <Connection />{{ trace.expertSteps.length }} 位专家协同
+      <Connection />{{ trace.expertSteps.length === 1 ? trace.expertSteps[0].agentName : trace.expertSteps.length + ' 位专家协同' }}
       <span v-if="trace.safetyVeto" class="blocked">已拦截高危指令</span>
-      <span v-else-if="trace.conflicts.length">仲裁 {{ trace.conflicts.length }} 项冲突</span>
+      <span v-else-if="trace.conflicts?.length">仲裁 {{ trace.conflicts.length }} 项冲突</span>
       <small>{{ elapsed }} ms</small><ArrowDown class="arrow" />
     </button>
     <Transition name="agent-fade">
@@ -54,7 +54,7 @@ function chips(step) {
           <p>{{ s.summary }}</p>
           <span v-for="chip in chips(s).filter(Boolean)" :key="chip">{{ chip }}</span>
         </section>
-        <aside v-for="c in trace.conflicts" :key="c.topic">
+        <aside v-for="c in (trace.conflicts ?? [])" :key="c.topic">
           <strong>{{ c.topic }}</strong><p>{{ c.tension }}</p>仲裁 · {{ c.resolution }}
         </aside>
       </div>

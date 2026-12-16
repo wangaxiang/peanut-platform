@@ -137,30 +137,43 @@ public class FieldMemoryService {
     @Transactional
     public List<JsonNode> review(long field,HttpServletRequest request) {
         AuthHttp.requireField(request,field,true);
+        return review(field,false);
+    }
+
+    @Transactional
+    public List<JsonNode> reviewInternal(long field) {
+        return scenes.active()?List.of():review(field,true);
+    }
+
+    private List<JsonNode> review(long field,boolean automatic) {
         return scenes.with(scenes.snapshot(),()->{
             var scene=scenes.status();
             var health=yields.evaluate(field).healthScore();
             var soil=overview.metrics(List.of(field)).stream().findFirst().orElse(null);
             var results=new ArrayList<JsonNode>();
             var rows=db.sql("""
-                    SELECT id,executed_at,expected_gain_yuan_per_mu FROM agent_action_audit
-                    WHERE field_id=:f AND scenario_key=:scene AND status='EXECUTED' AND executed_at IS NOT NULL
+                    SELECT id,executed_at,expected_gain_yuan_per_mu,reflection_json->>'reflectionSummary' AS previous_summary
+                    FROM agent_action_audit a WHERE field_id=:f AND scenario_key=:scene AND status='EXECUTED' AND executed_at IS NOT NULL
+                      AND (NOT :automatic OR action_type<>'IRRIGATION_TASK' OR
+                        (executed_at<=now()-interval '24 hours' AND EXISTS
+                          (SELECT 1 FROM irrigation_task t WHERE t.id=a.linked_entity_id AND t.status='done' AND NOT t.is_simulated)))
                       AND action_type IN ('IRRIGATION_TASK','FARM_EVENT_BATCH','PRESCRIPTION_DRAFT')
                       AND reflection_json->>'outcomeReviewed' IS DISTINCT FROM 'true'
                     ORDER BY executed_at DESC,id DESC LIMIT 30 FOR UPDATE
-                    """).param("f",field).param("scene",scene.code()).query().listOfRows();
+                    """).param("f",field).param("scene",scene.code()).param("automatic",automatic).query().listOfRows();
             for (var row:rows) {
                 long id=((Number)row.get("id")).longValue();
                 var executed=((java.sql.Timestamp)row.get("executed_at")).toInstant();
                 boolean fresh=soil!=null && !scene.active() && "real".equals(soil.moistureSource()) && soil.relativeFcPct()!=null && soil.moistureAt()!=null
                         && !soil.moistureStale() && soil.moistureAt().toInstant().isAfter(executed);
+                if (automatic && !fresh && row.get("previous_summary")!=null) continue;
                 var gain=row.get("expected_gain_yuan_per_mu");
                 String summary=(gain==null?"":"预期止损 "+gain+" 元/亩。")+(fresh?
                         "执行后实测墒情 "+soil.relativeFcPct()+"% FC，当前健康分 "+health+"，尚不能据此确认实际收益。":
                         "已执行，待新一轮田间监测回传后更新量化后效");
                 ObjectNode data=repo.tree(Map.of("actionId",id,"outcomeReviewed",fresh,"reflectionSummary",summary,
                         "healthScore",health,"scenarioKey",scene.code())).deepCopy();
-                if (soil.relativeFcPct()!=null) data.put("moistureFc",soil.relativeFcPct()).put("moistureSource",soil.moistureSource());
+                if (soil!=null && soil.relativeFcPct()!=null) data.put("moistureFc",soil.relativeFcPct()).put("moistureSource",soil.moistureSource());
                 db.sql("""
                         UPDATE agent_action_audit SET reflection_json=coalesce(reflection_json,'{}'::jsonb)||CAST(:data AS jsonb)
                         WHERE id=:id

@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue'
 import maplibre from 'maplibre-gl'
+import 'maplibre-gl/dist/maplibre-gl.css'
 
 export function mapMotion() {
   return matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650

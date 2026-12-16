@@ -285,11 +285,10 @@ public class PatrolDeviceService {
             throw conflict("历史任务须先核对并绑定已登记的无人机");
         }
         PatrolDevice drone = get(id);
-        if (!"drone".equals(drone.deviceType()) || !"active".equals(drone.status())
-                || !catalog.type(drone.deviceType()).enabled()) {
+        if (!enabledDrone(drone)) {
             throw conflict("请选择已启用的无人机，停用、维护中和退役设备不可下发");
         }
-        if (drone.fieldId() != null && drone.fieldId() != fieldId) {
+        if (!belongsTo(drone,fieldId)) {
             throw conflict("无人机绑定的地块与巡田地块不一致");
         }
         if (requireOnline && !isOnline(drone)) {
@@ -309,6 +308,21 @@ public class PatrolDeviceService {
             }
         }
         return drone;
+    }
+
+    java.util.Optional<Long> pickAvailableDroneId(long fieldId) {
+        return devices.droneCandidates(fieldId).stream()
+                .filter(drone -> enabledDrone(drone) && belongsTo(drone,fieldId) && isOnline(drone))
+                .map(PatrolDevice::id).findFirst();
+    }
+
+    private boolean enabledDrone(PatrolDevice drone) {
+        return "drone".equals(drone.deviceType()) && "active".equals(drone.status())
+                && catalog.type(drone.deviceType()).enabled();
+    }
+
+    private static boolean belongsTo(PatrolDevice drone,long fieldId) {
+        return drone.fieldId() == null || drone.fieldId() == fieldId;
     }
 
     PatrolDevice sensor(String serial) {

@@ -27,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Component
 public class KnowledgeModelClient {
     private final RestClient client;
+    private final RestClient plannerClient;
     private final ObjectMapper json;
     private final RestClient documentClient;
 
@@ -35,6 +36,9 @@ public class KnowledgeModelClient {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(Duration.ofSeconds(570));
         this.client = RestClient.builder().baseUrl(url).requestFactory(factory).build();
+        var plannerFactory = new JdkClientHttpRequestFactory(http);
+        plannerFactory.setReadTimeout(Duration.ofSeconds(18));
+        this.plannerClient = RestClient.builder().baseUrl(url).requestFactory(plannerFactory).build();
         this.json = json;
         var documentFactory = new JdkClientHttpRequestFactory(http);
         documentFactory.setReadTimeout(Duration.ofMinutes(40));
@@ -147,6 +151,20 @@ public class KnowledgeModelClient {
 
     public JsonNode parseAgentIntent(Map<String,String> request) {
         return post("/agent/parse-intent",request,JsonNode.class);
+    }
+
+    public JsonNode planAgentTurn(Map<String,Object> body) {
+        try {
+            var plan=plannerClient.post().uri("/agent/plan").body(body).retrieve().body(JsonNode.class);
+            if (plan!=null && plan.path("intent").isTextual() && !plan.get("intent").textValue().isBlank()) return plan;
+        } catch (RestClientException unavailable) {
+            // Older AI service images only expose parse-intent. The same fallback handles planner timeouts.
+        }
+        var legacy=new java.util.LinkedHashMap<String,String>();
+        for (String key:List.of("message","field_name","growth_stage")) {
+            if (body.get(key) instanceof String value) legacy.put(key,value);
+        }
+        return parseAgentIntent(legacy);
     }
 
     public JsonNode parseWatchdog(Object request) {

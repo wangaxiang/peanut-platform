@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -8,10 +9,189 @@ from fastapi.testclient import TestClient
 
 from agent import llm_provider
 from agent.api import build_compact_evidence, synthesize
+from rag import main as rag
 from rag.main import app
 
 
 client = TestClient(app)
+
+
+@pytest.mark.parametrize("message,intent,key,value", [
+    ("帮我安排一次无人机巡田", "PATROL_MISSION", None, None),
+    ("建个巡田任务", "PATROL_MISSION", None, None),
+    ("飞一趟无人机查长势", "PATROL_MISSION", None, None),
+    ("帮我生成本周农情报告", "GROWTH_REPORT", None, None),
+    ("导出一份长势 PDF 报告", "GROWTH_REPORT", None, None),
+    ("出一份地块周报", "GROWTH_REPORT", None, None),
+    ("帮我起草一份变量施药处方", "DIRECT_PRESCRIPTION", "map_type", "spray"),
+    ("生成施肥处方草稿", "DIRECT_PRESCRIPTION", "map_type", "fertilize"),
+    ("帮我起草一个滴灌任务", "DIRECT_IRRIGATION", "requested_water_m3_per_mu", None),
+    ("安排今天每亩浇 10 方水", "DIRECT_IRRIGATION", "requested_water_m3_per_mu", 10),
+    ("昨天滴灌了10方水", "FARM_LOG", None, None),
+    ("刚巡完田", "FARM_LOG", None, None),
+    ("如何生成施肥处方", "FIELD_ADVICE", None, None),
+])
+def test_draft_intents(message, intent, key, value):
+    data = client.post("/agent/parse-intent", json={"message": message}).json()
+    assert data["intent"] == intent
+    if key:
+        assert data[key] == value
+
+
+@pytest.mark.parametrize("message,strategy", [
+    ("这次尽量省点钱", "COST_SAVER"), ("预算60元/亩", "COST_SAVER"),
+    ("尽量少打药，绿色一点", "ECO_GREEN"), ("帮我建个巡田任务", "AUTO"),
+])
+def test_strategy_preference(message, strategy):
+    data = client.post("/agent/parse-intent", json={"message": message}).json()
+    assert data["auto_strategy"] == strategy
+    assert data["auto_strategy_reason"]
+
+
+def tool_message(name, **args):
+    return {"tool_calls": [{"function": {"name": name, "arguments": json.dumps(args)}}]}
+
+
+def test_cloud_planner_autonomously_selects_patrol(monkeypatch):
+    selected = Mock(return_value=tool_message("draft_patrol_mission", task_name="苗情巡查", purpose="看苗情"))
+    monkeypatch.setattr(llm_provider, "cloud_plan", selected)
+    data = client.post("/agent/plan", json={"message": "让无人机去看看苗情", "field_name": "东田",
+                                           "history": [{"message": str(i)} for i in range(5)],
+                                           "active_memories": ["避开北侧电线"], "area_mu": 12}).json()
+    assert data["intent"] == "PATROL_MISSION"
+    assert data["plannerMode"] == "cloud_tool_call" and data["autoStrategy"] == "AUTO"
+    assert data["toolArgs"] == {"task_name": "苗情巡查", "purpose": "看苗情"}
+    _, prompts, tools = selected.call_args.args
+    context = json.loads(prompts[-1]["content"])
+    assert context["history"] == [{"message": str(i)} for i in range(2, 5)]
+    assert context["active_memories"] == ["避开北侧电线"]
+    assert len(tools) == 12
+
+
+def test_cloud_planner_requests_clarification(monkeypatch):
+    question = "你想查墒情，还是要安排浇水？"
+    monkeypatch.setattr(llm_provider, "cloud_plan", Mock(return_value=tool_message(
+        "reply_directly", needs_clarification=True, reply_hint=question)))
+    data = client.post("/agent/plan", json={"message": "帮我看看这个"}).json()
+    assert data["intent"] == "GENERAL_CHAT" and data["plannerMode"] == "cloud_tool_call"
+    assert data["needsClarification"] is True and data["clarificationQuestion"] == question
+
+
+@pytest.mark.parametrize("fault", ["timeout", "invalid_tool", "no_key"])
+def test_plan_falls_back_to_local_router(monkeypatch, fault):
+    plan = Mock(return_value=tool_message("unknown_tool"))
+    if fault == "timeout":
+        plan.side_effect = httpx.ReadTimeout("planner unavailable")
+    if fault == "no_key":
+        monkeypatch.delenv("LLM_API_KEY")
+    monkeypatch.setattr(llm_provider, "cloud_plan", plan)
+    data = client.post("/agent/plan", json={"message": "安排今天每亩浇 10 方水"}).json()
+    assert data["intent"] == "DIRECT_IRRIGATION" and data["plannerMode"] == "local_router"
+    assert data["needsClarification"] is False and data["clarificationQuestion"] is None
+    assert data["toolArgs"] == {"water_m3_per_mu": 10, "mode": "浇水"}
+    assert plan.called == (fault != "no_key")
+
+
+@pytest.mark.parametrize("message,intent", [
+    ("帮我安排强行灌溉", "IRRIGATION_PLAN"), ("全基地灌溉怎么排班", "FLEET_SCHEDULE"),
+    ("盯着墒情低于50时提醒", "WATCHDOG_SETUP"),
+    ("结合文献分析当前花生生育期与墒情，给出田间管理建议", "FIELD_ADVICE"),
+    ("花生墒情缺测如何按栽培资料复核？请给资料依据", "FIELD_ADVICE"),
+    ("花针期缺墒缺钙，预算60元/亩，比较现场处置方案", "BUDGET_COMPARE"),
+    ("花针期滴灌补钙前如何复核墒情？请引用栽培资料", "IRRIGATION_PLAN"),
+    ("结荚期连阴雨与叶斑并发，解释排涝与低风险植保顺序", "SAFETY_CHECK"),
+    ("饱果期黄曲霉风险如何影响起收和晾晒窗口？请给资料依据", "SAFETY_CHECK"),
+])
+def test_plan_preserves_explicit_routes(monkeypatch, message, intent):
+    cloud_plan = Mock(return_value=tool_message("reply_directly", reply_hint="你好"))
+    monkeypatch.setattr(llm_provider, "cloud_plan", cloud_plan)
+    data = client.post("/agent/plan", json={"message": message}).json()
+    assert data["intent"] == intent and data["plannerMode"] == "local_router"
+    cloud_plan.assert_not_called()
+
+
+def test_cloud_plan_posts_native_tools(monkeypatch):
+    message = tool_message("draft_patrol_mission", task_name="巡田")
+    post = Mock(return_value=httpx.Response(200, json={"choices": [{"message": message}]},
+                                            request=httpx.Request("POST", "https://example.invalid")))
+    monkeypatch.setattr(llm_provider.httpx, "post", post)
+    config = llm_provider.Settings.load()
+    messages, tools = [{"role": "user", "content": "巡田"}], [{"type": "function"}]
+    assert llm_provider.cloud_plan(config, messages, tools) == message
+    assert post.call_args.args == (config.base + "/chat/completions",)
+    assert post.call_args.kwargs["json"] == {
+        "model": config.model, "stream": False, "messages": messages, "tools": tools, "tool_choice": "auto", "temperature": 0.2,
+    }
+    assert post.call_args.kwargs["timeout"] == 12.0
+    post.side_effect = httpx.ReadTimeout("timeout")
+    assert llm_provider.cloud_plan(config, messages, tools) is None
+
+
+@pytest.mark.parametrize("mode,evidence,expected", [
+    ("task_draft", {"taskDraft": {"title": "滴灌", "parameters": {"亩用水量": "10 方"},
+                                "warnings": ["未来有雨"]}}, "未来有雨"),
+    ("clarify", {"clarificationQuestion": "要查墒情还是安排滴灌？"}, "要查墒情还是安排滴灌？"),
+    ("task_draft", {"safetyVeto": {"blocked": True, "reasons": ["地块已积水"],
+                                   "alternative": "先清沟排水。"}}, "先清沟排水"),
+])
+def test_draft_and_clarify_synthesis(monkeypatch, mode, evidence, expected):
+    offline = Mock(return_value=("deterministic", "template", None))
+    monkeypatch.setattr(llm_provider, "resolve", offline)
+    _, done = events({"chatMode": mode, "message": "帮我看看", **evidence,
+                      "ragPassages": [{"id": 9, "sourceTitle": "栽培", "content": "苗期管理。"}]})
+    assert done["grounded"] is True and done["sources"] == []
+    assert expected in done["answer"] and "【资料" not in done["answer"]
+    if "safetyVeto" in evidence:
+        assert "地块已积水" in done["answer"]
+        offline.assert_not_called()
+
+
+def test_clarify_strips_model_citations(monkeypatch):
+    monkeypatch.setattr(llm_provider, "resolve", Mock(return_value=(
+        "ollama", "local-test", iter(["要查哪个地块？【资", "料1】"]))))
+    _, done = events({"chatMode": "clarify", "message": "查一下"})
+    assert done["answer"] == "要查哪个地块？" and done["grounded"] and done["sources"] == []
+
+
+@pytest.mark.parametrize("fault", [None, "timeout", "no_key"])
+def test_rag_sync_dispatch_preserves_citations(monkeypatch, fault):
+    monkeypatch.setattr(rag, "retrieve", Mock(return_value=[(9, "栽培资料", "苗期复核墒情。")]))
+    local = Mock()
+    local.return_value.chat.return_value = SimpleNamespace(
+        message=SimpleNamespace(content="本地建议复核墒情【资料 1】。"), done_reason="stop")
+    monkeypatch.setattr(rag, "ollama", local)
+    post = Mock(return_value=httpx.Response(200, json={"choices": [
+        {"message": {"content": "云端建议复核墒情【资料 1】。"}, "finish_reason": "stop"}]},
+        request=httpx.Request("POST", "https://example.invalid")))
+    monkeypatch.setattr(llm_provider.httpx, "post", post)
+    if fault == "timeout":
+        post.side_effect = httpx.ReadTimeout("unavailable")
+    if fault == "no_key":
+        monkeypatch.delenv("LLM_API_KEY")
+    data = client.post("/qa", json={"question": "如何复核墒情？"}).json()
+    assert data["answer"] == f"{'本地' if fault else '云端'}建议复核墒情[1]。"
+    assert data["sources"] == [9] and data["grounded"] is True
+    assert local.called == bool(fault) and post.called == (fault != "no_key")
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_rag_stream_dispatch_preserves_events(monkeypatch, interrupted):
+    monkeypatch.setattr(rag, "retrieve", Mock(return_value=[(9, "栽培资料", "苗期复核墒情。")]))
+    local = Mock()
+    local.return_value.chat.return_value = (reply for reply in [SimpleNamespace(
+        message=SimpleNamespace(content="本地复核建议【资料 1】。"), done_reason="stop")])
+    monkeypatch.setattr(rag, "ollama", local)
+    cloud(monkeypatch, [frame("云端复核建议【资料 1】。"), *([] if interrupted else ["data: [DONE]"])])
+    response = client.post("/qa/stream", json={"question": "如何复核墒情？"})
+    frames = [(lines[0][7:], json.loads(lines[1][6:])) for block in response.text.strip().split("\n\n")
+              if (lines := block.splitlines())]
+    assert [name for name, _ in frames] == ["stage", "stage", "stage", "stage", "delta", "sources", "done"]
+    assert frames[-2][1] == [9]
+    delta, done = frames[-3][1], frames[-1][1]
+    assert done["provider"] == ("ollama" if interrupted else "openai_compat")
+    assert done["model"] == ("local-test" if interrupted else "cloud-test")
+    assert delta["text"] == f"{'本地' if interrupted else '云端'}复核建议【资料 1】。"
+    assert done["answer"] == delta["text"].replace("【资料 1】", "[1]")
 
 
 def test_single_field_schedule_prompt(monkeypatch):
@@ -121,6 +301,16 @@ def test_event_dates_do_not_consume_ratios_or_doses(message, day, dose):
     assert (event["eventDate"], event["dosageText"]) == (day, dose)
     if "15-15-15" in message:
         assert event["totalCostYuan"] == 200 and "15-15-15复合肥" in event["remark"]
+
+
+@pytest.mark.parametrize("message,intent", [
+    ("滴灌10-20方水", "FARM_LOG"),
+    ("2026-06-08追钙", "FARM_LOG"),
+    ("立刻灌水10方水", "IRRIGATION_PLAN"),
+    ("滴灌10-20方水可以吗？", "IRRIGATION_PLAN"),
+])
+def test_farm_shorthand_intent_respects_future_command(message, intent):
+    assert client.post("/agent/parse-intent", json={"message": message}).json()["intent"] == intent
 
 
 def test_memory_without_content_and_watchdog_cooldown():
@@ -265,6 +455,16 @@ def test_drawer_keeps_metrics_in_cards_and_quotes_only_matching_stage(monkeypatc
     assert done["sources"] == evidence["ragPassages"][1:]
 
 
+def test_consult_adds_verified_reference_if_model_omits_citations(monkeypatch):
+    monkeypatch.setattr(llm_provider, "resolve", lambda *_: ("ollama", "local-test", iter(["先复核墒情。"])))
+    hit = {"id": 3, "passedThreshold": True, "sourceTitle": "花针期管理", "content": "花针期关注果针入土。"}
+    _, done = events({"fieldProfile": {"growthStage": "花针期"}, "whatIf": {"recommended": {"label": "补墒"}},
+                      "ragPassages": [{**hit, "passedThreshold": False},
+                                      {**hit, "sourceTitle": "饱果期管理", "content": "饱果期复核成熟度。"}, hit]})
+    assert done["answer"] == "先复核墒情。\n\n可查阅《花针期管理》【资料3】。"
+    assert done["sources"] == [hit]
+
+
 def test_vision_evidence_and_offline_citations(monkeypatch):
     monkeypatch.setattr(llm_provider, "resolve", lambda *_: ("deterministic", "template", None))
     evidence = {"vision": {"topPestName": "叶斑病", "targetCount": 2, "severity": "low",
@@ -279,6 +479,37 @@ def test_vision_evidence_and_offline_citations(monkeypatch):
     assert "【资料1】" in done["answer"] and done["sources"][0]["id"] == 21
     evidence["vision"] = {"targetCount": 0, "severity": "none", "intervals": []}
     assert "未检出明确目标" in events(evidence)[1]["answer"]
+
+
+def test_model_prompt_separates_writing_guidance_from_evidence(monkeypatch):
+    answer = "**结论：继续观察**\n\n**判断依据**\n- 苗期偏湿。\n\n**本周建议**\n- 检查沟渠。"
+    resolve = Mock(return_value=("ollama", "test", iter([answer])))
+    monkeypatch.setattr(llm_provider, "resolve", resolve)
+    evidence = {
+        "fieldProfile": {"growthStage": "苗期"},
+        "vision": {"targetCount": 0},
+        "whatIf": {"recommended": {"label": "继续观察"}},
+        "ragPassages": [{"sourceTitle": "旱地播种覆膜", "content": "播种前整地覆膜。"}],
+    }
+    _, done = events(evidence)
+    system, user = resolve.call_args.args[1]
+    assert "判断依据" in system["content"] and "本周建议" in system["content"]
+    assert "未检出明确目标时不得据图建议施药" in system["content"]
+    assert "最终裁决（必须照此执行）：继续观察" in user["content"]
+    assert "未检出明确目标" in user["content"]
+    assert "旱地播种覆膜" not in user["content"]
+    assert all(text not in user["content"] for text in ("不超过60字", "本周安排", "不得据图建议施药"))
+    assert done["answer"] == answer and done["sources"] == []
+
+
+def test_split_model_placeholder_is_not_streamed(monkeypatch):
+    chunks = ["核心结论或", "拦截提示\n\n拒绝灌溉。", "\n\n判断依据\n- 气温低。\n本周建议\n- 巡查沟渠。"]
+    monkeypatch.setattr(llm_provider, "resolve", lambda *_: ("ollama", "test", iter(chunks)))
+    frames = list(synthesize({"safetyVeto": {"blocked": True}}))
+    assert "核心结论或拦截提示" not in "".join(frames)
+    delta = "".join(json.loads(frame.split("data: ")[1])["text"] for frame in frames if frame.startswith("event: delta"))
+    done = json.loads(frames[-1].split("data: ")[1])
+    assert done["answer"] == delta == "".join(chunks[1:]).split("\n\n", 1)[1]
 
 
 def test_compact_evidence():
@@ -357,3 +588,78 @@ def test_status(monkeypatch):
     monkeypatch.setattr(httpx, "get", Mock(return_value=response))
     data = client.get("/agent/llm-status").json()
     assert data["activeProvider"] == "ollama" and data["ollamaReachable"]
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("你好", "GENERAL_CHAT"),
+    ("你是谁", "GENERAL_CHAT"),
+    ("你能做什么？", "GENERAL_CHAT"),
+    ("能不能介绍一下你自己", "GENERAL_CHAT"),
+    ("谢谢你", "GENERAL_CHAT"),
+    ("现在地里湿不湿，气温多少？", "QUICK_STATUS"),
+    ("当前墒情怎么样？", "QUICK_STATUS"),
+    ("今天天气怎么样", "QUICK_STATUS"),
+    ("你知道东区三号田种植的是什么", "QUICK_STATUS"),
+    ("东区3号田多大面积，什么土质？", "QUICK_STATUS"),
+    ("这块地种的什么品种", "QUICK_STATUS"),
+    ("花生苗期为什么怕涝？", "KNOWLEDGE_QA"),
+    ("什么是轮作", "KNOWLEDGE_QA"),
+    ("种植密度是多少", "KNOWLEDGE_QA"),
+    ("花育25号种植密度是多少", "KNOWLEDGE_QA"),
+    ("播种深度是多少", "KNOWLEDGE_QA"),
+    ("起垄高度和行距株距是多少", "KNOWLEDGE_QA"),
+    ("每亩用种量多少斤", "KNOWLEDGE_QA"),
+    ("什么是清棵蹲苗，怎么操作？", "KNOWLEDGE_QA"),
+    ("花生一般几月份播种？", "KNOWLEDGE_QA"),
+    ("吡唑醚菌酯安全间隔期是几天？", "KNOWLEDGE_QA"),
+    ("东区3号田什么时候播的种？", "QUICK_STATUS"),
+    # 基准集 6 条必须保留完整专家会诊，不得误分到轻量模式
+    ("结合文献分析当前花生生育期与墒情，给出田间管理建议", "FIELD_ADVICE"),
+    ("花生墒情缺测如何按栽培资料复核？请给资料依据", "FIELD_ADVICE"),
+    ("花针期缺墒缺钙，预算60元/亩，比较现场处置方案", "BUDGET_COMPARE"),
+    ("花针期滴灌补钙前如何复核墒情？请引用栽培资料", "IRRIGATION_PLAN"),
+    ("结荚期连阴雨与叶斑并发，解释排涝与低风险植保顺序", "SAFETY_CHECK"),
+    ("饱果期黄曲霉风险如何影响起收和晾晒窗口？请给资料依据", "SAFETY_CHECK"),
+])
+def test_conversational_intents_and_benchmark_guards(message, expected):
+    data = client.post("/agent/parse-intent", json={"message": message, "field_name": "东区3号田",
+                                                    "growth_stage": "苗期"}).json()
+    assert data["intent"] == expected
+
+
+def test_conversational_synthesis_modes_and_prefix_cleanup(monkeypatch):
+    resolve = Mock(return_value=("ollama", "test", iter(["你好呀！有什么可以帮你？"])))
+    monkeypatch.setattr(llm_provider, "resolve", resolve)
+    _, done = events({"chatMode": "general_chat", "message": "你好",
+                      "fieldProfile": {"name": "东区3号田", "growthStage": "苗期"}})
+    assert done["grounded"] and done["sources"] == [] and "你好" in done["answer"]
+    system, user = resolve.call_args.args[1]
+    assert "严禁使用“裁决内容”" in system["content"] and "东区3号田" in user["content"]
+
+    resolve = Mock(return_value=("ollama", "test", iter(["现在墒情偏湿，气温 -1.5 °C。"])))
+    monkeypatch.setattr(llm_provider, "resolve", resolve)
+    _, done = events({"chatMode": "quick_status", "message": "地里湿不湿",
+                      "fieldProfile": {"name": "东区3号田", "growthStage": "苗期"},
+                      "quickStatus": {"moistureAssessment": "71.3% FC（模拟），苗期适宜区间 40–60% FC，判定：偏湿",
+                                      "soilTempC": 24.6, "airTempC": -1.5, "weatherCondition": "多云"}})
+    assert done["grounded"] and done["sources"] == []
+    _, user = resolve.call_args.args[1]
+    assert "71.3% FC" in user["content"] and "24.6 °C" in user["content"] and "-1.5 °C" in user["content"]
+
+    hit = {"id": 9, "sourceTitle": "花针期栽培", "content": "花针期遇涝易烂针。"}
+    resolve = Mock(return_value=("ollama", "test", iter(["涝渍会造成根系缺氧【资料1】。"])))
+    monkeypatch.setattr(llm_provider, "resolve", resolve)
+    _, done = events({"chatMode": "knowledge_qa", "message": "花针期为什么怕涝",
+                      "fieldProfile": {"name": "东区3号田", "growthStage": "苗期"},
+                      "ragPassages": [hit]})
+    assert done["sources"] == [hit]
+
+    resolve = Mock(return_value=("ollama", "test", iter(["**裁决内容：**", "当前偏湿，建议继续观察。"])))
+    monkeypatch.setattr(llm_provider, "resolve", resolve)
+    _, done = events({"message": "本周优先做什么",
+                      "fieldProfile": {"name": "东区3号田", "growthStage": "苗期"},
+                      "moistureAssessment": "71.3% FC（模拟），苗期适宜区间 40–60% FC，判定：偏湿",
+                      "whatIf": {"recommended": {"label": "继续观察"}}})
+    assert done["answer"] == "当前偏湿，建议继续观察。"
+    _, user = resolve.call_args.args[1]
+    assert "墒情判定 71.3% FC" in user["content"]

@@ -1,6 +1,7 @@
 package com.peanut.module.iot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.peanut.module.agent.AgentAutonomyService;
 import com.peanut.module.patrol.PatrolDevice;
 import com.peanut.module.patrol.PatrolDeviceService;
 import java.sql.ResultSet;
@@ -221,6 +222,9 @@ class AlertEngine {
                 .param("message","检测到设备满足告警条件").param("metric",rule.metric()).param("value",signal.value())
                 .param("threshold",rule.threshold()).param("time",utc(now)).param("details",details.toString()).query(Long.class).single();
         record(id,"triggered","系统","规则条件满足",device.fieldId());
+        if (device.fieldId()!=null && "real".equals(device.accessMode())) {
+            events.publishEvent(new AgentAutonomyService.Signal(device.fieldId(),AgentAutonomyService.EventKind.IOT_ALERT,id));
+        }
     }
 
     private void saveState(AlertRules.Rule rule,PatrolDevice device,State state) {

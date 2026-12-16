@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -27,12 +29,13 @@ public class FieldWeather {
     public record Coordinates(double lat,double lon) {}
     public record Day(LocalDate date, String condition, Double highC, Double lowC,
                Double precipitationProbabilityPct, Double precipitationMm, Double maxWindKmh) {}
-    record FlightConditions(boolean available, boolean risky, List<String> reasons) {}
+    public record FlightConditions(boolean available, boolean risky, List<String> reasons) {}
     public record Forecast(List<Day> days, List<String> tips, Instant fetchedAt, boolean cached,
                            FlightConditions flight, SprayWindow spray) {}
     record Hour(LocalDateTime time, int code, Double temp, Double probability, Double rain, Double wind) {}
     private record Cache(Observation current, Double windKmh, Double rainMm, Double direction, List<Day> days,
                          List<Hour> hours, Instant fetchedAt, Instant expires) {}
+    private static final Logger LOG = LoggerFactory.getLogger(FieldWeather.class);
     private static final double FLIGHT_WIND_KMH = 20;
     private static final double SPRAY_WIND_KMH = 12;
     private static final ZoneId ZONE= Agronomy.ZONE;
@@ -56,8 +59,8 @@ public class FieldWeather {
         this.telemetry=telemetry;
         this.jdbc=jdbc;
         this.clock=clock;
-        var factory=new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build());
-        factory.setReadTimeout(Duration.ofSeconds(3));
+        var factory=new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
+        factory.setReadTimeout(Duration.ofSeconds(12));
         meteo=RestClient.builder().baseUrl(url).requestFactory(factory).build();
     }
 
@@ -160,6 +163,17 @@ public class FieldWeather {
         if (scene!=DemoScenarioService.Scenario.LIVE) return scene.probability;
         Instant now=clock.instant();
         return maxPrecipitationProbability48h(remote(id,now).hours(),LocalDateTime.ofInstant(now,ZONE));
+    }
+
+    public boolean hasCurrentRainOutlook(long id) {
+        var instant=clock.instant();
+        var data=remote(id,instant);
+        if (data.fetchedAt()==null || data.fetchedAt().isBefore(instant.minusSeconds(600))) return false;
+        var now=LocalDateTime.ofInstant(instant,ZONE);
+        var hours=data.hours().stream().filter(h->h.time().isAfter(now) && !h.time().isAfter(now.plusHours(48))).toList();
+        return hours.size()==48 && hours.stream().map(Hour::time).distinct().count()==48
+                && hours.stream().allMatch(h->h.probability()!=null && h.probability()>=0 && h.probability()<=100
+                        && h.rain()!=null && Double.isFinite(h.rain()) && h.rain()>=0);
     }
 
     static Double maxPrecipitationProbability48h(List<Hour> hours,LocalDateTime now) {
@@ -296,13 +310,13 @@ public class FieldWeather {
                         hours(result.path("hourly")), now, now.plusSeconds(600));
             }
         } catch (RestClientException | java.time.format.DateTimeParseException unavailable) {
-            // A failed upstream request is cached briefly before retrying.
+            LOG.warn("Open-Meteo forecast fetch failed for ({}, {}): {}", center.lat(), center.lon(), unavailable.getMessage());
         }
         if (previous!=null && previous.fetchedAt()!=null && previous.fetchedAt().isAfter(now.minusSeconds(21600))) {
             return new Cache(previous.current(),previous.windKmh(),previous.rainMm(),previous.direction(),
                     previous.days(),previous.hours(),previous.fetchedAt(),now.plusSeconds(60));
         }
-        return new Cache(null,null,null,null,List.of(),List.of(),null,now.plusSeconds(60));
+        return new Cache(null,null,null,null,List.of(),List.of(),null,now.plusSeconds(15));
     }
 
     private static List<Hour> hours(JsonNode hourly) {

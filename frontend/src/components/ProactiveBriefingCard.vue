@@ -1,9 +1,14 @@
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ArrowUp } from '@element-plus/icons-vue'
-const props = defineProps({ briefing:Object, compact:Boolean })
-const emit = defineEmits(['consult','height'])
+const props = defineProps({ briefing:Object, compact:Boolean, pending:{type:Array,default:()=>[]} })
+const emit = defineEmits(['consult','height','autonomy'])
 const root = ref(), expanded = ref(false)
+const countFor = id => props.pending.find(item=>item.fieldId===id)?.count
+function autonomy(item) {
+  expanded.value = false
+  emit('autonomy',item)
+}
 const observer = new ResizeObserver(([entry]) => emit('height',entry.target.offsetHeight))
 onMounted(() => observer.observe(root.value))
 onBeforeUnmount(() => { observer.disconnect(); emit('height',0) })
@@ -17,6 +22,7 @@ watch([()=>props.briefing.scenario.code,()=>props.briefing.calm,()=>props.compac
     <Transition name="agent-fade" mode="out-in">
       <button v-if="!expanded" class="brief-pill" :class="{risk:!briefing.calm}" @click="expanded=true">
         <i />{{ briefing.calm?'全基地农情平稳':briefing.riskFieldCount+' 块田需关注' }}
+        <template v-if="pending.length"> · {{ pending.reduce((total,item)=>total+item.count,0) }} 条待批</template>
       </button>
       <section v-else class="brief-card">
         <header><strong>今日农情晨报</strong><small>{{ briefing.scenario.name }}</small>
@@ -29,8 +35,12 @@ watch([()=>props.briefing.scenario.code,()=>props.briefing.calm,()=>props.compac
           <footer>
             <b v-if="item.avoidableLossYuanPerMu>0">7 日风险 ¥{{ item.avoidableLossYuanPerMu.toFixed(2) }}/亩</b>
             <small v-else-if="item.unreadWatchdogs">{{ item.unreadWatchdogs }} 条哨兵提醒</small>
-            <button @click="expanded=false; emit('consult',item)">召专家出方案</button>
+            <button v-if="countFor(item.fieldId)" @click="autonomy(item)">去托管台审批 · {{ countFor(item.fieldId) }}</button>
+            <button v-else @click="expanded=false; emit('consult',item)">召专家出方案</button>
           </footer>
+        </article>
+        <article v-for="item in pending.filter(entry=>!briefing.items.some(risk=>risk.fieldId===entry.fieldId))" :key="item.fieldId">
+          <footer><strong>{{ item.fieldName }}</strong><button @click="autonomy(item)">去托管台审批 · {{ item.count }}</button></footer>
         </article>
       </section>
     </Transition>
@@ -54,6 +64,10 @@ p { margin:4px 0 8px }
 small { font-size:12px; color:#657a6f }
 footer { flex-wrap:wrap; justify-content:space-between; color:#b86b11 }
 footer button { background:#155e42; color:white }
+.is-dark .briefing { color:#e7f7ec }
+.is-dark :is(.brief-card,.brief-pill,.brief-card header button) { background:#163327; border-color:#365747; color:#e7f7ec }
+.is-dark .brief-card :is(article,small) { border-color:#365747; color:#a8ccb6 }
+.is-dark .brief-card footer b { color:#ffc780 }
 @media(max-width:760px),(pointer:coarse){button,.brief-pill { min-height:44px; min-width:44px }}
 @media(max-width:760px){.briefing { top:68px; right:12px }.brief-card { max-height:32dvh }}
 @media(prefers-reduced-motion:no-preference){button { transition:transform 150ms }button:active { transform:scale(.97) }}

@@ -21,6 +21,7 @@ from psycopg2.extras import Json
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
+from agent import llm_provider
 from agent.api import router as agent_router
 from agent.llm_provider import DEFAULT_OLLAMA_HOST, DEFAULT_OLLAMA_MODEL
 from ndvi_processor.api import router as ndvi_router
@@ -96,6 +97,36 @@ PEANUT_BILINGUAL_TERMS: tuple[tuple[str, str], ...] = (
     ("涝渍", "waterlogging flooding"),
     ("高温", "heat stress"),
 )
+
+# 农艺口语/专有名词与栽培手册/地标常用表述的同义映射：(触发词正则, 检索扩展短语, 词法加权关键词)
+PEANUT_AGRONOMY_EXPANSIONS = (
+    (r"密度|密植|保苗|留苗|稀密|穴数", "每亩穴数 保苗 株距 行距 双粒穴播", ("密度", "穴", "保苗", "株距", "行距")),
+    (r"播深|播种深度|埋多深", "播种深度 播深 厘米 cm", ("播深", "播种深度", "厘米")),
+    (r"行距|株距|穴距|起垄|垄高|垄宽|垄距", "一垄双行 垄高 垄宽 大行距 小行距 穴距", ("起垄", "垄高", "垄宽", "行距", "穴距")),
+    (r"用种量|播种量|多少斤种|多少公斤种", "每亩用种量 播种量 公斤 斤 拌种", ("用种量", "播种量", "拌种")),
+    (r"适播期|几月份?(?:播|种)|什么时候(?:播|种)|播期", "春播 夏播 适播期 地温 播种时间", ("春播", "夏播", "播期", "地温")),
+    (r"清棵|蹲苗|培土", "清棵 蹲苗 第一对侧枝 培土", ("清棵", "蹲苗", "侧枝", "培土")),
+    (r"覆膜|地膜", "起垄覆膜 地膜 膜宽 放苗", ("覆膜", "地膜", "放苗")),
+    (r"拌种|包衣", "播前药剂拌种 种衣剂", ("拌种", "种衣剂")),
+    (r"底肥|基肥|追肥|施肥量|氮磷钾", "基肥 追肥 施肥量 氮磷钾 公斤/亩", ("基肥", "追肥", "施肥", "氮磷钾")),
+    (r"补钙|钙肥|石膏|硝酸钙", "花针期补钙 钙肥 石膏 硝酸钙 空壳", ("补钙", "钙肥", "石膏", "硝酸钙")),
+    (r"控旺|化控|徒长|旺长", "株高 控旺 调环酸钙 多效唑", ("控旺", "株高", "调环酸钙", "多效唑")),
+    (r"安全间隔期|间隔期", "安全间隔期 采收前 停药", ("安全间隔期", "间隔期")),
+    (r"成熟|饱果率|起收|收获指标|收获期", "饱果率 网纹 收获期 适期收获", ("饱果率", "网纹", "收获")),
+    (r"晾晒|含水率|储藏|贮藏|黄曲霉", "摊晒 晾晒 含水率 储藏 黄曲霉", ("晾晒", "含水率", "黄曲霉")),
+    (r"轮作|重茬|连作", "轮作 倒茬 重茬 连作障碍", ("轮作", "重茬", "连作")),
+    (r"百果重|出仁率|含油量|品种特点|品种介绍", "百果重 出仁率 含油量 生育期 抗性", ("百果重", "出仁率", "含油量")),
+)
+
+
+def agronomy_expansion(text: str) -> str | None:
+    extras = []
+    for pattern, phrase, _ in PEANUT_AGRONOMY_EXPANSIONS:
+        if re.search(pattern, text):
+            extras.append(phrase)
+            if len(extras) >= 2:
+                break
+    return f"{text} {' '.join(extras)}" if extras else None
 
 
 def bilingual_query(text: str) -> str | None:
@@ -330,6 +361,9 @@ def keywords_for(question, variety):
     # Look ahead so overlapping endings such as 唑 and 醇 can both be considered.
     chemicals = re.findall(r"(?=([\u4e00-\u9fff]{2,4}(?:唑|醇|酯|胺|菌灵|霉素)))", question)
     terms.extend(chemicals)
+    for pattern, _, lexical_terms in PEANUT_AGRONOMY_EXPANSIONS:
+        if re.search(pattern, question):
+            terms.extend(lexical_terms)
     return list(dict.fromkeys(term.lower() for term in [variety, *terms] if term))[:20]
 
 
@@ -348,6 +382,9 @@ def search(request: SearchRequest):
     try:
         with closing(database()) as conn, conn, conn.cursor() as cursor:
             rows = _query_top_k(cursor, query, None, request.variety, request.growth_stage, request.question)
+            agro = agronomy_expansion(query)
+            if agro:
+                rows = _merge_hits(rows, _query_top_k(cursor, agro, None, request.variety, request.growth_stage, request.question))
             expanded = bilingual_query(query)
             if expanded:
                 rows = _merge_hits(rows, _query_top_k(cursor, expanded, None, request.variety, request.growth_stage, request.question))
@@ -387,6 +424,9 @@ def retrieve(question: str, variety: str = "", growth_stage: str = "") -> list[t
             return []
         query = " ".join(part for part in (variety, growth_stage, question) if part)
         hits = _query_top_k(cursor, query, MIN_SIMILARITY, variety, growth_stage, question)
+        agro = agronomy_expansion(query)
+        if agro:
+            hits = _merge_hits(hits, _query_top_k(cursor, agro, MIN_SIMILARITY, variety, growth_stage, question))
         expanded = bilingual_query(query)
         if expanded and len(hits) < TOP_K:
             hits = _merge_hits(hits, _query_top_k(cursor, expanded, MIN_SIMILARITY, variety, growth_stage, question))
@@ -483,7 +523,7 @@ def prompt_messages(request: QARequest, rows):
                 "地域追问只回答该地的农时及适播条件，省略产业背景、政策和文献综述。"
                 "仅凭月份不能断定当地当日地温或降雨。无文献时标明属于通用农艺参考。"
                 "你是花生农技助手。结合地块实测与参考资料，给出结构清晰、分点可执行的农艺诊断与建议。"
-                "回答要重点突出、结构完整，控制在 4～6 条可执行要点内，确保完整收尾。"
+                "开头用一句话给出核心结论，再用 2～3 条最相关的要点明确依据和可执行建议。确保完整收尾，避免报告模板标题。"
                 "回答当前地块的品种、土壤类型、田间持水量和其他事实时，逐项采用地块台账和观测值。"
                 "田间持水量是换算基准，不是当前土壤含水量或当前相对持水量，不能用它判断偏旱、偏湿或饱和。"
                 "评价墒情只采用画像中带来源的相对田间持水量，若只有模拟读数，先说明暂无实测，建议现场复核。"
@@ -543,15 +583,20 @@ def finish_answer(text, reason, rows, facts_only):
     return QAResponse(answer=text, sources=list(citations), truncated=truncated, grounded=bool(citations))
 
 
+def answer_frames(config, request, rows, *, stream):
+    return llm_provider.chat(config, prompt_messages(request, rows), stream=stream,
+                             local_client=ollama, keep_alive=OLLAMA_KEEP_ALIVE, options=MODEL_OPTIONS)
+
+
 @app.post("/qa", response_model=QAResponse)
 def answer(request: QARequest) -> QAResponse:
     rows, facts_only = passages_for(request)
     if not can_generate(request, rows):
         return QAResponse(answer=NO_MATCH, sources=[])
     try:
-        reply = ollama().chat(model=OLLAMA_MODEL, messages=prompt_messages(request, rows),
-                              keep_alive=OLLAMA_KEEP_ALIVE, options=MODEL_OPTIONS)
-        return finish_answer(reply.message.content or "", reply.done_reason, rows, facts_only)
+        _, _, frames = answer_frames(llm_provider.Settings.load(), request, rows, stream=False)
+        text, reason = next(frames)
+        return finish_answer(text, reason, rows, facts_only)
     except Exception as error:
         log.exception("Local generation failed")
         raise HTTPException(503, "本地问答模型暂不可用") from error
@@ -567,24 +612,27 @@ def stream_answer(request: QARequest):
         yield event("stage", {"phase": "retrieval", "message": "正在双语检索农艺文献"})
         rows, facts_only = passages_for(request)
         yield event("stage", {"phase": "retrieved", "message": f"正在双语检索农艺文献（命中 {len(rows)} 条）", "hits": len(rows)})
+        metadata = {}
         if not can_generate(request, rows):
             result = QAResponse(answer=NO_MATCH, sources=[])
             yield event("delta", {"text": NO_MATCH})
         else:
             yield event("stage", {"phase": "generation", "message": "正在生成农艺方案"})
             parts, reason = [], None
-            with closing(ollama().chat(model=OLLAMA_MODEL, messages=prompt_messages(request, rows),
-                                       keep_alive=OLLAMA_KEEP_ALIVE, options=MODEL_OPTIONS, stream=True)) as replies:
-                for reply in replies:
-                    text = reply.message.content or ""
+            config = llm_provider.Settings.load()
+            provider, model, frames = answer_frames(config, request, rows, stream=True)
+            if config.use_cloud:
+                metadata = {"provider": provider, "model": model}
+            with closing(frames) as replies:
+                for text, finished in replies:
                     if text:
                         parts.append(text)
                         yield event("delta", {"text": text})
-                    if reply.done_reason:
-                        reason = reply.done_reason
+                    if finished:
+                        reason = finished
             result = finish_answer("".join(parts), reason, rows, facts_only)
         yield event("sources", result.sources)
-        yield event("done", result.model_dump())
+        yield event("done", {**result.model_dump(), **metadata})
     except HTTPException as error:
         yield event("error", {"message": error.detail})
     except Exception:

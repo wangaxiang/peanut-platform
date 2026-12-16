@@ -630,7 +630,8 @@ const types = {
   padding: 3px;
   margin-top: 2px;
   border-radius: 11px;
-  background: #eef4f0;
+  background: var(--botanical-switch-track);
+  border: 1px solid var(--botanical-switch-line);
 }
 .fd-tabs button {
   display: inline-flex;
@@ -642,25 +643,26 @@ const types = {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: #4f6b5d;
+  color: var(--botanical-switch-ink);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  transition: transform 150ms ease, opacity 150ms ease;
 }
-.fd-tabs button:hover:not(.active) {
-  color: #155e42;
+.fd-tabs button[aria-selected="false"]:hover {
+  background: var(--botanical-switch-hover);
 }
-.fd-tabs button.active {
-  background: #ffffff;
-  color: #155e42;
-  box-shadow: 0 1px 3px rgba(16, 48, 34, 0.10);
+.fd-tabs button[aria-selected="true"] {
+  background: var(--botanical-switch-active);
+  color: #fff;
+  font-weight: 650;
+  box-shadow: var(--botanical-switch-shadow);
 }
 .fd-tab-count {
   font-size: 11px;
   font-weight: 600;
-  color: #678173;
+  color: inherit;
   font-variant-numeric: tabular-nums;
 }
 
@@ -671,21 +673,6 @@ const types = {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(21, 94, 66, 0.22) transparent;
-}
-.fd-body::-webkit-scrollbar {
-  width: 5px;
-}
-.fd-body::-webkit-scrollbar-track {
-  background: transparent;
-}
-.fd-body::-webkit-scrollbar-thumb {
-  background: rgba(21, 94, 66, 0.18);
-  border-radius: 99px;
-}
-.fd-body::-webkit-scrollbar-thumb:hover {
-  background: rgba(21, 94, 66, 0.36);
 }
 .fd-pane {
   display: flex;
@@ -1198,9 +1185,9 @@ const types = {
 .timeline-sim {
   margin-left: 6px;
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: 999px;
   font-size: 0.7rem;
-  font-weight: 650;
+  font-weight: 500;
   color: var(--simulation-ink);
   background: var(--simulation-bg);
   border: 1px solid var(--simulation-line);
@@ -1302,16 +1289,8 @@ const types = {
 }
 
 /* ===== Dark Map Theme Support ===== */
-:global(.command-map.is-dark) .fd-tabs {
-  background: #132c21;
-}
-:global(.command-map.is-dark) .fd-tabs button {
-  color: #9dc2ad;
-}
-:global(.command-map.is-dark) .fd-tabs button.active {
-  background: #214a37;
-  color: #ebfbef;
-  box-shadow: none;
+:global(.command-map.is-dark .fd-tabs) {
+  color-scheme: dark;
 }
 :global(.command-map.is-dark) .fd-stage-pill,
 :global(.command-map.is-dark) .fd-rx-badge {

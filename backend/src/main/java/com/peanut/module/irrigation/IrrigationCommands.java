@@ -71,46 +71,62 @@ public class IrrigationCommands {
 
     @Transactional(propagation=Propagation.MANDATORY)
     public long createApproved(HttpServletRequest request,Request input,boolean rehearsal) {
-        long id=prepare(request,input,rehearsal,true);
+        long id=prepare(request,input,rehearsal,true,false);
+        dispatchAfterCommit(id,null,null);
+        return id;
+    }
+
+    @Transactional(propagation=Propagation.MANDATORY)
+    public long createAutomatic(Request input,BigDecimal expectedFlow,Runnable safetyCheck) {
+        if (!"manual".equals(input.triggerType()) || !"water_only".equals(input.mode()) || input.fertilizer()!=null
+                || input.overrideBlockReason()!=null || input.acknowledgeWarnings()) throw bad("自治仅允许无警告的清水滴灌");
+        java.util.Objects.requireNonNull(safetyCheck).run();
+        long id=prepare(null,input,false,true,true);
+        dispatchAfterCommit(id,expectedFlow,safetyCheck);
+        return id;
+    }
+
+    private void dispatchAfterCommit(long id,BigDecimal expectedFlow,Runnable safetyCheck) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
                 try {
-                    sendStart(tasks.require(id));
+                    sendStart(tasks.require(id),expectedFlow,safetyCheck);
                 } catch (RuntimeException error) {
                     org.slf4j.LoggerFactory.getLogger(IrrigationCommands.class).warn("审批水肥任务 {} 派发未得到确认",id,error);
                 }
             }
         });
-        return id;
     }
 
     IrrigationTaskCatalog.Task create(HttpServletRequest request,Request input) {
-        long task=prepare(request,input,false,false);
+        long task=prepare(request,input,false,false,false);
         if (!"scheduled".equals(input.triggerType())) sendStart(tasks.require(task));
         return tasks.require(task);
     }
 
-    private long prepare(HttpServletRequest request,Request input,boolean rehearsal,boolean approved) {
-        access.check(request,input.fieldId(),true);
+    private long prepare(HttpServletRequest request,Request input,boolean rehearsal,boolean approved,boolean automatic) {
+        if (!automatic) access.check(request,input.fieldId(),true);
         boolean scheduled="scheduled".equals(input.triggerType());
         if (scheduled ? input.scheduledAt()==null || !input.scheduledAt().toInstant().isAfter(clock.instant()) : input.scheduledAt()!=null) {
             throw bad("定时任务须填写未来执行时间，立即任务无需填写");
         }
         var device=devices.find(input.deviceId(),false);
         sameField(device,input.fieldId());
+        if (automatic && device.simulated()) throw conflict("自治派发须使用真实控制器");
         if (rehearsal && !device.simulated()) throw bad("演练方案只能使用模拟控制器");
         requireAvailable(device);
         ensureIdle(device);
         var plan=plan(device,input.zoneIds(),input.durationMin(),input.mode(),input.waterAmountM3(),input.fertilizer());
         var guards=guard.evaluateForDevice(input.fieldId(),plan.agronomy(),device.simulated());
-        String override=access.admin(request) && input.overrideBlockReason()!=null ? input.overrideBlockReason().strip() : "";
+        String override=!automatic && access.admin(request) && input.overrideBlockReason()!=null ? input.overrideBlockReason().strip() : "";
         checkGuards(guards,input.acknowledgeWarnings(),override);
-        String actor=access.actor(request);
+        String actor=automatic?"agri-agent-autonomy":access.actor(request);
         java.util.function.LongSupplier reserveTask=()->{
             policies.get(input.fieldId(),true);
             var current=lock(input.deviceId());
             sameField(current,input.fieldId());
+            if (automatic && current.simulated()) throw conflict("自治派发须使用真实控制器");
             if (rehearsal && !current.simulated()) throw bad("演练方案只能使用模拟控制器");
             requireAvailable(current);
             checkSerial(current);
@@ -344,6 +360,10 @@ public class IrrigationCommands {
     }
 
     private void sendStart(IrrigationTaskCatalog.Task original) {
+        sendStart(original,null,null);
+    }
+
+    private void sendStart(IrrigationTaskCatalog.Task original,BigDecimal expectedFlow,Runnable safetyCheck) {
         var error=transactions.execute(tx->{
             var device=lock(original.deviceId());
             var task=tasks.require(original.id());
@@ -352,6 +372,14 @@ public class IrrigationCommands {
                 sameField(device,task.fieldId());
                 requireAvailable(device);
                 checkSerial(device);
+                if (safetyCheck!=null) {
+                    if (device.simulated()) throw conflict("自治派发须使用真实控制器");
+                    if (expectedFlow.compareTo(device.maxFlowLmin())!=0)
+                        throw conflict("控制器参考流量已变化，须重新核对自治放水上限");
+                    safetyCheck.run();
+                    checkGuards(guard.evaluateForDevice(task.fieldId(),new IrrigationAgronomyGuard.Task(task.mode(),
+                            task.durationMin(),task.waterAmountM3(),task.fertilizer()),false),false,"");
+                }
                 if (device.activeTask()==null || device.activeTask().path("id").asLong()!=task.id() || device.valvesOpen()) {
                     throw conflict("设备已被其他作业占用");
                 }
@@ -406,7 +434,11 @@ public class IrrigationCommands {
         if (!blocked(guards).isEmpty() && override.isBlank()) {
             throw conflict(guards.stream().filter(g->"block".equals(g.level())).findFirst().orElseThrow().message());
         }
-        if (!acknowledged && guards.stream().anyMatch(g->"warn".equals(g.level()))) throw bad("请确认已核对水肥作业安全提醒");
+        if (!acknowledged && guards.stream().anyMatch(g->"warn".equals(g.level()))) throw new WarningConfirmationRequired();
+    }
+
+    public static class WarningConfirmationRequired extends ResponseStatusException {
+        WarningConfirmationRequired() { super(org.springframework.http.HttpStatus.BAD_REQUEST,"请确认已核对水肥作业安全提醒"); }
     }
 
     private static List<String> blocked(List<IrrigationAgronomyGuard.Guardrail> guards) {

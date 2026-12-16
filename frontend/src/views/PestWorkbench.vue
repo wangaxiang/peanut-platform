@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { Aim, ArrowDown, ArrowRight, Clock, Cloudy, Cpu, DataAnalysis, Delete, FirstAidKit, Grid, Picture, Position, RefreshLeft, UploadFilled, WindPower } from '@element-plus/icons-vue'
 import { ElCheckbox, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElForm, ElFormItem, ElLoading, ElMessage, ElMessageBox, ElTable, ElTableColumn, ElUpload } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
-import DeviceLocationMap from '../components/DeviceLocationMap.vue'
+
 import FarmEventForm from '../components/FarmEventForm.vue'
 import PestBoxAnnotator from '../components/PestBoxAnnotator.vue'
 import { getDevices } from '../api/devices'
@@ -28,6 +28,7 @@ const writable = computed(() => !auth.enabled || ['ADMIN', 'OPERATOR'].includes(
 const admin = computed(() => !auth.enabled || auth.user?.role === 'ADMIN')
 const fieldName = id => props.fieldChoices.find(field => field.id === id)?.name ?? '地块 #' + id
 
+const DeviceLocationMap = defineAsyncComponent(() => import('../components/DeviceLocationMap.vue'))
 const PestMonitoringTrend = defineAsyncComponent(() => import('../components/PestMonitoringTrend.vue'))
 const tab = ref('diagnose')
 const mode = ref('image')

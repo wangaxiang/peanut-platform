@@ -24,7 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-class GrowthReportService {
+public class GrowthReportService {
     private final NamedParameterJdbcTemplate jdbc;
     private final FieldService fields;
     private final GrowthReportSensors sensors;
@@ -60,7 +60,7 @@ class GrowthReportService {
                 """, Map.of("date", date), Long.class);
     }
 
-    Report generate(long fieldId, LocalDate date) throws IOException {
+    public Report generate(long fieldId, LocalDate date) throws IOException {
         try {
             return scenarios.live(() -> {
                 try {
@@ -185,7 +185,7 @@ class GrowthReportService {
         };
     }
 
-    record Report(long fieldId, LocalDate reportDate, String pdfUrl) {
+    public record Report(long fieldId, LocalDate reportDate, String pdfUrl) {
     }
 
     public record Activity(LocalDate date, String type, String amount, String remark) {

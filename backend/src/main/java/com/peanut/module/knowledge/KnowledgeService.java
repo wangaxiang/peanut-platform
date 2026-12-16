@@ -166,7 +166,8 @@ class KnowledgeService {
 
     private Answer save(Question question, ModelAnswer reply, Long userId) {
         Set<Long> distinctIds = new java.util.LinkedHashSet<>(reply.sources());
-        return records.saveAnswer(question,reply,List.copyOf(distinctIds),userId).withSources(records.titles(distinctIds));
+        return records.saveAnswer(question,reply,List.copyOf(distinctIds),userId)
+                .withSources(records.titles(distinctIds),reply.provider(),reply.model());
     }
 
     void deleteHistory(long id, List<Long> fields, Long userId) {

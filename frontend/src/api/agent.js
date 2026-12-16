@@ -9,6 +9,13 @@ export const rejectAgentAction = (id, reason) => client.post('/agent/actions/' +
 export const listAgentActions = fieldId => client.get('/agent/actions', { params: { fieldId } }).then(data)
 export const visionDiagnoseAgent = (formData, signal) => client.post('/agent/vision-diagnose', formData, { signal, timeout: 300000 }).then(data)
 
+const autonomy = '/agent/autonomy'
+export const getAutonomyInbox = fieldId => client.get(autonomy + '/inbox', { params: { fieldId } }).then(data)
+export const updateAutonomyPolicy = (fieldId, body) => client.put(autonomy + '/policy/' + fieldId, body).then(data)
+export const patrolAutonomyNow = body => client.post(autonomy + '/patrol-now', body).then(data)
+export const simulateAutonomyDay = body => client.post(autonomy + '/simulate-day', body).then(data)
+export const batchApproveAgentActions = actionIds => client.post('/agent/actions/batch-approve', { actionIds }).then(data)
+
 const watchdogs = '/agent/watchdogs'
 const memories = fieldId => '/agent/fields/' + fieldId + '/memories'
 export const getAgentBriefing = () => client.get('/agent/briefing', { timeout:60000 }).then(data)

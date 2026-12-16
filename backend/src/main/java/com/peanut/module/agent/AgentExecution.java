@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.peanut.module.field.*;
 import com.peanut.module.irrigation.IrrigationCommands;
 import com.peanut.module.irrigation.IrrigationProtocol;
+import com.peanut.module.knowledge.GrowthReportService;
+import com.peanut.module.patrol.PatrolService;
 import com.peanut.module.prescription.PrescriptionApi;
 import com.peanut.module.prescription.PrescriptionService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -12,6 +14,9 @@ import jakarta.validation.Validator;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -33,9 +38,13 @@ class AgentExecution {
     private final Validator validator;
     private final WatchdogService watchdogs;
     private final FieldMemoryService memories;
+    private final PatrolService patrol;
+    private final GrowthReportService reports;
 
     AgentExecution(FarmEventService farms,PrescriptionService prescriptions,IrrigationCommands irrigation,
-                   JdbcClient db,ObjectMapper json,Validator validator,WatchdogService watchdogs,FieldMemoryService memories) {
+                   JdbcClient db,ObjectMapper json,Validator validator,WatchdogService watchdogs,FieldMemoryService memories,
+                   PatrolService patrol,GrowthReportService reports) {
+        this.patrol=patrol; this.reports=reports;
         this.memories=memories;
         this.watchdogs=watchdogs;
         this.farms=farms; this.prescriptions=prescriptions; this.irrigation=irrigation;
@@ -68,7 +77,9 @@ class AgentExecution {
             case "WATCHDOG_CREATE" -> new Link("WATCHDOG_RULE",List.of(watchdogs.create(payload,request)),
                     "#/fields?fieldId="+field,"哨兵已启用，触发时只会起草待审批单");
             case "FARM_EVENT_BATCH" -> recordEvents(field,payload.path("events"),actor);
-            case "IRRIGATION_TASK" -> createTask(field,action,payload,request);
+            case "IRRIGATION_TASK" -> createTask(field,action,payload,request,null);
+            case "PATROL_MISSION" -> createPatrol(field,payload);
+            case "GROWTH_REPORT" -> createReport(field,payload);
             case "PRESCRIPTION_DRAFT" -> {
                 var data=validated(parse(payload,PrescriptionApi.Create.class));
                 var map=prescriptions.create(request,data);
@@ -77,6 +88,45 @@ class AgentExecution {
             }
             default -> throw bad("不支持的审批动作");
         };
+    }
+
+    private Link createPatrol(long field,JsonNode payload) {
+        var drone=payload.path("droneDeviceId");
+        if (!drone.isIntegralNumber() || !drone.canConvertToLong()) throw bad("请选择可用的无人机");
+        var dock=payload.path("requiresDock");
+        if (!dock.isBoolean()) throw bad("请确认是否需要机库");
+        var scheduled=text(payload,"scheduledAt");
+        Instant scheduledAt;
+        try {
+            scheduledAt=scheduled==null?null:Instant.parse(scheduled);
+        } catch (DateTimeParseException invalid) {
+            throw bad("请核对巡田时间格式");
+        }
+        var input=validated(new PatrolService.CreateTask(field,text(payload,"taskName"),text(payload,"scheduleCron"),
+                scheduledAt,drone.longValue(),null,dock.booleanValue(),payload.get("routeGeojson")));
+        var created=patrol.create(input);
+        return new Link("PATROL_MISSION",List.of(created.id()),"#/patrol/missions?fieldId="+field,
+                "已创建无人机巡田任务，可前往巡田中心下发飞行");
+    }
+
+    private Link createReport(long field,JsonNode payload) {
+        var requested=text(payload,"reportDate");
+        if (requested==null) throw bad("请选择报告日期");
+        try {
+            var report=reports.generate(field,LocalDate.parse(requested));
+            return new Link("GROWTH_REPORT",List.of(field),report.pdfUrl(),"PDF 长势报告已生成，点击右侧链接可直接预览或下载");
+        } catch (DateTimeParseException invalid) {
+            throw bad("报告日期格式无效");
+        } catch (IOException failure) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"长势报告生成失败，请稍后重试",failure);
+        }
+    }
+
+    private static String text(JsonNode payload,String key) {
+        var value=payload.path(key);
+        if (value.isMissingNode() || value.isNull()) return null;
+        if (!value.isTextual()) throw bad("请核对作业参数："+key);
+        return value.textValue();
     }
 
     private Link recordEvents(long field,JsonNode events,String actor) {
@@ -128,7 +178,12 @@ class AgentExecution {
         return text.substring(0,end);
     }
 
-    private Link createTask(long field,JsonNode action,JsonNode p,HttpServletRequest request) {
+    Link executeAutomatic(JsonNode action,Runnable safetyCheck) {
+        return createTask(action.required("fieldId").longValue(),action,action.required("proposedPayload"),null,
+                java.util.Objects.requireNonNull(safetyCheck));
+    }
+
+    private Link createTask(long field,JsonNode action,JsonNode p,HttpServletRequest request,Runnable safetyCheck) {
         if (!p.path("deviceId").isIntegralNumber() || !p.path("deviceId").canConvertToLong()) throw bad("请选择在线控制器");
         var original=action.required("proposedPayload");
         var quota=p.path("waterM3PerMu");
@@ -163,7 +218,8 @@ class AgentExecution {
         }
         var input=validated(new IrrigationCommands.Request(field,device,List.of(zones),"manual",p.path("mode").textValue(),
                 duration,water,fertilizer,null,null,p.path("acknowledgeWarnings").asBoolean(),null,"Agri-Agent 审批 "+action.required("id")));
-        long task=irrigation.createApproved(request,input,!"live".equals(action.required("scenarioKey").asText()));
+        long task=safetyCheck==null ? irrigation.createApproved(request,input,!"live".equals(action.required("scenarioKey").asText()))
+                : irrigation.createAutomatic(input,p.required("maxFlowLMin").decimalValue(),safetyCheck);
         return new Link("IRRIGATION_TASK",List.of(task),"#/operations?tab=irrigation&fieldId="+field,null);
     }
 }

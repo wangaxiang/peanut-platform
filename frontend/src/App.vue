@@ -16,11 +16,11 @@ import { useAgentSpatial } from './stores/agentSpatial'
 import SpatialCommandBar from './components/SpatialCommandBar.vue'
 import EmptyState from './components/common/EmptyState.vue'
 import ErrorRetry from './components/common/ErrorRetry.vue'
-import MapView from './views/MapView.vue'
 import { replaceHashParams } from './composables/hashRoute'
 import { loadAgronomyReferences } from './api/agronomy'
 import './styles/pest-workbench.css'
 
+const MapView = defineAsyncComponent(() => import('./views/MapView.vue'))
 const tabs = [
   { href: '#/fields', title: '农田一张图', component: MapView },
   { href: '#/patrol/overview', title: '巡田与物联网' },
@@ -64,6 +64,7 @@ const copilotOpen = ref(false)
 const command = ref()
 const mapView = ref()
 function runCommand() {
+  spatial.drawerTab = 'expert'
   if (!copilotField.value && fieldChoices.value.length===1) selectedField.value = fieldChoices.value[0].id
   copilotDraft.value = null
   if (!drawer.value?.open) openGlobalCopilot()
@@ -200,12 +201,20 @@ function openCopilot() {
   drawer.value.showModal()
   copilotOpen.value=true
 }
+function openAgent({ field, fieldId, prompt, tab = 'expert' }) {
+  copilotDraft.value = { fieldId, field }
+  spatial.drawerTab = tab
+  spatial.pendingPrompt = prompt ? { message:prompt, fieldId } : null
+  if (!drawer.value?.open) openCopilot()
+}
 function openPestCopilot({ field, fieldId, prompt }) {
+  spatial.drawerTab = 'expert'
   const id=field?.id??fieldId??null
   copilotDraft.value = { text: prompt, fieldId:id, field:field??(id?{id,name:'地块 #'+id}:null) }
   if (!drawer.value?.open) openCopilot()
 }
 function openGlobalCopilot() {
+  spatial.drawerTab = 'expert'
   copilotDraft.value=null
   copilotPagePrompt.value=activePage.value?.copilotPrompt?.() ?? ''
   openCopilot()
@@ -391,9 +400,9 @@ onBeforeUnmount(() => {
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
         <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPestCopilot" />
         <MapView v-else-if="current.component === MapView" ref="mapView" v-bind="fieldRoute" :dark="dark"
-                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" @consult="runCommand" />
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" @consult="runCommand" @open-agent="openAgent" />
         <component v-else-if="current.href === '#/knowledge'" :is="current.component"
-                   :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" />
+                   :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" @open-agent="openAgent" />
         <component v-else-if="current.href === '#/knowledge/chunks'" :is="current.component" :route="hash" />
         <component v-else-if="current.href === '#/pest'" :is="current.component" :route="hash"
                    :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot" />
@@ -408,7 +417,7 @@ onBeforeUnmount(() => {
         </Transition>
       </div>
     </div>
-    <dialog id="copilot-drawer" ref="drawer" class="bp-drawer" aria-labelledby="copilot-title" @click="followDrawerLink"
+    <dialog id="copilot-drawer" ref="drawer" class="bp-drawer" :class="{'is-dark':dark}" aria-labelledby="copilot-title" @click="followDrawerLink"
       @cancel.prevent="closeCopilot" @close="restoreFocus">
       <div class="bp-drawer-head">
         <div class="copilot-brand-icon"><ChatDotRound aria-hidden="true" /></div>
@@ -416,7 +425,7 @@ onBeforeUnmount(() => {
         <button type="button" class="bp-control" aria-label="关闭 Agri-Agent" autofocus @click="closeCopilot"><Close /></button>
       </div>
       <CopilotConversation :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft" @refresh="refreshAgentContext"
-        :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="selectedField = $event" @close="closeCopilot" />
+        :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="copilotDraft = null; selectedField = $event" @close="closeCopilot" />
     </dialog>
   </div>
 </template>

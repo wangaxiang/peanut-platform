@@ -59,6 +59,13 @@ class PatrolDeviceRepository {
         return jdbc.sql(COLUMNS+FROM+" AND d.id IN (:ids)").param("ids",ids).query(this::device).list();
     }
 
+    List<PatrolDevice> droneCandidates(long fieldId) {
+        return jdbc.sql(COLUMNS+FROM+"""
+                 AND d.device_type='drone' AND (d.field_id=:field OR d.field_id IS NULL)
+                 ORDER BY d.field_id NULLS LAST,d.id
+                """).param("field",fieldId).query(this::device).list();
+    }
+
     Page<PatrolDevice> list(String type, Long field, String status, Boolean online, String keyword,
             Long taskFieldId, String source, Long groupId, List<Long> allowedFields, Pageable page) {
         var where = new StringBuilder(FROM);

@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import maplibre from 'maplibre-gl'
-import { Aim, Brush, CircleCheck, Close, Crop, Fold, Lock, RefreshLeft, Setting, View } from '@element-plus/icons-vue'
-import { ElPopover, ElSlider } from 'element-plus'
+import { Aim, ArrowRight, Brush, CircleCheck, Close, Crop, Fold, RefreshLeft, Setting, View } from '@element-plus/icons-vue'
+import { ElPopover, ElSelectV2, ElSlider } from 'element-plus'
 import { imagery, labels, labelLayer, basemapName } from '../api/basemap'
 import { useAuthStore } from '../stores/auth'
 import { addMetricScale, mapMotion } from '../composables/mapNavigation'
@@ -15,6 +15,7 @@ const canvas = ref(), numberCanvas = ref(), layerCard = ref(null), error = ref('
 const opacity = ref(72), showNumbers = ref(false), ndvi = ref(false), pests = ref(false), soils = ref(false)
 const cellPixels = ref(0)
 const canShowNumbers = computed(()=>cellPixels.value>=30)
+const editMode = ref(false)
 const mode = ref('select'), brush = ref('medium'), edge = ref('lower'), multiplier = ref(1), expanded = ref(false)
 const auth = useAuthStore()
 const colors = computed(() => palettes[props.record.mapType])
@@ -25,8 +26,14 @@ const showTemplateHint = computed(() => {
   return !!features?.length && features.every(({properties})=>properties.rate_level===features[0].properties.rate_level)
 })
 const patrolLink = computed(() => '#/patrol/missions?' + new URLSearchParams({view:'flights',fieldId:props.record.fieldId}))
+const gridOptions = computed(()=>props.zones?.features.map(({properties})=>({ value:properties.zone_id, label:'分区 #'+properties.zone_id })))
 const cells = computed(()=>new Map((props.zones?.features || []).map(f=>[f.properties.zone_id,f.properties])))
 let map, observer, ready = false, stroke, layerFlight, dataFrame, brushFrame
+function toggleEditing() {
+  editMode.value = !editMode.value
+  mode.value = 'select'
+  if (!editMode.value) emit('select',undefined)
+}
 const collection = features => ({ type:'FeatureCollection', features })
 const geo = data => ({ type:'geojson', data: data || collection([]) })
 const point = (lng,lat,properties={}) => ({ type:'Feature', geometry:{ type:'Point',coordinates:[lng,lat] }, properties })
@@ -161,7 +168,7 @@ function brushMove(x,y) {
   if (ids.length) emit('paint',ids,brush.value)
 }
 function down(event) {
-  if (!ready || !props.editable || props.busy || mode.value!=='brush' || !event.isPrimary || event.button!==0) return
+  if (!ready || !editMode.value || !props.editable || props.busy || mode.value!=='brush' || !event.isPrimary || event.button!==0) return
   const coords=position(event)
   if (hit(...coords)==null) return
   event.preventDefault()
@@ -187,7 +194,7 @@ function move(event) {
   if (event.pointerType==='touch') return
   const id=hit(x,y)
   const p=cells.value.get(id)
-  map.getCanvas().style.cursor=p ? (mode.value==='brush' && props.editable?'crosshair':'pointer') : ''
+  map.getCanvas().style.cursor=p && editMode.value ? (mode.value==='brush'?'crosshair':'pointer') : ''
   if (!p) { hover.value=null; return }
   const width=canvas.value.clientWidth
   const height=canvas.value.clientHeight
@@ -210,7 +217,7 @@ function end(event) {
 }
 function keyboard(event) {
   const typing = event.target?.closest?.('input,textarea,select,[contenteditable="true"]')
-  if (!typing && props.editable && !props.busy && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='z' && props.canUndo) {
+  if (!typing && editMode.value && props.editable && !props.busy && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='z' && props.canUndo) {
     event.preventDefault(); emit('undo')
   }
 }
@@ -242,7 +249,7 @@ onMounted(()=>{
     map.on('render',drawLabels)
     map.on('error',event=>{if(event.sourceId==='ndvi')overlayError.value='NDVI 切片暂时无法读取'})
     map.on('click',event=>{
-      if (!ready || (mode.value==='brush' && props.editable)) return
+      if (!ready || !editMode.value || !props.editable || mode.value!=='select') return
       const cell=hit(event.point.x,event.point.y)
       if (cell!=null) emit('select',cell)
     })
@@ -255,10 +262,13 @@ onMounted(()=>{
     surface.addEventListener('pointerleave',()=>hover.value=null)
     observer=new ResizeObserver(()=>map.resize()); observer.observe(canvas.value)
     window.addEventListener('keydown',keyboard)
-  } catch { error.value='地图无法初始化，请检查浏览器 WebGL 支持。可在分区微调中直接选择网格。' }
+  } catch { error.value='地图无法初始化，请检查浏览器 WebGL 支持。可打开「微调分区」搜索网格。' }
 })
 watch(()=>props.zones,()=>{
   if(!dataFrame)dataFrame=requestAnimationFrame(()=>{dataFrame=undefined;drawZones()})
+})
+watch(()=>props.editable, editable=>{
+  if(!editable && editMode.value) toggleEditing()
 })
 watch(showNumbers,()=>map?.triggerRepaint())
 watch(()=>props.context,drawContext)
@@ -274,42 +284,44 @@ onBeforeUnmount(()=>{
 <template>
   <section class="ps-card ps-map-card" aria-label="交互处方图">
     <header class="ps-map-top">
-      <div class="ps-map-heading"><strong>处方编辑画布</strong><span>{{ basemapName }} · {{ record.gridSizeM }} m 网格</span></div>
-      <span v-if="dirty" class="ps-unsaved" role="status">未保存改动</span>
-    </header>
-    <div v-if="editable" class="ps-map-tools" aria-label="地图编辑工具">
-      <div class="ps-edit-mode" role="group" aria-label="分区编辑模式">
-        <button type="button" class="ps-icon-action" :aria-pressed="mode==='select'" @click="mode='select'"><Aim />点选微调</button>
-        <button type="button" class="ps-icon-action" :aria-pressed="mode==='brush'" @click="mode='brush'"><Brush />画笔涂抹</button>
+      <div class="ps-map-heading"><strong>处方地图</strong><span>{{ basemapName }} · {{ record.gridSizeM }} m 网格</span></div>
+      <div v-if="editable" class="ps-map-heading-actions">
+        <span v-if="dirty" class="ps-unsaved" role="status">未保存改动</span>
+        <button type="button" class="ps-icon-action" :aria-expanded="editMode" :disabled="busy || (editMode && dirty)" @click="toggleEditing">
+          <Aim aria-hidden="true" />{{ editMode ? '完成微调' : '微调分区' }}
+        </button>
       </div>
-      <el-select v-if="mode==='brush'" v-model="brush" class="botanical-select ps-map-select ps-brush-select" aria-label="画笔档位"><el-option v-for="l in levels" :key="l" :value="l" :label="levelNames[record.mapType][l]" /></el-select>
-      <el-popover trigger="click" :width="216" popper-class="ps-popover">
-        <template #reference><button type="button" class="ps-icon-action" :disabled="busy"><Crop />地边处理</button></template>
-        <label class="ps-control-label">一键地边处理
-          <el-select v-model="edge" class="botanical-select ps-map-select" aria-label="地边处理方式"><el-option value="lower" label="地边降一档" /><el-option value="skip" :label="'地边'+levelNames[record.mapType].skip" /></el-select>
-        </label>
-        <el-button type="primary" @click="emit('boundary',edge)">应用到地边</el-button>
-      </el-popover>
-      <el-popover trigger="click" :width="225" popper-class="ps-popover">
-        <template #reference><button type="button" class="ps-icon-action" :disabled="busy"><Setting />全局倍率</button></template>
-        <label class="ps-control-label">用量倍率 {{ multiplier.toFixed(2) }}×
-          <el-slider v-model="multiplier" aria-label="用量倍率" :min="0.8" :max="1.2" :step="0.05" />
-        </label>
-        <el-button type="primary" @click="emit('multiply',multiplier);multiplier=1">应用倍率</el-button>
-      </el-popover>
-      <button type="button" class="ps-icon-action ps-compact-action" :disabled="!canUndo || busy" title="Ctrl+Z" @click="emit('undo')"><RefreshLeft />撤销</button>
-      <button type="button" class="ps-icon-action ps-compact-action" :disabled="busy || !record.originalZones" @click="emit('reset')">恢复推荐</button>
-      <button type="button" class="ps-icon-action ps-action-primary" :disabled="!dirty || busy" @click="emit('save')"><CircleCheck />保存修改</button>
-    </div>
-    <div v-else class="ps-map-lock"><Lock />{{ record.status==='draft'?'当前账户可查看处方与导出文件':'已锁定的处方，可点击右上角复制为新草稿编辑' }}</div>
-    <div class="ps-map-frame">
-      <div ref="canvas" class="ps-map" aria-label="地块处方卫星地图"></div>
+    </header>
     <Transition name="ps-fade">
-      <div v-if="showTemplateHint" class="ps-map-template-hint">
-        <p><template v-if="!record.flightId">当前未关联 NDVI 影像，</template>已按{{ record.mapType==='fertilize'?'生育期基准':'防治参考用量' }}生成均匀网格。<template v-if="editable">可使用「画笔涂抹」手绘差异区，或</template><template v-else>可</template>前往<a :href="patrolLink">无人机巡田</a>生成 NDVI 后自动变量分区。</p>
-        <button type="button" class="ps-icon-action" aria-label="关闭均匀网格提示" @click="templateHintDismissed=true"><Close aria-hidden="true" /></button>
+      <div v-if="editable && editMode" class="ps-map-tools" aria-label="地图编辑工具">
+        <div class="ps-edit-mode" role="group" aria-label="分区编辑模式">
+          <button type="button" class="ps-icon-action" :aria-pressed="mode==='select'" @click="mode='select'"><Aim />点选微调</button>
+          <button type="button" class="ps-icon-action" :aria-pressed="mode==='brush'" @click="mode='brush'"><Brush />画笔涂抹</button>
+        </div>
+        <el-select v-if="mode==='brush'" v-model="brush" class="botanical-select ps-map-select ps-brush-select" aria-label="画笔档位"><el-option v-for="l in levels" :key="l" :value="l" :label="levelNames[record.mapType][l]" /></el-select>
+        <el-select-v2 v-else class="botanical-select ps-grid-picker" :model-value="selected" :options="gridOptions" filterable
+          placeholder="搜索分区号" aria-label="搜索分区号" @change="emit('select',$event)" />
+        <el-popover trigger="click" :width="216" popper-class="ps-popover">
+          <template #reference><button type="button" class="ps-icon-action" :disabled="busy"><Crop />地边处理</button></template>
+          <label class="ps-control-label">一键地边处理
+            <el-select v-model="edge" class="botanical-select ps-map-select" aria-label="地边处理方式"><el-option value="lower" label="地边降一档" /><el-option value="skip" :label="'地边'+levelNames[record.mapType].skip" /></el-select>
+          </label>
+          <el-button type="primary" @click="emit('boundary',edge)">应用到地边</el-button>
+        </el-popover>
+        <el-popover trigger="click" :width="225" popper-class="ps-popover">
+          <template #reference><button type="button" class="ps-icon-action" :disabled="busy"><Setting />全局倍率</button></template>
+          <label class="ps-control-label">用量倍率 {{ multiplier.toFixed(2) }}×
+            <el-slider v-model="multiplier" aria-label="用量倍率" :min="0.8" :max="1.2" :step="0.05" />
+          </label>
+          <el-button type="primary" @click="emit('multiply',multiplier);multiplier=1">应用倍率</el-button>
+        </el-popover>
+        <button type="button" class="ps-icon-action ps-compact-action" :disabled="!canUndo || busy" title="Ctrl+Z" @click="emit('undo')"><RefreshLeft />撤销</button>
+        <button type="button" class="ps-icon-action ps-compact-action" :disabled="busy || !record.originalZones" @click="emit('reset')">恢复推荐</button>
+        <button type="button" class="ps-icon-action ps-action-primary" :disabled="!dirty || busy" @click="emit('save')"><CircleCheck />保存修改</button>
       </div>
     </Transition>
+    <div class="ps-map-frame">
+      <div ref="canvas" class="ps-map" aria-label="地块处方卫星地图"></div>
       <canvas v-show="showNumbers && canShowNumbers" ref="numberCanvas" class="ps-map-numbers" aria-hidden="true"></canvas>
       <p v-if="showNumbers && !canShowNumbers" class="ps-map-zoom-hint" role="status">放大地图即可查看每格用量数值</p>
       <p v-if="error || overlayError" class="ps-map-error" role="status">{{ error || overlayError }}</p>
@@ -340,5 +352,11 @@ onBeforeUnmount(()=>{
         </Transition>
       </div>
     </div>
+    <Transition name="ps-fade">
+      <div v-if="showTemplateHint" class="ps-map-template-hint">
+        <p>当前为均匀网格 · <a :href="patrolLink">前往无人机巡田 <ArrowRight aria-hidden="true" /></a></p>
+        <button type="button" class="ps-icon-action" aria-label="关闭均匀网格提示" @click="templateHintDismissed=true"><Close aria-hidden="true" /></button>
+      </div>
+    </Transition>
   </section>
 </template>

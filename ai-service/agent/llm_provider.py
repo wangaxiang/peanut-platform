@@ -42,9 +42,15 @@ class Settings:
 
 
 def cloud_stream(config, messages):
+    for content, _ in _cloud_frames(config, messages):
+        if content:
+            yield content
+
+
+def _cloud_frames(config, messages, **options):
     with httpx.stream("POST", config.base + "/chat/completions",
                       headers={"Authorization": f"Bearer {config.key}"},
-                      json={"model": config.model, "messages": messages, "stream": True},
+                      json={"model": config.model, "messages": messages, "stream": True, **options},
                       timeout=config.timeout) as response:
         response.raise_for_status()
         saw_content = finished = False
@@ -56,6 +62,7 @@ def cloud_stream(config, messages):
                 continue
             if data == "[DONE]":
                 finished = True
+                yield "", "stop"
                 break
             for choice in (json.loads(data).get("choices") or [])[:1]:
                 reason = choice.get("finish_reason")
@@ -65,7 +72,9 @@ def cloud_stream(config, messages):
                 content = (choice.get("delta") or {}).get("content")
                 if isinstance(content, str) and content:
                     saw_content |= bool(content.strip())
-                    yield content
+                    yield content, reason
+                elif reason:
+                    yield "", reason
             if finished and saw_content:
                 return
         if not (finished and saw_content):
@@ -74,7 +83,8 @@ def cloud_stream(config, messages):
 
 def local_stream(config, messages):
     client = ollama.Client(host=config.host, timeout=max(config.timeout, 45.0))
-    options = {"num_ctx": int(os.getenv("OLLAMA_CONTEXT_TOKENS", "6144")), "num_predict": 420, "temperature": 0.35}
+    options = {"num_ctx": int(os.getenv("OLLAMA_CONTEXT_TOKENS", "6144")), "num_predict": 800,
+               "temperature": 0.35, "repeat_penalty": 1.15}
     with closing(client.chat(model=config.local_model, messages=messages, stream=True,
                              keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"), options=options)) as chunks:
         for chunk in chunks:
@@ -86,7 +96,67 @@ def local_stream(config, messages):
 
 
 STREAM_ERRORS = (httpx.HTTPError, ollama.ResponseError, ollama.RequestError, ValueError,
-                 KeyError, TypeError, AttributeError, EOFError, OSError)
+                 KeyError, IndexError, TypeError, AttributeError, EOFError, OSError)
+
+
+def _cloud_message(config, messages, timeout, **options):
+    response = httpx.post(config.base + "/chat/completions",
+                          headers={"Authorization": f"Bearer {config.key}"},
+                          json={"model": config.model, "messages": messages, "stream": False, **options},
+                          timeout=timeout)
+    response.raise_for_status()
+    choice = response.json()["choices"][0]
+    message = choice["message"]
+    if not isinstance(message, dict):
+        raise ValueError("Invalid cloud message")
+    return message, choice.get("finish_reason")
+
+
+def cloud_plan(config, messages, tools, timeout=12.0):
+    if not config.use_cloud:
+        return None
+    try:
+        message, _ = _cloud_message(config, messages, timeout, tools=tools,
+                                    tool_choice="auto", temperature=0.2)
+        if not message.get("tool_calls") and not (isinstance(message.get("content"), str)
+                                                  and message["content"].strip()):
+            raise ValueError("Empty cloud plan")
+        return message
+    except STREAM_ERRORS as error:
+        LOG.warning("Cloud planning failed: %s", type(error).__name__)
+        return None
+
+
+def chat(config, messages, *, stream, local_client, keep_alive, options):
+    """Return provider, model and an iterator of (text, finish reason)."""
+    if config.use_cloud:
+        try:
+            cloud_options = {"max_tokens": options["num_predict"], "temperature": options["temperature"]}
+            if stream:
+                # Commit cloud deltas only after upstream completion, so retries never mix answers.
+                frames = list(_cloud_frames(config, messages, **cloud_options))
+            else:
+                message, reason = _cloud_message(config, messages, config.timeout, **cloud_options)
+                content = message["content"]
+                if not isinstance(content, str) or not content.strip() or reason not in (None, "stop", "length"):
+                    raise ValueError("Incomplete cloud answer")
+                frames = [(content, reason)]
+            return "openai_compat", config.model, (frame for frame in frames)
+        except STREAM_ERRORS as error:
+            LOG.warning("Cloud chat failed: %s", type(error).__name__)
+
+    def local_frames():
+        client = local_client()
+        kwargs = dict(model=config.local_model, messages=messages, keep_alive=keep_alive, options=options)
+        if stream:
+            with closing(client.chat(**kwargs, stream=True)) as replies:
+                for reply in replies:
+                    yield reply.message.content or "", reply.done_reason
+        else:
+            reply = client.chat(**kwargs)
+            yield reply.message.content or "", reply.done_reason
+
+    return "ollama", config.local_model, local_frames()
 
 
 def resolve(config, messages):

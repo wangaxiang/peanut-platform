@@ -40,6 +40,21 @@ class AuthHttpTest {
         assertThat(allowed("POST","/api/fields/7/yield-calibration")).isTrue();
     }
 
+    @Test
+    void autonomyRoutesKeepInboxReadableAndLimitWrites() throws Exception {
+        when(auth.enabled()).thenReturn(true);
+        for (String role:List.of("VIEWER","OPERATOR","ADMIN")) {
+            when(auth.bearer("Bearer jwt")).thenReturn(new AuthService.User(1,role,role,List.of(7L)));
+            assertThat(allowed("GET","/api/agent/autonomy/inbox")).isTrue();
+            for (String path:List.of("/api/agent/autonomy/simulate-day","/api/agent/autonomy/patrol-now","/api/agent/actions/batch-approve")) {
+                if ("VIEWER".equals(role)) forbidden("POST",path);
+                else assertThat(allowed("POST",path)).isTrue();
+            }
+            if ("VIEWER".equals(role)) forbidden("PUT","/api/agent/autonomy/policy/7");
+            else assertThat(allowed("PUT","/api/agent/autonomy/policy/7")).isTrue();
+        }
+    }
+
     private void forbidden(String method,String path) {
         assertThatThrownBy(()->allowed(method,path)).isInstanceOfSatisfying(ResponseStatusException.class,
                 error->assertThat(error.getStatusCode().value()).isEqualTo(403));

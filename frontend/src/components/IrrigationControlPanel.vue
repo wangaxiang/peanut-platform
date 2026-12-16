@@ -27,7 +27,7 @@ const props = defineProps({
   fieldChoices: { type: Array, default: () => [] },
   fromPrescriptionId: Number,
 })
-const emit = defineEmits(['update:field-id', 'consumed-prescription'])
+const emit = defineEmits(['update:field-id', 'consumed-prescription', 'open-ledger'])
 
 const auth = useAuthStore()
 const scenarios = useScenarioStore()
@@ -50,6 +50,9 @@ const drawerOpen = ref(false)
 const editingDevice = ref(null)
 const policyOpen = ref(false)
 const policySaving = ref(false)
+const overrideOpen = ref(false)
+const remarkOpen = ref(false)
+const historyExpanded = ref(false)
 const policyForm = reactive({
   autoIrrigationEnabled: false,
   autoIrrigationRainSkip: true,
@@ -82,11 +85,31 @@ const taskForm = reactive({
 const devices = computed(() => (context.value?.devices || []).filter(d => d.status !== 'retired'))
 const activeDevice = computed(() => devices.value.find(d => d.id === selectedDeviceId.value) || devices.value[0] || null)
 const onlineCount = computed(() => devices.value.filter(d => d.online).length)
-const totalLiveFlow = computed(() => devices.value.reduce((sum, d) => sum + (Number(d.lastStatus?.totalFlowLmin) || 0), 0))
-
 const activeTask = computed(() => activeDevice.value?.activeTask || null)
 const openValves = computed(() => (activeDevice.value?.valveStates || []).filter(v => v.valve))
 const isRunningBanner = computed(() => Boolean(activeTask.value || openValves.value.length))
+const isFault = computed(() => activeDevice.value?.currentPhase === 'fault')
+const showRunDetails = computed(() => isRunningBanner.value || isFault.value)
+const deviceState = computed(() => {
+  const device = activeDevice.value
+  if (!device) return '未接入控制器'
+  if (isFault.value) return '设备故障'
+  if (!device.online) return '设备离线'
+  return isRunningBanner.value
+    ? phaseLabels[activeTask.value?.stagePhase] || '浇水中'
+    : '待机'
+})
+const telemetry = computed(() => {
+  const status = activeDevice.value?.lastStatus
+  return [
+    ['总流量', status?.totalFlowLmin, 1, ' L/min'],
+    ['压力', status?.pressureKpa, 0, ' kPa'],
+    ['EC', status?.ecUsCm, 0, ' µS/cm'],
+    ['pH', status?.ph, 1, ''],
+  ].map(([label, value, digits, unit]) => ({
+    label, text: value == null ? '—' : number(Number(value), digits) + unit, quiet: value == null || Number(value) === 0,
+  }))
+})
 
 // Moisture Gauge Computations
 const moisture = computed(() => context.value?.moisture || {})
@@ -168,8 +191,18 @@ const liveGuardrails = computed(() => evaluateGuardrails(context.value, {
   waterAmountM3: effectiveWaterM3.value,
   fertilizer: fertilizerPayload.value,
 }))
-const hasWarnGuard = computed(() => liveGuardrails.value.some(g => g.level === 'warn'))
-const hasBlockGuard = computed(() => liveGuardrails.value.some(g => g.level === 'block'))
+const warningGuards = computed(() => liveGuardrails.value.filter(g => g.level === 'warn'))
+const blockGuards = computed(() => liveGuardrails.value.filter(g => g.level === 'block'))
+const hasWarnGuard = computed(() => warningGuards.value.length > 0)
+const hasBlockGuard = computed(() => blockGuards.value.length > 0)
+const canOverride = computed(() => hasBlockGuard.value && admin.value && writable.value)
+watch([canOverride, () => activeDevice.value?.id, () => blockGuards.value.map(g => g.code).join(',')], closeOverride)
+watch(() => warningGuards.value.map(g => g.code).join(','), () => { taskForm.acknowledgeWarnings = false })
+
+function closeOverride() {
+  overrideOpen.value = false
+  taskForm.overrideBlockReason = ''
+}
 const deviceBusyForTask = computed(() => {
   const dev = activeDevice.value
   if (!dev || !dev.online || dev.status !== 'active' || dev.currentPhase === 'fault') return true
@@ -181,7 +214,7 @@ const canSubmitTask = computed(() => {
   if (!taskForm.zoneIds.length) return false
   if (taskForm.triggerType === 'scheduled' && !taskForm.scheduledAt) return false
   if (hasWarnGuard.value && !taskForm.acknowledgeWarnings) return false
-  if (hasBlockGuard.value && (!admin.value || !taskForm.overrideBlockReason.trim())) return false
+  if (hasBlockGuard.value && (!canOverride.value || !overrideOpen.value || !taskForm.overrideBlockReason.trim())) return false
   return true
 })
 
@@ -234,6 +267,10 @@ function clearRefreshTimers() {
 watch(() => props.fieldId, () => {
   clearRefreshTimers()
   refreshScope = new AbortController()
+  historyExpanded.value = false
+  remarkOpen.value = false
+  taskForm.remark = ''
+  policyOpen.value = false
 }, { flush:'sync' })
 onBeforeUnmount(clearRefreshTimers)
 
@@ -286,7 +323,7 @@ watch([() => props.fieldId, revision, () => scenarios.revision], ([fieldId, relo
     taskForm.prescriptionId = null
   }
   taskForm.acknowledgeWarnings = false
-  taskForm.overrideBlockReason = ''
+  closeOverride()
   loadAll(fieldId, ctl.signal, !changed)
 }, { immediate: true })
 
@@ -465,13 +502,15 @@ function onDeviceRetired() {
 // HomeKit-style manual valve toggle
 async function toggleValve(valve) {
   const dev = activeDevice.value
-  if (!writable.value || !dev || !dev.online || dev.activeTask || busy.value) return
+  if (!writable.value || !dev || !dev.online || dev.status !== 'active' || dev.activeTask || busy.value) return
   const opening = !valve.valve, scope = refreshScope
+  if (opening && dev.currentPhase === 'fault') return
+  const duration = manualDuration.value
   let acknowledgeWarnings = false
   let overrideBlockReason
 
   if (opening) {
-    const guards = evaluateGuardrails(context.value, { mode: 'water_only', durationMin: manualDuration.value })
+    const guards = evaluateGuardrails(context.value, { mode: 'water_only', durationMin: duration })
     const blocks = guards.filter(g => g.level === 'block')
     const warns = guards.filter(g => g.level === 'warn')
     if (blocks.length) {
@@ -499,7 +538,7 @@ async function toggleValve(valve) {
     } else if (warns.length) {
       try {
         await ElMessageBox.confirm(
-          `${warns.map(g => g.message).join('；')}。确认手动开启「${valve.name || `分区 ${valve.id}`}」并自动运行 ${manualDuration.value} 分钟？`,
+          `${warns.map(g => g.message).join('；')}。确认手动开启「${valve.name || `分区 ${valve.id}`}」并自动运行 ${duration} 分钟？`,
           '安全提醒核对',
           { type: 'warning', confirmButtonText: '已核对，开启阀门', cancelButtonText: '取消' },
         )
@@ -510,13 +549,14 @@ async function toggleValve(valve) {
     }
   }
 
-  if (scope.signal.aborted || busy.value) return
+  if (scope.signal.aborted || busy.value || activeDevice.value?.id !== dev.id ||
+      (opening && (!writable.value || !activeDevice.value.online || activeDevice.value.currentPhase === 'fault' || activeDevice.value.activeTask))) return
   busy.value = `valve-${valve.id}`
   try {
     await controlIrrigationDevice(dev.id, {
       action: opening ? 'open_valve' : 'close_valve',
       zoneIds: [valve.id],
-      durationMin: opening ? manualDuration.value : undefined,
+      durationMin: opening ? duration : undefined,
       acknowledgeWarnings,
       overrideBlockReason,
     })
@@ -563,7 +603,7 @@ async function submitTask() {
         ? new Date(taskForm.scheduledAt).toISOString()
         : undefined,
       acknowledgeWarnings: taskForm.acknowledgeWarnings,
-      overrideBlockReason: taskForm.overrideBlockReason.trim() || undefined,
+      overrideBlockReason: canOverride.value && overrideOpen.value ? taskForm.overrideBlockReason.trim() : undefined,
       remark: taskForm.remark.trim() || undefined,
     }
     const created = await createIrrigationTask(body)
@@ -573,8 +613,9 @@ async function submitTask() {
         : `水肥任务 #${created.id} 已下发执行`,
     )
     taskForm.acknowledgeWarnings = false
-    taskForm.overrideBlockReason = ''
+    closeOverride()
     taskForm.remark = ''
+    remarkOpen.value = false
     if (created.triggerType === 'scheduled') {
       taskForm.triggerType = 'manual'
       taskForm.scheduledAt = ''
@@ -611,6 +652,7 @@ async function cancelTask(task) {
 }
 
 function openPolicyDialog() {
+  if (!writable.value) return
   policyForm.autoIrrigationEnabled = Boolean(policy.value.autoIrrigationEnabled)
   policyForm.autoIrrigationRainSkip = policy.value.autoIrrigationRainSkip ?? true
   policyForm.irrigationThresholdPct = policy.value.irrigationThresholdPct ?? fcRange.value.min
@@ -620,7 +662,7 @@ function openPolicyDialog() {
 }
 
 async function savePolicy() {
-  if (!props.fieldId || policySaving.value) return
+  if (!writable.value || !props.fieldId || policySaving.value) return
   policySaving.value = true
   try {
     const updated = await updateIrrigationPolicy(props.fieldId, {
@@ -633,7 +675,7 @@ async function savePolicy() {
     if (context.value) {
       context.value = { ...context.value, policy: updated }
     }
-    ElMessage.success('自动灌溉策略已保存')
+    ElMessage.success('避灌保护设置已保存')
     policyOpen.value = false
   } catch (cause) {
     ElMessage.error(await errorMessage(cause))
@@ -685,12 +727,11 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
       </div>
 
       <template v-else-if="context">
-        <!-- Top 4 Symmetric Calm UI KPI Cards -->
         <div class="irr-kpis">
           <!-- KPI 1: Moisture + %FC Gauge -->
           <article class="ps-card irr-kpi">
             <div class="irr-kpi-head">
-              <span class="irr-kpi-label">实时墒情 · {{ context.field.growthStage || '生育期' }}</span>
+              <span class="irr-kpi-label">实时墒情</span>
               <span class="irr-kpi-icon is-water"><Odometer aria-hidden="true" /></span>
             </div>
             <div class="irr-kpi-value">
@@ -713,21 +754,22 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
             </div>
             <div class="irr-fc-scale">
               <span>适宜 {{ fcRange.min }}–{{ fcRange.max }}%</span>
-              <span>{{ fcStatusLabel }}<template v-if="moisture.source === 'scenario'">（演练）</template><template v-else-if="moisture.source === 'simulated'">（模拟）</template></span>
+              <span>{{ fcStatusLabel }}</span>
+              <span v-if="['scenario','simulated'].includes(moisture.source)" class="ps-sim">{{ moisture.source==='scenario' ? '演练' : '模拟' }}</span>
             </div>
           </article>
 
           <!-- KPI 2: Online Controllers & Live Flow -->
           <article class="ps-card irr-kpi">
             <div class="irr-kpi-head">
-              <span class="irr-kpi-label">控制器与流量</span>
+              <span class="irr-kpi-label">设备状态</span>
               <span class="irr-kpi-icon"><Cpu aria-hidden="true" /></span>
             </div>
             <div class="irr-kpi-value">
               {{ onlineCount }}<small>/ {{ devices.length }} 台在线</small>
             </div>
             <div class="irr-kpi-sub">
-              当前总流量 <strong>{{ number(totalLiveFlow, 1) }} L/min</strong>
+              {{ deviceState }}
               <template v-if="weather.temperatureC != null"> · 气温 {{ number(weather.temperatureC, 1) }}°C</template>
             </div>
           </article>
@@ -735,46 +777,23 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
           <!-- KPI 3: Recent 30-Day Water & Rain Skip -->
           <article class="ps-card irr-kpi ps-kpi-green">
             <div class="irr-kpi-head">
-              <span class="irr-kpi-label">近 30 天用水与节水</span>
+              <span class="irr-kpi-label">近 30 天用水</span>
               <span class="irr-kpi-icon"><Umbrella aria-hidden="true" /></span>
             </div>
-            <div class="irr-kpi-value">
+            <div class="irr-kpi-value" :class="{'irr-quiet':!recent.totalWaterM3}">
               {{ number(recent.totalWaterM3 ?? 0, 2) }}<small>m³</small>
             </div>
             <div class="irr-kpi-sub">
-              完工 {{ recent.irrigationExecutedCount ?? 0 }} 次<template v-if="recentWaterFeel"> · {{ recentWaterFeel.perMuText }}</template> · 避灌 {{ recent.rainSkipCount ?? 0 }} 次（节水 {{ number(recent.rainSkipSavedWaterM3 ?? 0, 2) }} m³）
-            </div>
-          </article>
-
-          <!-- KPI 4: Auto Irrigation Policy -->
-          <article
-            class="ps-card irr-kpi"
-            :class="{ 'irr-kpi-action': writable }"
-            :tabindex="writable ? 0 : undefined"
-            :role="writable ? 'button' : undefined"
-            :aria-label="writable ? '配置自动补灌策略' : undefined"
-            @click="writable && openPolicyDialog()"
-            @keydown.enter="writable && openPolicyDialog()"
-          >
-            <div class="irr-kpi-head">
-              <span class="irr-kpi-label">自动补灌策略</span>
-              <span class="irr-kpi-icon"><Setting aria-hidden="true" /></span>
-            </div>
-            <div class="irr-kpi-value">
-              <span class="ps-status" :data-status="policy.autoIrrigationEnabled ? 'executed' : 'draft'">
-                {{ policy.autoIrrigationEnabled ? '自动补灌已开启' : '自动补灌未开启' }}
-              </span>
-            </div>
-            <div class="irr-kpi-sub">
-              <template v-if="policy.autoIrrigationEnabled">低于 {{ number(policy.irrigationThresholdPct, 0) }}% FC 触发 · 降雨避灌{{ policy.autoIrrigationRainSkip ? '开启' : '关闭' }}</template>
-              <template v-else-if="policy.autoIrrigationRainSkip">降雨避灌已开启（定时任务生效）</template>
-              <template v-else>{{ writable ? '点击配置墒情阈值与避灌规则' : '降雨避灌已关闭' }}</template>
+              <span :class="{'irr-quiet':!recent.irrigationExecutedCount}">完工 {{ recent.irrigationExecutedCount ?? 0 }} 次</span>
+              <span v-if="recentWaterFeel"> · {{ recentWaterFeel.perMuText }}</span>
+              <span v-if="recent.rainSkipCount > 0"> · 避灌 {{ recent.rainSkipCount }} 次，节水 {{ number(recent.rainSkipSavedWaterM3 ?? 0, 2) }} m³</span>
             </div>
           </article>
         </div>
 
         <!-- Empty State when no devices registered on this field -->
         <div v-if="!devices.length" class="ps-card irr-empty">
+          <el-button v-if="writable" class="irr-empty-policy" text size="small" :icon="Setting" @click="openPolicyDialog">避灌保护设置</el-button>
           <div class="irr-empty-icon"><Connection aria-hidden="true" /></div>
           <h2>「{{ context.field.name }}」尚未接入水肥控制器</h2>
           <p>
@@ -796,6 +815,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                 <el-select
                   v-model="selectedDeviceId"
                   class="botanical-select irr-device-select"
+                  popper-class="irr-picker-popper"
                   :persistent="false"
                   aria-label="选择水肥控制器"
                 >
@@ -815,12 +835,13 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                   class="irr-online-pill"
                   :class="activeDevice.currentPhase === 'fault' ? 'is-fault' : activeDevice.online ? 'is-online' : ''"
                 >
-                  {{ activeDevice.online ? (phaseLabels[activeDevice.currentPhase] || '在线') : '离线' }}
+                  {{ isFault ? '故障' : activeDevice.online ? '在线' : '离线' }}
                 </span>
                 <span v-if="activeDevice?.accessMode === 'simulated'" class="ps-sim">模拟设备</span>
               </div>
 
-              <div class="ps-inline">
+              <div class="ps-inline irr-device-actions">
+                <el-button v-if="writable" text size="small" :icon="Setting" @click="openPolicyDialog">避灌保护设置</el-button>
                 <el-button
                   v-if="writable && activeDevice"
                   size="small"
@@ -838,49 +859,27 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
               <span>· 单区 {{ number(Number(activeDevice.maxFlowLmin), 0) }} L/min</span>
               <span>· {{ activeDevice.status === 'active' ? '启用中' : deviceStatuses[activeDevice.status] }}</span>
               <span v-if="wsState === 'live'">· 实时同步</span>
-              <el-button v-if="writable" text size="small" :icon="Setting" @click="openPolicyDialog">配置策略</el-button>
+
             </div>
 
-            <!-- Live EC / pH / Pressure / Flow Telemetry Strip -->
-            <div v-if="activeDevice" class="irr-telemetry-strip">
-              <div class="irr-telemetry-item">
-                <span>总流量</span>
-                <strong>{{ number(Number(activeDevice.lastStatus?.totalFlowLmin ?? 0), 1) }} L/min</strong>
-              </div>
-              <div class="irr-telemetry-item">
-                <span>管网压力</span>
-                <strong>{{ activeDevice.lastStatus?.pressureKpa != null ? `${number(Number(activeDevice.lastStatus.pressureKpa), 0)} kPa` : '—' }}</strong>
-              </div>
-              <div class="irr-telemetry-item">
-                <span>肥液 EC</span>
-                <strong>{{ activeDevice.lastStatus?.ecUsCm != null ? `${number(Number(activeDevice.lastStatus.ecUsCm), 0)} µS/cm` : '—' }}</strong>
-              </div>
-              <div class="irr-telemetry-item">
-                <span>溶液 pH</span>
-                <strong>{{ activeDevice.lastStatus?.ph != null ? number(Number(activeDevice.lastStatus.ph), 1) : '—' }}</strong>
-              </div>
-            </div>
-
-            <!-- Live Running Task / Open Valves Banner -->
-            <div v-if="activeDevice && isRunningBanner" class="irr-run-banner" role="status" aria-live="polite">
+            <div v-if="activeDevice && showRunDetails" class="irr-run-banner" :class="{'is-fault':isFault}" role="status" aria-live="polite">
               <div class="irr-run-head">
                 <div class="irr-run-title">
                   <span class="irr-live-dot" aria-hidden="true"></span>
+                  <span v-if="isFault">设备故障</span>
                   <template v-if="activeTask">
                     <span>
                       任务 #{{ activeTask.id }} · {{ modeLabels[activeTask.mode] || activeTask.mode }} ·
                       {{ phaseLabels[activeTask.stagePhase] || phaseLabels[activeDevice.currentPhase] }}
                     </span>
                   </template>
-                  <template v-else>
-                    <span>手动阀控运行中（已开 {{ openValves.length }} 个分区）</span>
-                  </template>
+                  <span v-else-if="openValves.length">手动阀控运行中（已开 {{ openValves.length }} 个分区）</span>
                 </div>
                 <button
                   v-if="writable"
                   type="button"
                   class="irr-estop-btn"
-                  :disabled="busy === 'estop'"
+                  :disabled="!!busy"
                   @click="emergencyStop"
                 >
                   <SwitchButton aria-hidden="true" />紧急停机
@@ -895,7 +894,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                   class="irr-stage-seg"
                   :class="{ 'is-active': seg.active }"
                 >
-                  <div class="irr-stage-bar"><i :style="{ width: `${seg.pct}%` }"></i></div>
+                  <div class="irr-stage-bar"><i :style="{ transform: `scaleX(${seg.pct / 100})` }"></i></div>
                   <span>{{ seg.label }}</span>
                 </div>
               </div>
@@ -914,18 +913,25 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                   </span>
                   <span>分区：{{ (activeTask.zoneIds || []).map(z => `${z}#`).join('、') }}</span>
                 </template>
-                <template v-else>
-                  <span>当前总流量 {{ number(Number(activeDevice.lastStatus?.totalFlowLmin ?? 0), 1) }} L/min</span>
-                  <span>点击下方对应分区卡片可随时关闭</span>
-                </template>
+                <span v-else-if="openValves.length">可点击对应分区关阀</span>
+                <span v-else-if="isFault">请检查控制器状态后再启动作业</span>
               </div>
+              <dl class="irr-telemetry-strip" aria-label="实时工程遥测">
+                <div v-for="item in telemetry" :key="item.label" class="irr-telemetry-item">
+                  <dt>{{ item.label }}</dt><dd :class="{'irr-quiet':item.quiet}">{{ item.text }}</dd>
+                </div>
+              </dl>
+            </div>
+            <div v-else-if="activeDevice" class="irr-idle-telemetry">
+              <span>{{ activeDevice.online ? '待机遥测' : '离线前遥测' }}</span>
+              <span v-for="item in telemetry" :key="item.label" :class="{'irr-quiet':item.quiet}">{{ item.label }} {{ item.text }}</span>
             </div>
 
-            <!-- HomeKit-Style Zone Valve Controls -->
+            <!-- Zone valve controls -->
             <div v-if="activeDevice" class="irr-valves-head">
               <h3>分区电磁阀直控</h3>
               <div class="irr-manual-dur">
-                <span>单次手开时长</span>
+                <span>单次手开</span>
                 <div class="irr-dur-pills" role="group" aria-label="手动开阀自动定时">
                   <button
                     v-for="m in [15, 30, 45]"
@@ -947,7 +953,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                 type="button"
                 class="irr-valve-card"
                 :class="{ 'is-open': valve.valve }"
-                :disabled="!writable || !activeDevice.online || activeDevice.status !== 'active' || Boolean(activeTask) || Boolean(busy)"
+                :disabled="!writable || !activeDevice.online || activeDevice.status !== 'active' || !!activeTask || !!busy || (isFault && !valve.valve)"
                 :aria-pressed="Boolean(valve.valve)"
                 @click="toggleValve(valve)"
               >
@@ -957,13 +963,13 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                     <span>{{ formatZoneLabel(valve.id, valve.name, false) }}</span>
                   </div>
                   <div class="irr-valve-flow">
-                    <template v-if="valve.valve">
+                    <span v-if="!activeDevice.online">设备离线</span>
+                    <span v-else-if="activeTask">任务运行中</span>
+                    <template v-else-if="valve.valve">
                       <Lightning aria-hidden="true" />
-                      <span>开启中 · {{ number(Number(valve.flowLmin || 0), 1) }} L/min</span>
+                      <span>浇水中 · {{ number(Number(valve.flowLmin || 0), 1) }} L/min</span>
                     </template>
-                    <template v-else>
-                      <span>{{ activeTask ? '程序接管中' : activeDevice.online ? (writable ? `已关闭 · 开启后 ${manualDuration} 分钟自动关闭` : '已关闭') : '设备离线' }}</span>
-                    </template>
+                    <span v-else>已关闭</span>
                   </div>
                 </div>
                 <span class="irr-switch" aria-hidden="true"></span>
@@ -972,9 +978,12 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
           </section>
 
             <section class="ps-card irr-history" aria-labelledby="irr-history-title">
-              <h3 id="irr-history-title">执行记录与避灌日志</h3>
+              <header class="irr-history-head">
+                <h3 id="irr-history-title">最近水肥记录</h3>
+                <button type="button" class="ps-text-button" @click="emit('open-ledger')">全部台账 →</button>
+              </header>
                 <div v-if="tasks.length" class="irr-task-list">
-                  <article v-for="task in tasks" :key="task.id" class="irr-task-card">
+                  <article v-for="task in (historyExpanded ? tasks : tasks.slice(0, 2))" :key="task.id" class="irr-task-card">
                     <div class="irr-task-top">
                       <div class="irr-task-tags">
                         <strong>#{{ task.id }} {{ modeLabels[task.mode] || task.mode }}</strong>
@@ -1040,7 +1049,9 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                 </div>
                 <p v-else class="ps-muted">该地块暂无水肥作业记录。</p>
 
-                <details class="ps-details">
+                <button v-if="tasks.length > 2" type="button" class="ps-text-button irr-disclosure"
+                  :aria-expanded="historyExpanded" @click="historyExpanded = !historyExpanded">{{ historyExpanded ? '收起较早记录' : '展开较早记录' }}</button>
+                <details class="ps-details irr-history-logs">
                   <summary>近期避灌与控制日志（{{ events.length }}）</summary>
                   <ol v-if="events.length" class="ps-audit">
                     <li v-for="ev in events" :key="ev.id">
@@ -1077,15 +1088,14 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                   <small>
                     单次建议 {{ conversionInfo.durationMin }} 分钟 · 计划用水 {{ number(Number(conversionInfo.waterAmountM3), 2) }} m³
                   </small>
-                  <small v-if="conversionNotes.length">{{ conversionNotes[0] }}</small>
-                  <details v-if="conversionNotes.length > 1" class="irr-rx-notes">
-                    <summary>溶肥与用量说明 · 避免堵塞滴头</summary>
-                    <p>{{ conversionNotes.slice(1).join('') }}</p>
+                  <details v-if="conversionNotes.length" class="irr-rx-notes">
+                    <summary>溶肥与用量说明</summary>
+                    <p v-for="(note, index) in conversionNotes" :key="index">{{ note }}</p>
                   </details>
                 </div>
                 <div v-else-if="context.latestPrescription && writable" class="irr-rx-banner">
                   <div class="irr-rx-banner-head">
-                    <span>检测到地块施肥处方：<strong>{{ context.latestPrescription.title || `处方 #${context.latestPrescription.id}` }}</strong></span>
+                    <strong>{{ context.latestPrescription.title || `施肥处方 #${context.latestPrescription.id}` }}</strong>
                     <el-button
                       size="small"
                       type="primary"
@@ -1093,16 +1103,16 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                       :loading="busy === 'import'"
                       @click="importPrescription(context.latestPrescription.id)"
                     >
-                      一键导入配肥
+                      一键导入
                     </el-button>
                   </div>
-                  <small>自动按地块面积、生育期灌水定额与 0.4% 安全肥液上限折算单次用量。</small>
+                  <small>按生育期和 0.4% 肥液上限折算单次用量。</small>
                 </div>
 
                 <!-- Zone Multi-select -->
-                <div v-if="activeDevice" class="ps-control-label">
+                <div v-if="activeDevice" class="ps-control-label irr-form-step">
                   <div class="irr-conc-row">
-                    <span>作业分区</span>
+                    <h4>1. 选择作业分区</h4>
                     <button type="button" class="ps-text-button" style="min-height: 22px; font-size: 0.76rem" @click="selectAllZones">
                       {{ taskForm.zoneIds.length === activeDevice.zoneCount ? '仅留首区' : '全选' }}
                     </button>
@@ -1121,7 +1131,9 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                   </div>
                 </div>
 
-                <div class="irr-time-mode">
+                <section class="irr-form-step" aria-labelledby="irr-mode-step">
+                  <h4 id="irr-mode-step">2. 选择模式与时机</h4>
+                  <div class="irr-time-mode">
                 <!-- Mode Switch -->
                 <div class="ps-control-label">
                   <span>作业模式</span>
@@ -1151,13 +1163,17 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                     v-model="taskForm.scheduledAt"
                     type="datetime"
                     placeholder="选择未来启动时间"
+                    popper-class="irr-picker-popper"
                     style="width: 100%; margin-top: 4px"
                     aria-label="预约执行时间"
                   />
                 </div>
 
-                </div>
-                <div class="irr-volume-time">
+                  </div>
+                </section>
+                <section class="irr-form-step" aria-labelledby="irr-volume-step">
+                  <h4 id="irr-volume-step">3. 设置时长与用水</h4>
+                  <div class="irr-volume-time">
                 <div class="ps-control-label">
                   <span>计划时长（分钟）</span>
                   <div class="irr-duration-row">
@@ -1228,47 +1244,58 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                   </div>
                 </template>
 
-                <!-- Live Agronomy Guardrails -->
-                <div class="ps-guards" aria-live="polite">
-                  <div
-                    v-for="g in liveGuardrails"
-                    :key="g.code"
-                    class="ps-guard"
-                    :data-level="g.level"
-                  >
-                    <component :is="g.level === 'ok' ? CircleCheck : Warning" aria-hidden="true" />
+                </section>
+                <div class="irr-guards" aria-live="polite">
+                  <div v-if="hasBlockGuard" class="ps-guard" data-level="block">
+                    <Warning aria-hidden="true" />
                     <div>
-                      <strong>{{ { ok: '农艺放行', warn: '安全提醒', block: '安全拦截' }[g.level] }}</strong>
-                      <p>{{ g.message }}</p>
+                      <strong>安全拦截</strong>
+                      <p>{{ blockGuards[0].message }}</p>
+                      <details v-if="blockGuards.length > 1" class="irr-extra-guards">
+                        <summary>其他拦截原因（{{ blockGuards.length - 1 }}）</summary>
+                        <ul><li v-for="guard in blockGuards.slice(1)" :key="guard.code">{{ guard.message }}</li></ul>
+                      </details>
                     </div>
                   </div>
+                  <div v-if="hasWarnGuard" class="ps-guard" data-level="warn">
+                    <Warning aria-hidden="true" />
+                    <div>
+                      <strong>安全提醒</strong>
+                      <p v-for="guard in warningGuards" :key="guard.code">{{ guard.message }}</p>
+                      <label v-if="writable" class="ps-check irr-acknowledge">
+                        <input v-model="taskForm.acknowledgeWarnings" type="checkbox">已现场核对并确认
+                      </label>
+                    </div>
+                  </div>
+                  <p v-if="!hasBlockGuard && !hasWarnGuard && liveGuardrails.length" class="irr-guard-ok">
+                    <CircleCheck aria-hidden="true" />{{ liveGuardrails[0].message }}
+                  </p>
                 </div>
 
-                <label v-if="hasWarnGuard && writable" class="ps-check" style="font-size: 0.8rem">
-                  <input v-model="taskForm.acknowledgeWarnings" type="checkbox">
-                  已现场核对气象、墒情与配肥提醒，确认执行
-                </label>
+                <div v-if="canOverride" class="irr-optional">
+                  <button type="button" class="ps-text-button irr-disclosure" :aria-expanded="overrideOpen"
+                    aria-controls="irr-override-reason" @click="overrideOpen ? closeOverride() : overrideOpen = true">
+                    管理员应急放行 <span aria-hidden="true">{{ overrideOpen ? '▴' : '▾' }}</span>
+                  </button>
+                  <label v-if="overrideOpen" id="irr-override-reason" class="ps-control-label">
+                    <span>复核理由（写入审计日志）</span>
+                    <el-input v-model="taskForm.overrideBlockReason" type="textarea" :rows="2" maxlength="2000"
+                      placeholder="填写现场复核依据" aria-label="管理员复核放行理由" />
+                  </label>
+                </div>
+                <p v-else-if="hasBlockGuard && writable" class="ps-review">此作业须由管理员复核后放行。</p>
 
-                <label v-if="hasBlockGuard && admin && writable" class="ps-control-label">
-                  <span>管理员复核放行理由（将写入审计日志）</span>
-                  <el-input
-                    v-model="taskForm.overrideBlockReason"
-                    type="textarea"
-                    :rows="2"
-                    maxlength="2000"
-                    placeholder="如：设施大棚内温达标 / 模拟水肥机联调演练"
-                    aria-label="管理员复核放行理由"
-                  />
-                </label>
-                <p v-else-if="hasBlockGuard && !admin" class="ps-review">存在农艺安全拦截条件，须由管理员复核放行。</p>
-
-                <label class="ps-control-label">
-                  <span>作业备注（选填）</span>
-                  <el-input v-model="taskForm.remark" maxlength="500" placeholder="记录本次补灌目的或肥源批次" aria-label="作业备注" />
-                </label>
+                <div v-if="writable" class="irr-optional">
+                  <button v-if="!remarkOpen && !taskForm.remark" type="button" class="ps-text-button irr-disclosure"
+                    aria-expanded="false" aria-controls="irr-remark" @click="remarkOpen = true">+ 添加作业备注</button>
+                  <label v-else id="irr-remark" class="ps-control-label">
+                    <span>作业备注（选填）</span>
+                    <el-input v-model="taskForm.remark" maxlength="500" placeholder="记录补灌目的或肥源批次" aria-label="作业备注" />
+                  </label>
+                </div>
 
                 <p v-if="deviceBusyForTask && writable" class="ps-muted" style="text-align: center">
-                  {{ !activeDevice?.online ? '当前控制器离线，上线后可下发任务' : '请先等待当前作业结束或关闭手动阀门' }}
+                  {{ !activeDevice?.online ? '当前控制器离线，上线后可下发任务' : isFault ? '请先排除设备故障' : activeDevice.status !== 'active' ? '请先启用控制器' : '请先等待作业结束或关闭手动阀门' }}
                 </p>
             </section>
           </aside>
@@ -1288,8 +1315,9 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
     />
 
     <!-- Auto-Irrigation Policy Dialog -->
-    <el-dialog v-model="policyOpen" title="自动补灌与降雨避灌策略" width="min(92vw, 600px)" align-center class="ps-dialog">
+    <el-dialog v-if="writable" v-model="policyOpen" title="避灌保护设置" width="min(92vw, 600px)" align-center class="ps-dialog irr-policy-dialog">
       <form class="ps-drawer-body" @submit.prevent="savePolicy">
+        <p class="irr-policy-intro">此处用于配置低温/降雨避灌及控制器底线保护；日常无人巡检与小额自动滴灌请前往右上角 Agri-Agent「今日托管」统一管理。</p>
         <label class="ps-check" style="justify-content: space-between">
           <span>启用墒情低阈值自动补灌（仅采信 30 分钟内实测墒情）</span>
           <el-switch v-model="policyForm.autoIrrigationEnabled" />
@@ -1326,6 +1354,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
             :persistent="false"
             clearable
             placeholder="不指定默认控制器"
+            popper-class="irr-picker-popper"
             aria-label="默认执行水肥控制器"
           >
             <el-option v-for="d in devices.filter(device => device.status === 'active')" :key="d.id" :value="d.id" :label="`${d.deviceName} (${d.online ? '在线' : '离线'})`" />
