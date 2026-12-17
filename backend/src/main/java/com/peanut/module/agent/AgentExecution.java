@@ -83,8 +83,9 @@ class AgentExecution {
             case "PRESCRIPTION_DRAFT" -> {
                 var data=validated(parse(payload,PrescriptionApi.Create.class));
                 var map=prescriptions.create(request,data);
-                yield new Link("PRESCRIPTION_MAP",List.of(map.required("id").longValue()),
-                        "#/operations?tab=studio&fieldId="+field,null);
+                long mapId=map.required("id").longValue();
+                yield new Link("PRESCRIPTION_MAP",List.of(mapId),
+                        "#/operations?tab=studio&fieldId="+field+"&prescriptionId="+mapId,null);
             }
             default -> throw bad("不支持的审批动作");
         };

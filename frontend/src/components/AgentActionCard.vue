@@ -5,6 +5,7 @@ import { Delete, Warning } from '@element-plus/icons-vue'
 import { approveAgentAction, rejectAgentAction } from '../api/agent'
 import { decodeBlobError } from '../api/blobError'
 import { getReportPdf } from '../api/knowledge'
+import { pestNames } from '../api/prescriptions'
 import { useAuthStore } from '../stores/auth'
 import { metrics, units, operators } from './watchdogLabels'
 import { memoryTypes } from './memoryTypes'
@@ -33,8 +34,17 @@ watch(() => props.action, action => {
   draft.value = JSON.parse(JSON.stringify(action.finalPayload ?? action.proposedPayload))
   if (action.actionType==='IRRIGATION_TASK') quota.value = Number.isFinite(draft.value.waterM3PerMu)
     ? draft.value.waterM3PerMu.toFixed(2) : ''
+  if (action.actionType==='PRESCRIPTION_DRAFT') {
+    if (draft.value.mapType==='spray' && !draft.value.targetPestCode) draft.value.targetPestCode = 'leaf_spot'
+    if (draft.value.mapType!=='spray' && !Number.isFinite(draft.value.targetYieldKgMu)) draft.value.targetYieldKgMu = 350
+  }
   confirm.value = false
 }, { immediate:true })
+watch(() => draft.value?.mapType, mapType => {
+  if (props.action.actionType !== 'PRESCRIPTION_DRAFT' || !draft.value) return
+  if (mapType === 'spray' && !draft.value.targetPestCode) draft.value.targetPestCode = 'leaf_spot'
+  if (mapType !== 'spray' && !Number.isFinite(draft.value.targetYieldKgMu)) draft.value.targetYieldKgMu = 350
+})
 const status = computed(() => ({
   PENDING:'待确认', REJECTED:'已驳回', VETOED_BLOCKED:'已拦截', FAILED:'执行失败',
   EXECUTED:props.action.receipt?.decision === 'MODIFIED_APPROVED' ? '已修改执行' : '已执行',
@@ -180,7 +190,12 @@ async function openReceipt(event) {
               <el-option value="fertilize" label="施肥"/><el-option value="spray" label="植保"/>
             </el-select>
           </label>
-          <label>目标亩产 (kg/亩)<input type="number" required min="200" max="600" v-model.number="draft.targetYieldKgMu"></label>
+          <label v-if="draft.mapType==='spray'">防治对象
+            <el-select v-model="draft.targetPestCode" :disabled="!pending || disabled" :teleported="false" class="botanical-select">
+              <el-option v-for="(name,code) in pestNames" :key="code" :value="code" :label="name"/>
+            </el-select>
+          </label>
+          <label v-else>目标亩产 (kg/亩)<input type="number" required min="200" max="600" v-model.number="draft.targetYieldKgMu"></label>
         </div>
       </template>
       <section v-for="(event,i) in draft.events" :key="i">

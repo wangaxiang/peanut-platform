@@ -75,8 +75,12 @@ public class PrescriptionService {
     }
 
     public String recommendedPestCode(long fieldId) {
-        var pest=context.load(fieldId).recommendedPest();
-        return pest==null ? null : pest.code();
+        var input=context.load(fieldId);
+        if (input.recommendedPest()!=null) return input.recommendedPest().code();
+        return input.pestCounts().entrySet().stream()
+                .max(java.util.Map.Entry.comparingByValue())
+                .map(java.util.Map.Entry::getKey)
+                .orElse(null);
     }
 
     @Transactional
@@ -93,7 +97,13 @@ public class PrescriptionService {
         row.put("grid_size_m",data.gridSizeM()==null?15:data.gridSizeM());
         row.put("water_volume_l_per_mu",data.waterVolumeLPerMu());
         String pest=data.targetPestCode();
-        if (pest==null && "spray".equals(data.mapType()) && input.recommendedPest()!=null) pest=input.recommendedPest().code();
+        if ((pest==null || pest.isBlank()) && "spray".equals(data.mapType())) {
+            if (input.recommendedPest()!=null) pest=input.recommendedPest().code();
+            else pest=input.pestCounts().entrySet().stream()
+                    .max(java.util.Map.Entry.comparingByValue())
+                    .map(java.util.Map.Entry::getKey)
+                    .orElse("leaf_spot");
+        }
         row.put("target_pest_code",pest);
 
         var payload=engine.calculationInput(row);

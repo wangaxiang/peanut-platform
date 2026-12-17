@@ -233,9 +233,10 @@ class AgentProposals {
     private ObjectNode draftPayload(FieldVO field,boolean spray,String targetPestCode,String customTitle) {
         int target=db.sql("SELECT target_yield_kg_per_mu FROM field_economics_profile WHERE field_id=:f")
                 .param("f",field.id()).query(Integer.class).optional().orElse(350);
+        String pest=spray ? (targetPestCode==null || targetPestCode.isBlank() ? "leaf_spot" : targetPestCode) : null;
         return json.createObjectNode().put("fieldId",field.id()).put("mapType",spray?"spray":"fertilize")
                 .put("title",customTitle).put("growthStage",field.currentGrowthStage())
-                .put("targetPestCode",targetPestCode)
+                .put("targetPestCode",pest)
                 .put("targetYieldKgMu",Math.clamp(target,200,600));
     }
 
