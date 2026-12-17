@@ -28,6 +28,10 @@ try { initial=JSON.parse(sessionStorage.getItem(preferenceKey))??{} } catch { /*
 const mode=ref('device'), field=computed(()=>props.fieldId), source=ref(initial.source??'')
 const selections=ref(initial.selections??[]), fields=ref([]), metricCodes=ref(initial.metrics??[])
 const preset=ref(initial.preset??'1h'), customStart=ref(initial.customStart??'')
+const moreFilters=ref(false)
+watch([source,preset],([origin,period])=>{
+  if(origin || period==='custom') moreFilters.value=true
+},{immediate:true})
 const customEnd=ref(initial.customEnd??''), interval=ref(initial.interval??'15m')
 const view=ref('chart'), page=ref(1), total=ref(0), devices=ref([]), definitions=ref([]), samples=ref([])
 const table=ref([]), latest=ref({}), range=ref(null), loading=ref(false), directoryLoading=ref(false)
@@ -312,7 +316,6 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
       <label v-if="mode==='field'">添加对比地块
         <PatrolFieldSelect label="添加对比地块" popper-class="telemetry-options" @update:model-value="addField" />
       </label>
-      <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select></label>
       <label v-if="mode==='device'">设备
         <el-select v-model="selections" multiple filterable remote collapse-tags :remote-method="loadDirectory"
           :loading="directoryLoading" :multiple-limit="5" popper-class="telemetry-options"
@@ -321,9 +324,6 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
             :label="device.deviceName+' · '+nameSource(device.source)" />
         </el-select>
       </label>
-      <div v-else class="telemetry-field-tags">
-        <el-tag v-for="item in fields" :key="item.id" closable @close="fields=fields.filter(row=>row.id!==item.id)">{{ item.name }}</el-tag>
-      </div>
       <label class="telemetry-metric-filter">监测指标
         <el-select v-model="metricCodes" multiple filterable collapse-tags :multiple-limit="8"
           popper-class="telemetry-options" aria-label="选择指标" placeholder="选择监测指标">
@@ -332,14 +332,21 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
       </label>
       <div class="workbench-tabs range-tabs" aria-label="时间范围">
         <button v-for="[key,label] in ranges" :key="key" type="button" :aria-pressed="preset===key" @click="preset=key">{{ label }}</button>
-        <button type="button" :aria-pressed="preset==='custom'" @click="preset='custom'">自定义</button>
+        <button type="button" :aria-pressed="preset==='custom'" @click="preset='custom'; moreFilters=true">自定义</button>
       </div>
-      <template v-if="preset==='custom'">
+      <el-button :aria-expanded="moreFilters" @click="moreFilters=!moreFilters">{{ moreFilters?'收起筛选':'更多筛选' }}</el-button>
+      <div v-if="mode==='field' && fields.length" class="telemetry-field-tags">
+        <el-tag v-for="item in fields" :key="item.id" closable @close="fields=fields.filter(row=>row.id!==item.id)">{{ item.name }}</el-tag>
+      </div>
+      <div v-if="moreFilters" class="telemetry-advanced">
+        <label>数据来源<el-select class="botanical-select" :persistent="false" v-model="source" aria-label="数据来源" placeholder="全部来源"><el-option value="" label="全部来源" /><el-option value="real" label="真实设备" /><el-option value="simulated" label="模拟数据" /></el-select></label>
+        <template v-if="preset==='custom'">
         <label>开始时间<el-date-picker v-model="customStart" type="datetime" value-format="YYYY-MM-DDTHH:mm" aria-label="开始时间（北京时间）" /></label>
         <label>结束时间<el-date-picker v-model="customEnd" type="datetime" value-format="YYYY-MM-DDTHH:mm" aria-label="结束时间（北京时间）" /></label>
         <label>聚合间隔<el-select class="botanical-select" :persistent="false" v-model="interval" aria-label="聚合间隔"><el-option v-for="(_,key) in steps" :key="key" :value="key" :label="key" /></el-select></label>
-        <p>自定义时间使用北京时间</p>
-      </template>
+          <p>自定义时间使用北京时间</p>
+        </template>
+      </div>
     </section>
     <div v-if="directoryError||dataError" class="monitor-error" role="alert">
       {{ directoryError||dataError }}
@@ -351,7 +358,10 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
       </div>
       <TransitionGroup name="telemetry-switch" tag="div" class="telemetry-cards">
         <article v-for="item in cards" :key="item.id+'-'+item.code" class="monitor-panel telemetry-card">
-          <p>{{ item.device?.deviceName }} · {{ byCode[item.code]?.displayName }}</p>
+          <header class="telemetry-card-head">
+            <p>{{ item.device?.deviceName }} · {{ byCode[item.code]?.displayName }}</p>
+            <a v-if="item.device" :href="'#/patrol/devices/'+item.id" :aria-label="item.device.deviceName+' 详情'">详情 →</a>
+          </header>
           <strong v-if="item.reading">{{ formatted(item.reading.value,item.code) }} <small>{{ item.reading.unit }}</small></strong>
           <strong v-else>暂无数据</strong>
           <span v-if="moistureReading(item)" class="soil-status" :data-tone="moistureReading(item).tone">约 {{ moistureReading(item).percent }}% FC · {{ moistureReading(item).label }}</span>
@@ -361,10 +371,6 @@ onBeforeUnmount(()=>{request++;directoryRequest++;clearInterval(poll);clearTimeo
           </div>
           <p v-if="item.reading">{{ formatTime.format(new Date(item.reading.timestamp)) }} · {{ qualityLabels[item.reading.quality] }}</p>
           <p v-if="item.change!==null">较上一历史窗口 {{ item.change>0?'+':'' }}{{ formatted(item.change,item.code) }} {{ item.reading.unit }}</p>
-          <nav class="device-context-links" v-if="item.device" aria-label="设备与趋势">
-            <a :href="`#/patrol/devices/${item.id}`">设备详情</a>
-            <a :href="`#/patrol/devices/${item.id}?tab=history`">历史曲线</a>
-          </nav>
         </article>
       </TransitionGroup>
     </section>

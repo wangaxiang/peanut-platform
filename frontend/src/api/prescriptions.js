@@ -1,6 +1,7 @@
 import { decodeBlobError } from './blobError'
 import { client, data } from './client'
 
+export const createDemoPrescriptionDevice = body => client.post('/prescriptions/demo-device', body).then(data)
 const path = id => '/prescriptions/' + id
 const post = (id, action, body) => client.post(path(id) + '/' + action, body).then(data)
 

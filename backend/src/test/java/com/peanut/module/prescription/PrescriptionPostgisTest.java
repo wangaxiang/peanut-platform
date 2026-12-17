@@ -194,7 +194,10 @@ class PrescriptionPostgisTest {
 
     @Test
     void simulatedWorkAdvancesThroughProgressAndLabelsRecordedEvent() throws Exception {
-        long device=addDevice(true);
+        long device=demoDevice("spray");
+        db.update("UPDATE patrol_device SET online=false WHERE id=?",device);
+        assertThat(demoDevice("spray")).isEqualTo(device);
+        assertThat(demoDevice("fertilize")).isNotEqualTo(device);
         long id=create().path("id").longValue();
         http.perform(confirm(id,"OPERATOR","mqtt_device",device,true,null)).andExpect(status().isOk());
         for (int seconds:List.of(2,5,8)) {
@@ -229,6 +232,18 @@ class PrescriptionPostgisTest {
 
     private String statusOf(long id) {
         return db.queryForObject("SELECT status FROM prescription_map WHERE id=?",String.class,id);
+    }
+
+    private long demoDevice(String type) throws Exception {
+        var body=json.createObjectNode().put("fieldId",field).put("mapType",type);
+        var result=http.perform(auth(post("/api/prescriptions/demo-device"),"OPERATOR")
+                .contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+                .andExpect(status().isOk()).andReturn();
+        var device=json.readTree(result.getResponse().getContentAsByteArray()).path("data");
+        assertThat(device.path("online").asBoolean()).isTrue();
+        assertThat(device.path("accessMode").asText()).isEqualTo("simulated");
+        assertThat(device.path("capabilities").path("prescription_"+type).asBoolean()).isTrue();
+        return device.path("id").longValue();
     }
 
     private JsonNode create() throws Exception {

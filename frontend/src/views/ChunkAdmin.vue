@@ -272,7 +272,7 @@ function imported({ written, skipped }) {
     </form>
     <p v-if="error" class="knowledge-error" role="alert">{{ error }}</p>
     <div class="studio-toolbar" v-if="!needsKey && !readOnly">
-      <el-radio-group :model-value="view" @change="changeView" aria-label="知识库管理视图">
+      <el-radio-group class="chunk-view-toggle" :model-value="view" @change="changeView" aria-label="知识库管理视图">
         <el-radio-button value="documents">按文档管理</el-radio-button>
         <el-radio-button value="chunks">按切片明细</el-radio-button>
       </el-radio-group>
@@ -421,6 +421,12 @@ function imported({ written, skipped }) {
   </main>
 </template>
 <style scoped>
+.chunk-view-toggle :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
+  background:#155e42;
+  border-color:#155e42;
+  box-shadow:-1px 0 0 #155e42;
+  color:white;
+}
 .chunk-filters { display:grid; grid-template-columns:repeat(4,minmax(126px,1fr)) auto; gap:8px; }
 @media (max-width: 900px) { .chunk-filters { grid-template-columns:repeat(2,minmax(126px,1fr)); } }
 .studio-toolbar, .studio-header-actions, .document-search, .document-tags, .document-identity {

@@ -45,6 +45,30 @@ public class PrescriptionService {
         this.access=access;
     }
 
+    @Transactional
+    public ObjectNode demoDevice(long field,String mapType) {
+        boolean spray="spray".equals(mapType);
+        long id=jdbc.sql("""
+                INSERT INTO patrol_device(field_id,device_type,device_sn,device_name,access_mode,status,
+                                          online,protocol,last_seen_at,capabilities)
+                SELECT id,:type,:sn,left(name,100-char_length(:suffix)) || :suffix,'simulated','active',true,'simulator',now(),
+                       jsonb_build_object(CAST(:cap AS text),true)
+                FROM field WHERE id=:field
+                ON CONFLICT(device_sn) DO UPDATE SET status='active',online=true,last_seen_at=now(),
+                    device_name=EXCLUDED.device_name,protocol='simulator',
+                    capabilities=patrol_device.capabilities || EXCLUDED.capabilities
+                WHERE patrol_device.access_mode='simulated' AND patrol_device.field_id=EXCLUDED.field_id
+                    AND patrol_device.device_type=EXCLUDED.device_type
+                RETURNING id
+                """).param("field",field).param("type",spray?"sprayer_drone":"variable_spreader")
+                .param("sn","SIM-RX-"+field+(spray?"-SPRAY":"-FERT"))
+                .param("suffix",spray?"·模拟植保无人机":"·模拟变量撒施机")
+                .param("cap","prescription_"+mapType).query(Long.class).optional()
+                .orElseThrow(()->PrescriptionAccess.bad("设备编号已被占用，请核对设备台账"));
+        return context.load(field).devices().stream().filter(d->d.path("id").asLong()==id)
+                .findFirst().orElseThrow(()->PrescriptionAccess.bad("模拟农机未就绪"));
+    }
+
     public static String pestCode(String name) {
         return PrescriptionContext.PESTS.stream().filter(p -> p.name().equals(name) || p.code().equals(name))
                 .map(PrescriptionContext.Pest::code).findFirst().orElse(null);
@@ -81,8 +105,10 @@ public class PrescriptionService {
         String soil=input.field().path("soilType").textValue();
         if (soil!=null) payload.put("soil_type","粘壤土".equals(soil)?"黏壤土":soil);
         final String selected=pest;
-        payload.set("pest_hotspots",json.valueToTree(input.hotspots().stream().filter(h->!h.path("simulated").asBoolean()
-                && selected!=null && selected.equals(h.path("pestCode").asText()))
+        boolean demo="spray".equals(data.mapType()) && Boolean.TRUE.equals(data.includeSimulatedHotspots());
+        var points=input.hotspots().stream().filter(h->(demo || !h.path("simulated").asBoolean())
+                && selected!=null && selected.equals(h.path("pestCode").asText())).toList();
+        payload.set("pest_hotspots",json.valueToTree(points.stream()
                 .map(h->java.util.Map.of("lng",h.get("lng"),"lat",h.get("lat"))).toList()));
         String ndvi=context.flightPath(data.fieldId(),data.flightId(),input.flights());
         Long flight=data.flightId();
@@ -104,6 +130,11 @@ public class PrescriptionService {
         summary.set("recommendedChemical",recommended.isMissingNode()?null:recommended);
         summary.set("rotationAlternatives",generated.get("rotationAlternatives"));
         row.set("summary",summary);
+        if ("pest_hotspot".equals(generated.path("sourceMode").asText())
+                && points.stream().anyMatch(h->h.path("simulated").asBoolean())) {
+            ((ArrayNode) generated.get("guardrails")).addObject().put("level","warn").put("code","simulated_hotspots")
+                    .put("message","处方包含演示样本病虫落点，仅用于演练演示，实际田间施药前请实地复核。");
+        }
         row.set("guardrails",generated.get("guardrails"));
         refreshRules(row,input.field(),input.weather(),input.history());
         return insert(row,"created",req,json.createObjectNode());

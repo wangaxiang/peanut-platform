@@ -5,11 +5,13 @@ import { ElButton, ElDatePicker, ElDialog, ElInput, ElInputNumber } from 'elemen
 import { submitFieldYieldCalibration } from '../api/fields'
 import { shanghaiDate } from '../api/agronomy'
 import { errorMessage } from '../api/prescriptions'
+import LedgerChart from './LedgerChart.vue'
 
 const props = defineProps({
   evaluation: Object,
   targetYieldKgPerMu: Number,
   writable: Boolean,
+  fieldSelected: Boolean,
 })
 const emit = defineEmits(['calibrated'])
 
@@ -17,10 +19,6 @@ const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY
 const num1 = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 const num2 = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-const gradeTone = computed(() => {
-  const g = props.evaluation?.healthGrade
-  return g === 'A' ? 'good' : g === 'B' ? 'ok' : g === 'C' ? 'warn' : 'danger'
-})
 const hasActionableRisk = computed(() => Number(props.evaluation?.sevenDayOutlook?.avoidableLossYuanPerMu) > 0)
 const statusLabel = { completed: '已锁定', current: '当前阶段', upcoming: '未到阶段' }
 
@@ -30,10 +28,27 @@ const plainLabels = {
   water: '水分影响', thermal: '气温影响', recovery: '精准管理挽回', pest: '病虫害影响',
   lodging: '倒伏风险', calcium: '缺钙影响', coupling: '多种风险叠加', canopy: '无人机观测修正', quality: '品质折价',
 }
-const highlights = computed(() => {
-  const impacts = props.evaluation.attributions.filter(item => signedKg(item.deltaKgPerMu) || signedYuan(item.deltaYuanPerMu))
-  const preferred = ['water', 'thermal', 'recovery'].map(key => impacts.find(item => item.key === key)).filter(Boolean)
-  return [...preferred, ...impacts.filter(item => !preferred.includes(item))].slice(0, 3)
+const impacts = computed(() => (props.evaluation?.attributions ?? [])
+  .map(item => ({ label:plainLabels[item.key] ?? item.label, detail:item.detail, value:Number(item.deltaKgPerMu) }))
+  .filter(item => Number.isFinite(item.value) && item.value !== 0)
+  .sort((a,b) => Math.abs(b.value) - Math.abs(a.value)))
+const barValue = value => `${value > 0 ? '+' : ''}${Math.abs(value) < .05 ? num2.format(value) : num1.format(value)} kg`
+const barOption = computed(() => {
+  const items = impacts.value
+  const values = items.map(item => item.value)
+  const padding = Math.max(1, Math.max(0, ...values.map(Math.abs)) * .36)
+  return colors => ({
+    grid: { left:100, right:22, top:8, bottom:25 },
+    tooltip: { trigger:'item', formatter:({ data }) => `${data.name} ${barValue(data.value)}/亩\n${data.detail || (data.value > 0 ? '该因素提高了预计亩产。' : '该因素降低了预计亩产。')}` },
+    xAxis: { type:'value', min:Math.min(0, ...values) - padding, max:Math.max(0, ...values) + padding,
+      splitNumber:4, axisLabel:{ color:colors.muted, fontSize:11, hideOverlap:true, formatter:value => num1.format(value) },
+      splitLine:{ lineStyle:{ color:colors.line } } },
+    yAxis: { type:'category', inverse:true, data:items.map(item => item.label),
+      axisLine:{ show:false, onZero:false }, axisTick:{ show:false }, axisLabel:{ color:colors.ink, width:90, overflow:'truncate', fontSize:12 } },
+    series: [{ type:'bar', barMaxWidth:15, label:{ show:true, color:colors.ink, fontSize:11, formatter:({ value }) => barValue(value) },
+      data:items.map(item => ({ name:item.label, value:item.value, detail:item.detail,
+        itemStyle:{ color:item.value > 0 ? '#1f7a53' : '#c75b46' }, label:{ position:item.value > 0 ? 'right' : 'left' } })) }],
+  })
 })
 const calSaving = ref(false)
 const calError = ref('')
@@ -93,41 +108,36 @@ function signedYuan(val) {
 
 
 <template>
-  <section v-if="evaluation" class="ledger-card yield-card" aria-label="长势体检与动态估产">
-    <header class="yield-top">
-      <div class="yield-score-box" :data-tone="gradeTone">
-        <strong>{{ evaluation.healthGrade }} 级 · {{ evaluation.healthScore }} 分</strong>
-        <small>{{ evaluation.healthLabel }}</small>
-      </div>
-      <div>
-        <h3>长势体检</h3>
-        <p>{{ evaluation.headline }}</p>
-      </div>
+  <section class="ledger-card yield-card" aria-labelledby="ledger-yield-title">
+    <header class="ledger-heading">
+      <h3 id="ledger-yield-title">增减产归因</h3>
+      <small v-if="impacts.length">亩产贡献（kg/亩）</small>
     </header>
 
-    <ul v-if="highlights.length" class="yield-chips" aria-label="主要增减产原因">
-      <li v-for="item in highlights" :key="item.key" class="yield-chip" :data-tone="item.tone">
-        {{ plainLabels[item.key] ?? item.label }} <strong>{{ signedKg(item.deltaKgPerMu) || signedYuan(item.deltaYuanPerMu) }}</strong>
-      </li>
-    </ul>
+    <LedgerChart v-if="impacts.length" class="yield-impact-chart" :option="barOption"
+      :style="{ height:`${Math.max(152, impacts.length * 27 + 33)}px` }"
+      :label="`亩产增减贡献：${impacts.map(item => `${item.label} ${barValue(item.value)}/亩`).join('，')}`" />
+    <p v-else class="ledger-chart-empty">
+      {{ evaluation ? '各环境因子平稳，暂无显著增减产偏差' : fieldSelected ? '当前地块暂无动态估产数据。' : '选择一个地块即可查看增减产归因与 7 日走势。' }}
+    </p>
 
-    <div class="yield-outlook" :class="{ 'is-calm': !hasActionableRisk }">
+    <div v-if="evaluation?.sevenDayOutlook" class="yield-outlook" :class="{ 'is-calm': !hasActionableRisk }">
       <div>
         <span class="yield-outlook-tag">未来 7 天 · {{ hasActionableRisk ? '建议止损' : '走势平稳' }}</span>
         <strong>{{ evaluation.sevenDayOutlook.actionTitle }}</strong>
-        <p>{{ evaluation.sevenDayOutlook.actionSummary }}</p>
       </div>
       <a v-if="evaluation.sevenDayOutlook.ctaRoute" class="ledger-link" :href="evaluation.sevenDayOutlook.ctaRoute">
         {{ evaluation.sevenDayOutlook.ctaLabel }} <ArrowRight aria-hidden="true" />
       </a>
     </div>
-    <button type="button" class="ledger-link yield-model-link" @click="modelOpen = true">查看估产模型与实收校准 <ArrowRight aria-hidden="true" /></button>
+    <button v-if="evaluation" type="button" class="ledger-link yield-model-link" @click="modelOpen = true">查看估产模型与实收校准 <ArrowRight aria-hidden="true" /></button>
 
-    <el-dialog v-model="modelOpen" title="估产模型与实收校准" width="min(92vw, 720px)" align-center class="ledger-detail-dialog"
+    <el-dialog v-if="evaluation" v-model="modelOpen" title="估产模型与实收校准" width="min(92vw, 720px)" align-center class="ledger-detail-dialog"
       :close-on-click-modal="!calSaving" :close-on-press-escape="!calSaving" :show-close="!calSaving" @closed="calOpen = false">
       <div class="yield-model">
         <section class="yield-diag-box">
           <h4>本季动态估产与静态目标</h4>
+          <p>{{ evaluation.headline }}</p>
           <dl class="yield-model-metrics">
             <div><dt>动态估产</dt><dd>{{ num1.format(evaluation.estimatedYieldKgPerMu) }} kg/亩</dd></div>
             <div v-if="targetYieldKgPerMu != null"><dt>静态目标</dt><dd>{{ num1.format(targetYieldKgPerMu) }} kg/亩</dd></div>
@@ -147,6 +157,7 @@ function signedYuan(val) {
           <p v-if="evaluation.compoundCouplings?.length" class="yield-couplings">
             <Warning aria-hidden="true" /> 复合逆境非线性耦合：{{ evaluation.compoundCouplings.join('；') }}
           </p>
+          <p v-if="evaluation.sevenDayOutlook?.actionSummary">{{ evaluation.sevenDayOutlook.actionSummary }}</p>
           <p v-if="hasActionableRisk">
             若不处理，未来 7 天预计再损 {{ num1.format(evaluation.sevenDayOutlook.avoidableLossKgPerMu) }} kg/亩（{{ money.format(evaluation.sevenDayOutlook.avoidableLossYuanPerMu) }}/亩）；
             干预投入约 {{ money.format(evaluation.sevenDayOutlook.estimatedActionCostYuanPerMu) }}/亩，预计边际回报 {{ num1.format(evaluation.sevenDayOutlook.marginalRoi) }} : 1。

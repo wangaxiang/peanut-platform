@@ -362,6 +362,7 @@ class PatrolDeviceRepository {
                 UPDATE patrol_device d SET online=false,updated_at=now()
                 FROM iot_device_type t WHERE t.code=d.device_type AND d.online AND d.last_seen_at IS NOT NULL
                   AND (d.access_mode='simulated' OR d.device_type NOT IN ('drone','dock','sensor'))
+                  AND NOT (d.access_mode='simulated' AND d.device_type IN ('sprayer_drone','variable_spreader'))
                   AND d.last_seen_at<=now()-make_interval(secs=>CASE
                     WHEN d.access_mode='simulated' THEN coalesce(d.sample_interval_seconds,60)*3
                     ELSE greatest(coalesce(d.sample_interval_seconds,0)*3,t.default_offline_timeout_seconds) END)

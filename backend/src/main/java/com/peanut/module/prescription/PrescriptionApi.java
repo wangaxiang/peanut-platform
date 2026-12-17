@@ -20,7 +20,8 @@ public class PrescriptionApi {
                   @Pattern(regexp="drone|boom_sprayer|spreader|manual") String applicatorMode,
                   @Size(max=64) String targetPestCode, @Size(max=120) String chemicalName,
                   @DecimalMin("0.01") @Digits(integer=6,fraction=2) BigDecimal waterVolumeLPerMu,
-                  @Min(200) @Max(600) Integer targetYieldKgMu) {}
+                  @Min(200) @Max(600) Integer targetYieldKgMu, Boolean includeSimulatedHotspots) {}
+    record DemoDevice(@Positive long fieldId,@NotNull @Pattern(regexp="fertilize|spray") String mapType) {}
     record Edit(@NotNull JsonNode zones, @Size(max=160) String title, @Size(max=120) String chemicalName,
                 @Pattern(regexp="drone|boom_sprayer|spreader|manual") String applicatorMode,
                 @DecimalMin("0.01") @Digits(integer=6,fraction=2) BigDecimal waterVolumeLPerMu) {}
@@ -44,6 +45,12 @@ public class PrescriptionApi {
         this.engine=engine;
         this.ledger=ledger;
         this.access=access;
+    }
+
+    @PostMapping("/demo-device")
+    ApiResult<?> demoDevice(HttpServletRequest req,@Valid @RequestBody DemoDevice body) {
+        access.check(req,body.fieldId(),true);
+        return ApiResult.ok(service.demoDevice(body.fieldId(),body.mapType()));
     }
 
     @GetMapping("/context")

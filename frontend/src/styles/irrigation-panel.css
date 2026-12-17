@@ -2,7 +2,7 @@
   color-scheme: light dark;
   background: light-dark(transparent, #10271d);
 }
-.ps-workbench:has(.irr-root) {
+.ps-workbench:has(.irr-root), .irr-task-drawer {
   --ps-paper: light-dark(#fff, #163327);
   --ps-wash: light-dark(#f6faf7, #203e31);
   --ps-line: light-dark(#dce8e0, #365747);
@@ -22,14 +22,15 @@
   --el-text-color-placeholder: var(--el-text-color-secondary);
 }
 .bp-shell:has(.bp-drawer.is-dark) .bp-grid:has(.irr-root),
-body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
+.is-dark .irr-root, .is-dark .irr-picker-popper, body:has(.bp-drawer.is-dark, .is-dark .irr-root) .irr-picker-popper { color-scheme: dark; }
 .bp-grid .ps-workbench:has(.irr-root) .bp-page-action.is-quiet {
   background:light-dark(transparent,var(--ps-paper));
   border-color:light-dark(transparent,var(--ps-line)); color:var(--ps-green);
 }
 .bp-grid .ps-workbench:has(.irr-root) .bp-page-bar h1 { color: var(--ps-ink); }
+.ps-workbench:has(.irr-root) .ps-top-tabs { --botanical-switch-active:#155e42; }
 
-.irr-root {
+:is(.irr-root, .irr-task-drawer) {
   --irr-water: light-dark(#0e7490, #8adbed);
   --irr-water-soft: light-dark(#e6f6fa, #1b4048);
   --irr-water-line: light-dark(#b6e3ee, #3e656d);
@@ -47,85 +48,60 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   --el-text-color-regular: var(--ps-ink);
   --el-text-color-secondary: var(--ps-muted);
   --el-border-color: var(--ps-line);
-  display: grid;
-  gap: 14px;
-  min-width: 0;
   font-variant-numeric: tabular-nums;
 }
 
-.irr-kpis {
+.irr-root {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 18px;
+  min-width: 0;
 }
 
-.irr-kpi {
-  position: relative;
+.irr-hero {
+  --irr-accent: #155e42;
+  --irr-status-fill: light-dark(#dbefe2, #2d5743);
+  --irr-status-ink: var(--ps-green);
   display: grid;
-  align-content: start;
-  gap: 5px;
-  padding: 12px 15px;
-  min-height: 108px;
-}
-
-.irr-kpi-head {
-  display: flex;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px 28px;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  padding: clamp(16px, 2vw, 26px);
+  border-inline-start: 4px solid var(--irr-accent);
+  background: linear-gradient(115deg, light-dark(#e8f6ed, #193d2e), light-dark(#f8fbf8, #172f25));
 }
-
-.irr-kpi-label {
-  color: var(--ps-muted, #526b60);
-  font-size: 0.8rem;
-  font-weight: 650;
+.irr-hero[data-tone='warn'] { --irr-accent:#bc771f; --irr-status-fill:var(--irr-warn-bg); --irr-status-ink:var(--irr-warn-ink); }
+.irr-hero[data-tone='fault'] { --irr-accent:#c5483f; --irr-status-fill:var(--irr-block-bg); --irr-status-ink:var(--irr-block-ink); }
+.irr-hero-main { display:grid; gap:14px; min-width:0; }
+.irr-hero h2 { color:var(--ps-ink); font-size:clamp(1.18rem, 2.1vw, 1.62rem); line-height:1.35; margin:0; }
+.irr-hero-moisture { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; }
+.irr-hero-reading { display:flex; align-items:center; gap:8px; }
+.irr-hero-reading strong { color:var(--ps-ink); font-size:36px; line-height:1; font-weight:760; white-space:nowrap; }
+.irr-hero-reading small { margin-inline-start:3px; color:var(--ps-muted); font-size:.9rem; font-weight:650; }
+.irr-hero-reading .ps-sim { margin:0; }
+.irr-hero-gauge { flex:1 1 200px; max-width:310px; display:grid; gap:6px; }
+.irr-hero-status { border-radius:999px; padding:2px 8px; color:var(--irr-status-ink); background:var(--irr-status-fill); }
+.irr-hero-summary { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; color:var(--ps-muted); font-size:.79rem; }
+.irr-hero-summary > span { white-space:nowrap; }
+.irr-hero-summary > span + span::before { content:'·'; margin-inline-end:10px; }
+.irr-hero-actions { display:grid; justify-items:end; gap:5px; }
+.irr-hero-actions :is(.irr-start-task,.irr-estop-btn) { min-height:44px; padding-inline:16px; font-weight:700; }
+.irr-hero-aux { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:2px 12px; }
+.irr-root .irr-start-task, .irr-task-drawer .el-button--primary {
+  --el-button-bg-color:#155e42;
+  --el-button-border-color:#155e42;
+  --el-button-hover-bg-color:#1e7352;
+  --el-button-hover-border-color:#1e7352;
+  --el-button-active-bg-color:#104f37;
+  --el-button-active-border-color:#104f37;
+  --el-button-text-color:#fff;
 }
-
-.irr-kpi-icon {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  color: #1f724d;
-  background: #eaf5ee;
-  flex: 0 0 auto;
-}
-
-.irr-kpi-icon.is-water {
-  color: var(--irr-water);
-  background: var(--irr-water-soft);
-}
-
-.irr-kpi-value {
-  font-size: clamp(1.15rem, 1.9vw, 1.55rem);
-  font-weight: 760;
-  line-height: 1.2;
-  color: var(--ps-ink, #17362a);
-}
-
-.irr-kpi-value small {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--ps-muted, #526b60);
-  margin-left: 2px;
-}
-
-.irr-kpi-sub {
-  color: var(--ps-muted, #526b60);
-  font-size: 0.76rem;
-  line-height: 1.4;
-}
-
-.irr-quiet { color:var(--ps-muted); font-weight:400; }
-.irr-kpis .ps-sim { margin:0; padding:1px 6px; font-weight:500; }
 
 /* Soil Moisture %FC Range Gauge */
 .irr-fc-gauge {
   position: relative;
   height: 8px;
   border-radius: 999px;
-  background: #e9f0ec;
+  background: light-dark(#dcebe2,#2d5140);
   margin-top: 2px;
   overflow: visible;
 }
@@ -152,7 +128,7 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 }
 
 .irr-fc-pin.is-dry {
-  background: #c86d16;
+  background: #c4483f;
 }
 
 .irr-fc-pin.is-wet {
@@ -214,21 +190,13 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   margin-top: 6px;
 }
 
-/* Main Split Grid */
-.irr-split {
-  display: grid;
-  grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
-  gap: 14px;
-  align-items: start;
-}
-
-/* Left Console Card */
 .irr-console {
   display: grid;
-  gap: 12px;
-  padding: 14px;
+  gap: 16px;
+  padding: clamp(14px, 2vw, 22px);
 }
-.irr-empty .irr-empty-policy { justify-self:end; }
+.irr-console-head { display:grid; gap:10px; }
+.irr-console-head h3 { margin:0; color:var(--ps-ink); font-size:1.05rem; }
 .irr-device-actions { margin-inline-start:auto; }
 
 .irr-device-bar {
@@ -255,7 +223,8 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+  justify-content: space-between;
   font-size: 0.76rem;
   color: var(--ps-muted, #526b60);
 }
@@ -318,8 +287,6 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 .irr-telemetry-item dt { font-size:.72rem; color:var(--ps-muted); }
 .irr-telemetry-item dd { margin:0; font-size:clamp(.92rem,1.3vw,1.08rem); font-weight:700; color:var(--ps-ink); }
 .irr-telemetry-item dd.irr-quiet { font-weight:500; color:var(--ps-muted); }
-.irr-idle-telemetry { display:flex; align-items:center; gap:4px 8px; flex-wrap:wrap; padding:6px 9px; border-radius:8px; background:var(--ps-wash); color:var(--ps-muted); font-size:.74rem; }
-.irr-idle-telemetry span + span::before { content:'·'; margin-inline-end:8px; opacity:.65; }
 
 /* 3-Stage Running Fertigation Banner */
 .irr-run-banner {
@@ -429,20 +396,6 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   background: #a82620;
 }
 
-/* HomeKit-Style Zone Valve Cards */
-.irr-valves-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.irr-valves-head h3 {
-  font-size: 0.94rem;
-  font-weight: 720;
-}
-
 .irr-manual-dur {
   display: inline-flex;
   align-items: center;
@@ -473,15 +426,15 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 }
 
 .irr-dur-pills button[aria-pressed='true'] {
-  background: var(--botanical-switch-active);
+  background: #155e42;
   color: #fff;
   box-shadow: var(--botanical-switch-shadow);
 }
 
 .irr-valves-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .irr-valve-card {
@@ -489,26 +442,24 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 13px 14px;
+  min-height: 92px;
+  padding: 13px 15px;
   border-radius: 13px;
   border: 1px solid #dbe7df;
-  background: #fbfdfb;
+  background: var(--ps-wash);
   text-align: left;
   width: 100%;
   font: inherit;
   color: var(--ps-ink, #17362a);
-  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .irr-valve-card:hover:not(:disabled) {
-  border-color: #a8cdb8;
-  background: #f4faf6;
+  border-color: var(--ps-green);
 }
 
 .irr-valve-card.is-open {
-  border-color: #7ec8db;
-  background: linear-gradient(135deg, #f2fbfd, #e4f5fa);
-  box-shadow: 0 2px 10px rgba(14, 116, 144, 0.1);
+  background:light-dark(#e5f5ed,#22503d);
+  border-color:light-dark(#77ab8e,#56916d);
 }
 
 .irr-valve-info {
@@ -523,6 +474,7 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   gap: 6px;
   font-weight: 700;
   font-size: 0.9rem;
+  overflow-wrap:anywhere;
 }
 
 .irr-valve-idx {
@@ -532,14 +484,14 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   height: 22px;
   padding: 0 5px;
   border-radius: 6px;
-  background: #e8f1eb;
-  color: #2f5746;
+  background: var(--ps-paper);
+  color: var(--ps-green);
   font-size: 0.72rem;
   font-weight: 740;
 }
 
 .irr-valve-card.is-open .irr-valve-idx {
-  background: var(--irr-water);
+  background: #155e42;
   color: #fff;
 }
 
@@ -552,19 +504,17 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 }
 
 .irr-valve-card.is-open .irr-valve-flow {
-  color: var(--irr-water-deep);
+  color: var(--ps-green);
   font-weight: 650;
 }
 
-/* HomeKit Toggle Track */
 .irr-switch {
   position: relative;
   width: 44px;
   height: 26px;
   border-radius: 999px;
-  background: #d5e2da;
+  background: light-dark(#d5e2da, #466254);
   flex: 0 0 auto;
-  transition: background-color 180ms ease;
 }
 
 .irr-switch::after {
@@ -581,34 +531,38 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 }
 
 .irr-valve-card.is-open .irr-switch {
-  background: var(--irr-water);
+  background: #155e42;
 }
 
 .irr-valve-card.is-open .irr-switch::after {
   transform: translateX(18px);
 }
 
-/* Right Decision Panel */
-.irr-panel {
-  overflow: hidden;
-}
-
-.irr-console-column { display: grid; min-width: 0; gap: 12px; }
-.irr-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--ps-line); }
-.irr-panel-head h3, .irr-history h3 { margin: 0; font-size: 0.98rem; }
-.irr-history { display: grid; gap: 10px; padding: 13px 14px; }
+.irr-console-footer { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:6px 14px; border-top:1px solid var(--ps-line); padding-top:8px; }
+.irr-console-footer > button { justify-self:start; }
+.irr-console-footer .irr-history-logs { margin:0; justify-self:end; max-width:100%; }
+.irr-console-footer .irr-history-logs[open] { grid-column:1/-1; justify-self:stretch; }
+.irr-console-footer summary,.irr-scheduled summary { color:var(--ps-muted); font-size:.8rem; }
+.irr-task-drawer { color-scheme:light dark; background:var(--ps-paper); color:var(--ps-ink); }
+.is-dark .irr-task-drawer, body:has(.bp-drawer.is-dark, .is-dark .irr-root) .irr-task-drawer { color-scheme:dark; }
+.irr-task-drawer .el-drawer__header { color:var(--ps-ink); margin-bottom:0; padding-bottom:14px; border-bottom:1px solid var(--ps-line); }
+.irr-task-drawer .el-drawer__title { font-weight:700; }
+.irr-task-drawer .el-drawer__body { padding:16px; overscroll-behavior:contain; }
+.irr-task-drawer .el-drawer__footer { border-top:1px solid var(--ps-line); padding:12px 16px; }
+.irr-scheduled { border:1px solid var(--ps-line); border-radius:10px; padding:7px 10px; }
+.irr-scheduled ul { list-style:none; padding:0; margin:5px 0 0; }
+.irr-scheduled li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; font-size:.8rem; }
 .irr-policy-guide { display: grid; gap: 6px; justify-items: start; }
 .irr-policy-guide .el-button { padding: 0; }
 .irr-serial-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .irr-serial-row code { overflow-wrap: anywhere; }
-.irr-panel-body { display:grid; gap:9px; padding:12px 14px; }
-.irr-history-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.irr-panel-body { display:grid; gap:12px; }
 .irr-history-logs { color:var(--ps-muted); }
 .irr-form-step { min-width:0; display:grid; gap:8px; padding:9px 11px; border-radius:12px; background:var(--ps-wash); }
 .irr-form-step h4 { margin:0; color:var(--ps-ink); font-size:.86rem; }
 .irr-form-step .ps-control-label { min-width:0; font-size:.77rem; }
 .irr-guards,.irr-optional { display:grid; gap:5px; }
-.irr-optional > button,.irr-history > .irr-disclosure { justify-self:start; }
+.irr-optional > button { justify-self:start; }
 .irr-guard-ok { display:flex; gap:6px; align-items:center; font-size:.77rem; color:var(--ps-muted); }
 .irr-extra-guards { margin-top:4px; }
 .irr-extra-guards ul { margin:4px 0; padding-inline-start:1.2rem; }
@@ -619,34 +573,31 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 .irr-policy-dialog .ps-drawer-actions { border-bottom:0; border-top:1px solid var(--ps-line); padding-top:10px; }
 .irr-policy-dialog .el-dialog__body { max-height:calc(100dvh - 110px); overflow:auto; }
 .irr-policy-intro { margin:0; padding:10px 12px; border-radius:10px; background:var(--ps-wash); color:var(--ps-muted); line-height:1.55; }
-.irr-root :is(.ps-control-label,.ps-check,.irr-rx-banner strong) { color:var(--ps-ink); }
-.irr-root :is(.ps-muted,.irr-rx-banner small,.irr-task-meta) { color:var(--ps-muted); }
-.irr-root :is(.ps-text-button,.irr-disclosure) { color:var(--ps-green); }
-.irr-root .ps-guard[data-level='block'] { background:var(--irr-block-bg); color:var(--irr-block-ink); border-color:var(--irr-block-line); }
-.irr-root :is(.ps-guard[data-level='warn'],.ps-review) { color:var(--irr-warn-ink); }
-.irr-root .ps-guard[data-level='warn'] { background:var(--irr-warn-bg); border-color:var(--ps-line); }
-.irr-root .ps-guard .irr-acknowledge { color:inherit; }
-.irr-root .ps-kpi-green { background:light-dark(#f4faf6, #1c4132); border-color:var(--ps-line); }
-.irr-root :is(.irr-valve-card,.irr-task-card,.irr-soluble-item,.irr-zone-pill) {
+:is(.irr-root,.irr-task-drawer) :is(.ps-control-label,.ps-check,.irr-rx-banner strong) { color:var(--ps-ink); }
+:is(.irr-root,.irr-task-drawer) :is(.ps-muted,.irr-rx-banner small) { color:var(--ps-muted); }
+:is(.irr-root,.irr-task-drawer) :is(.ps-text-button,.irr-disclosure) { color:var(--ps-green); }
+.irr-task-drawer .ps-guard[data-level='block'] { background:var(--irr-block-bg); color:var(--irr-block-ink); border-color:var(--irr-block-line); }
+:is(.irr-root,.irr-task-drawer) :is(.ps-guard[data-level='warn'],.ps-review) { color:var(--irr-warn-ink); }
+:is(.irr-root,.irr-task-drawer) .ps-guard[data-level='warn'] { background:var(--irr-warn-bg); border-color:var(--ps-line); }
+.irr-task-drawer .ps-guard .irr-acknowledge { color:inherit; }
+.irr-task-drawer :is(.irr-soluble-item,.irr-zone-pill) {
   background:var(--ps-paper); border-color:var(--ps-line); color:var(--ps-ink);
 }
-.irr-root :is(.irr-fc-gauge,.irr-water-chip,.irr-soluble-card,.irr-conc-box[data-level='ok']) {
+.irr-task-drawer :is(.irr-water-chip,.irr-soluble-card,.irr-conc-box[data-level='ok']) {
   background:var(--ps-wash); border-color:var(--ps-line); color:var(--ps-ink);
 }
-.irr-root :is(.irr-valve-card.is-open,.irr-zone-pill[aria-pressed='true']) {
-  background:light-dark(#e5f5ed,#22503d); color:var(--ps-green); border-color:light-dark(#77ab8e,#56916d);
-}
-.irr-root .irr-conc-box[data-level='warn'] { background:var(--irr-warn-bg); color:var(--irr-warn-ink); }
-.irr-root :is(.irr-conc-box[data-level='block'],.irr-online-pill.is-fault) { background:var(--irr-block-bg); color:var(--irr-block-ink); border-color:var(--irr-block-line); }
+.irr-task-drawer .irr-zone-pill[aria-pressed='true'] { background:#155e42; border-color:#155e42; color:white; }
+.irr-task-drawer .irr-conc-box[data-level='warn'] { background:var(--irr-warn-bg); color:var(--irr-warn-ink); }
+.irr-task-drawer .irr-conc-box[data-level='block'], .irr-root .irr-online-pill.is-fault { background:var(--irr-block-bg); color:var(--irr-block-ink); border-color:var(--irr-block-line); }
 .irr-root .irr-online-pill { background:var(--ps-wash); color:var(--ps-muted); }
 .irr-root .irr-online-pill.is-online { color:var(--ps-green); }
-.irr-root :is(.irr-soluble-item span,.irr-soluble-item small,.irr-valve-name,.irr-water-chip span) { color:var(--ps-muted); }
-.irr-root .irr-soluble-item strong { color:var(--ps-green); }
-.irr-root :is(.irr-kpi-icon:not(.is-water),.irr-empty-icon) { background:var(--ps-wash); color:var(--ps-green); }
+.irr-task-drawer :is(.irr-soluble-item span,.irr-soluble-item small,.irr-water-chip span) { color:var(--ps-muted); }
+.irr-task-drawer .irr-soluble-item strong { color:var(--ps-green); }
+.irr-root .irr-empty-icon { background:var(--ps-wash); color:var(--ps-green); }
 .irr-policy-dialog .el-dialog__body { color:var(--ps-ink); }
 @media (max-width:760px),(pointer:coarse) {
-  .irr-root :is(.irr-disclosure,.irr-history-logs summary,.irr-extra-guards summary,.irr-rx-notes summary,.irr-estop-btn) { min-height:44px; }
-  .irr-root .irr-acknowledge { min-height:44px; }
+  :is(.irr-root,.irr-task-drawer) :is(.irr-disclosure,.irr-history-logs summary,.irr-extra-guards summary,.irr-rx-notes summary,.irr-scheduled summary,.irr-acknowledge,.irr-dur-pills button) { min-height:44px; }
+  .irr-task-drawer textarea { font-size:16px; }
 }
 
 /* Prescription Import Banner */
@@ -725,12 +676,22 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 }
 
 .irr-segmented button[aria-pressed='true'] {
-  background: var(--botanical-switch-active);
+  background: #155e42;
   color: #fff;
   box-shadow: var(--botanical-switch-shadow);
 }
 
 /* Nutrients 2x2 Grid & Concentration Indicator */
+.irr-quick-plans { display:flex; flex-wrap:wrap; gap:8px; }
+.irr-quick-plans strong { width:100%; font-size:14px; }
+.irr-quick-plans button, .irr-dose-details {
+  padding:9px 12px; border:1px solid var(--ps-line); border-radius:12px;
+  background:light-dark(#edf7ef,#193b2b); color:var(--ps-ink); font-size:13px;
+}
+.irr-quick-plans button, .irr-dose-details summary { cursor:pointer; }
+.irr-quick-plans button:enabled:is(:hover,:focus-visible,:active) { background:#155e42; color:white; }
+.irr-quick-plans button:disabled { opacity:.55; cursor:wait; }
+.irr-dose-details[open] summary { margin-bottom:12px; }
 .irr-nutrients-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -861,72 +822,6 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
   white-space: nowrap;
 }
 
-/* Policy Summary Bar & History List */
-
-
-
-.irr-task-list {
-  display: grid;
-  gap: 8px;
-}
-
-.irr-task-card {
-  display: grid;
-  gap: 6px;
-  padding: 11px 12px;
-  border-radius: 10px;
-  border: 1px solid #e0ebe4;
-  background: #fff;
-  font-size: 0.8rem;
-}
-
-.irr-task-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.irr-task-tags {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.irr-task-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  color: var(--ps-muted, #526b60);
-  font-size: 0.76rem;
-}
-
-.irr-task-nutrients {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.irr-nutrient-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: #f2f8f4;
-  border: 1px solid #dfece3;
-  color: #355849;
-  font-size: 0.72rem;
-}
-
-.irr-nutrient-pill strong {
-  color: #13583c;
-  font-weight: 700;
-}
-
 /* MQTT Credentials Box in Drawer */
 .irr-cred-box {
   display: grid;
@@ -963,18 +858,25 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 
 /* Responsive */
 @media (max-width: 1080px) {
-  .irr-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .irr-valves-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 
 @media (max-width: 720px) {
-  .irr-kpis { grid-template-columns: 1fr; gap: 8px; }
-  .irr-kpi { min-height:0; }
+  .irr-root { gap:12px; }
+  .irr-hero { grid-template-columns:minmax(0,1fr); }
+  .irr-hero-actions { justify-items:start; }
+  .irr-hero-aux { justify-content:flex-start; }
+  .irr-hero-actions :is(.irr-start-task,.irr-estop-btn) { width:100%; justify-content:center; }
+  .irr-hero-summary > span + span::before { content:none; }
+  .irr-console-footer { grid-template-columns:minmax(0,1fr); }
+  .irr-console-footer .irr-history-logs { justify-self:start; }
+  .irr-valves-grid { gap:8px; }
+  .irr-valve-card { min-height:76px; padding:9px 8px; gap:5px; }
+  .irr-valve-name { gap:4px; }
+  .irr-device-actions { margin-inline-start:0; }
   .irr-telemetry-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .irr-valves-grid,
   .irr-nutrients-grid,
   .irr-zone-names-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -982,6 +884,7 @@ body:has(.bp-drawer.is-dark) .irr-picker-popper { color-scheme: dark; }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .el-overlay:has(.irr-task-drawer), .irr-task-drawer { animation:none !important; transition:none !important; }
   .irr-live-dot {
     animation: none;
   }

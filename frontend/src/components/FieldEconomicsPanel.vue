@@ -8,8 +8,9 @@ import { formatWaterFeel } from '../api/irrigation'
 import { errorMessage } from '../api/prescriptions'
 import { useScenarioStore } from '../stores/scenario'
 import FieldYieldEvaluationCard from './FieldYieldEvaluationCard.vue'
+import LedgerChart from './LedgerChart.vue'
 
-const props = defineProps({ fieldId:Number, fieldName:String, days:Number, revision:Number, writable:Boolean, activity:Object, rainSkips:Object, hasSimulated:Boolean })
+const props = defineProps({ fieldId:Number, days:Number, revision:Number, writable:Boolean, activity:Object, hasSimulated:Boolean })
 const scenarios = useScenarioStore()
 const report=ref(null), yieldEval=ref(null), error=ref(''), saving=ref(false), open=ref(false), editError=ref(''), refresh=ref(0)
 const methodsOpen = ref(false)
@@ -29,19 +30,35 @@ const yuan = value => money.format(value)
 const volume=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
 const waterFeel=computed(()=>formatWaterFeel(report.value?.totals.totalWaterM3,report.value?.totals.totalAreaMu))
 const valid=computed(()=>fields.every(([key])=>Number.isFinite(form[key]) && form[key]>=(key==='targetYieldKgPerMu'?0.01:0)))
-const palette={base:'#789781',fertilizer:'#9bb588',pesticide:'#c7ab70',water:'#80afb5'}
+const palette={base:'#528268',fertilizer:'#90a370',pesticide:'#c3a05d',water:'#77a9bd'}
+const costItems = computed(() => (report.value?.breakdown ?? []).filter(row => Number(row.totalYuan) > 0))
+const ringOption = computed(() => {
+  const items = costItems.value
+  return colors => ({
+    tooltip: { trigger:'item', formatter:({ data }) => `${data.name}\n${float.format(data.share)}% · ${yuan(data.perMu)} /亩` },
+    series: [{ type:'pie', radius:['56%','78%'], label:{ show:false }, labelLine:{ show:false },
+      itemStyle:{ borderColor:colors.paper, borderWidth:2 },
+      data:items.map(row => ({ name:row.label, value:Number(row.totalYuan), perMu:row.perMuYuan,
+        share:row.sharePct, itemStyle:{ color:palette[row.key] } })) }],
+  })
+})
 
 const netProfit = computed(() => yieldEval.value
   ? yieldEval.value.dynamicRevenuePerMu - report.value.perMu.totalInputPerMu
   : report.value.perMu.expectedNetProfitPerMu)
-const price = computed(() => yieldEval.value?.qualityPricing.effectivePriceYuanPerKg ?? report.value?.profile?.peanutPriceYuanPerKg)
+const price = computed(() => yieldEval.value?.qualityPricing?.effectivePriceYuanPerKg ?? report.value?.profile?.peanutPriceYuanPerKg)
 const completed = computed(() => props.activity ? props.activity.executedCount + props.activity.irrigationExecutedCount : null)
+const gradeTone = computed(() => ({ C:'warn', D:'danger' })[yieldEval.value?.healthGrade])
 
 watch([()=>props.fieldId,()=>props.days,()=>props.revision,()=>scenarios.revision,refresh],async ([fieldId,days],previous,cleanup)=>{
   const request=new AbortController()
   cleanup(()=>request.abort())
-  if (fieldId!==previous?.[0] || days!==previous?.[1]) { report.value=null; yieldEval.value=null }
-  if (fieldId!==previous?.[0] || days!==previous?.[1]) { open.value=false; methodsOpen.value=false }
+  if (fieldId!==previous?.[0] || days!==previous?.[1]) {
+    report.value=null
+    yieldEval.value=null
+    open.value=false
+    methodsOpen.value=false
+  }
   error.value=''
   try {
     const [econRes, evalRes] = await Promise.all([
@@ -53,7 +70,8 @@ watch([()=>props.fieldId,()=>props.days,()=>props.revision,()=>scenarios.revisio
       yieldEval.value=evalRes
     }
   } catch(cause) {
-    if (!request.signal.aborted) error.value=await errorMessage(cause)
+    const message = await errorMessage(cause)
+    if (!request.signal.aborted) error.value=message
   }
 },{immediate:true})
 
@@ -82,68 +100,50 @@ function onCalibrated(updated) {
 
 <template>
   <section class="field-economics" aria-label="经营账本">
-    <header class="ledger-heading economics-heading">
-      <h2>经营账本</h2>
-      <div class="economics-tools">
-        <span class="ledger-muted">{{ fieldName || (fieldId ? '当前地块' : '全部授权地块') }} · 近 {{ days }} 天</span>
-        <span v-if="hasSimulated || report?.hasSimulatedData || yieldEval?.hasSimulatedData" class="ledger-simulation">含模拟数据</span>
-        <el-button v-if="writable && fieldId && report?.profile" :icon="EditPen" @click="edit">调单价与基准</el-button>
-      </div>
-    </header>
     <p v-if="error" class="ps-error" role="alert">{{ error }}</p>
     <p v-else-if="!report" class="ledger-muted" role="status">正在汇总亩均投入…</p>
     <p v-else-if="!report.byField.length" class="ledger-muted">暂无可核算的地块。</p>
     <template v-else>
-      <div class="economics-kpis">
-        <article class="ledger-card">
-          <span>本季亩均投入</span>
-          <strong :class="{ quiet: !report.perMu.totalInputPerMu }">{{ yuan(report.perMu.totalInputPerMu) }} <small>/亩</small></strong>
-          <small>{{ fieldId ? '全田' : '全部地块' }}合计 {{ yuan(report.totals.totalInputYuan) }}</small>
-        </article>
-        <article class="ledger-card">
-          <span>{{ yieldEval ? '动态预计亩产' : '预计亩产值' }}</span>
-          <strong v-if="yieldEval">{{ num1.format(yieldEval.estimatedYieldKgPerMu) }} <small>kg/亩</small></strong>
-          <strong v-else>{{ yuan(report.perMu.expectedRevenuePerMu) }} <small>/亩</small></strong>
-          <small v-if="yieldEval">长势 {{ yieldEval.healthGrade }} 级 · {{ yieldEval.healthScore }} 分</small>
-          <small v-else>按目标亩产与参考收购价估算</small>
-        </article>
-        <article class="ledger-card economics-profit">
-          <span>预计亩均毛利</span>
-          <strong :class="{ quiet: !netProfit }">{{ yuan(netProfit) }} <small>/亩</small></strong>
-          <small>
-            <template v-if="price != null">按 {{ yuan(price) }}/kg</template><template v-else>按预计产值减投入</template>
-            <template v-if="yieldEval?.recoveredYuanPerMu > 0"> · 含管理挽回 {{ yuan(yieldEval.recoveredYuanPerMu) }}/亩</template>
-            <template v-else-if="report.perMu.precisionSavingPerMu > 0"> · 含作业节本 {{ yuan(report.perMu.precisionSavingPerMu) }}/亩</template>
-          </small>
-        </article>
-        <article class="ledger-card">
-          <span>精准作业汇总</span>
-          <strong :class="{ quiet: !completed }">{{ completed == null ? '—' : num1.format(completed) }} <small v-if="completed != null">单</small></strong>
-          <small v-if="activity">
-            处方 {{ activity.executedCount }} 单 · 水肥 {{ activity.irrigationExecutedCount }} 次 · 用水 {{ volume.format(activity.totalWaterM3) }} m³
-            <template v-if="rainSkips?.rainSkipCount > 0"> · 避灌 {{ rainSkips.rainSkipCount }} 次（节水 {{ volume.format(rainSkips.rainSkipSavedWaterM3) }} m³）</template>
-          </small>
-        </article>
-      </div>
+      <section class="ledger-card economics-hero" aria-labelledby="ledger-profit-title">
+        <div class="economics-profit">
+          <h2 id="ledger-profit-title">预计亩均毛利</h2>
+          <strong>{{ yuan(netProfit) }} <small>/亩</small></strong>
+          <div class="economics-tags">
+            <span v-if="yieldEval" class="economics-growth" :data-tone="gradeTone">
+              长势 {{ yieldEval.healthGrade }} 级 · {{ yieldEval.healthScore }} 分 · 预计亩产 {{ num1.format(yieldEval.estimatedYieldKgPerMu) }} kg/亩
+            </span>
+            <span v-if="hasSimulated || report.hasSimulatedData || yieldEval?.hasSimulatedData" class="ledger-simulation">含模拟数据</span>
+            <small v-if="yieldEval?.recoveredYuanPerMu > 0">含管理挽回</small>
+          </div>
+        </div>
+        <dl class="economics-secondary">
+          <div><dt>本季亩均投入</dt><dd>{{ yuan(report.perMu.totalInputPerMu) }} <small>/亩</small></dd></div>
+          <div><dt>精准作业完工</dt><dd>{{ completed == null ? '—' : num1.format(completed) }} <small v-if="completed != null">单</small></dd></div>
+        </dl>
+        <button v-if="writable && fieldId && report.profile" type="button" class="ledger-link economics-edit" @click="edit"><EditPen aria-hidden="true" />调单价与基准</button>
+      </section>
 
-      <div class="economics-analysis" :class="{ 'has-growth': fieldId && yieldEval }">
-        <FieldYieldEvaluationCard v-if="fieldId && yieldEval" :key="fieldId" :evaluation="yieldEval"
+      <div class="economics-analysis">
+        <FieldYieldEvaluationCard :key="fieldId" :evaluation="yieldEval" :field-selected="!!fieldId"
           :target-yield-kg-per-mu="report.profile?.targetYieldKgPerMu" :writable="writable" @calibrated="onCalibrated" />
         <section class="ledger-card economics-cost" aria-labelledby="ledger-cost-title">
           <header class="ledger-heading">
             <h3 id="ledger-cost-title">亩均成本构成</h3>
             <button type="button" class="ledger-link" @click="methodsOpen = true">核算口径</button>
           </header>
-          <div v-if="report.totals.totalInputYuan > 0" class="economics-stack" aria-hidden="true">
-            <span v-for="row in report.breakdown.filter(item => item.totalYuan > 0)" :key="row.key"
-              :style="{ background:palette[row.key], flexGrow:row.totalYuan }" />
-          </div>
-          <dl class="economics-cost-list">
-            <div v-for="row in report.breakdown" :key="row.key" :class="{ quiet: !row.totalYuan }">
-              <dt><i :style="{ background:palette[row.key] }" aria-hidden="true" />{{ row.label }} <small v-if="row.totalYuan > 0">{{ float.format(row.sharePct) }}%</small></dt>
-              <dd>{{ yuan(row.perMuYuan) }} <small>/亩</small></dd>
+          <div v-if="costItems.length" class="economics-cost-content">
+            <div class="economics-ring">
+              <LedgerChart class="economics-ring-chart" :option="ringOption" label="亩均成本构成环形图" />
+              <div class="economics-ring-label"><span>亩均投入</span><strong>{{ yuan(report.perMu.totalInputPerMu) }}</strong></div>
             </div>
-          </dl>
+            <dl class="economics-cost-list">
+              <div v-for="row in costItems" :key="row.key">
+                <dt><i :style="{ background:palette[row.key] }" aria-hidden="true" />{{ row.label }} <small>{{ float.format(row.sharePct) }}%</small></dt>
+                <dd>{{ yuan(row.perMuYuan) }} <small>/亩</small></dd>
+              </div>
+            </dl>
+          </div>
+          <p v-else class="ledger-chart-empty">当前统计时段尚未发生投入成本。</p>
           <AgentValueAuditStrip :field-id="fieldId" :revision="revision" />
         </section>
       </div>
@@ -160,7 +160,12 @@ function onCalibrated(updated) {
           <ul>
             <li v-for="note in report.notes" :key="note">{{ note }}</li>
             <li v-if="yieldEval">动态产值采用 Peanut-SCYR v2 的分阶段估产与品质分级价；静态预算采用目标亩产与参考收购价。</li>
+            <li>作业与投入按近 {{ days }} 天汇总，动态估产采用本季数据。</li>
+            <li>{{ fieldId ? '全田' : '全部地块' }}投入合计 {{ yuan(report.totals.totalInputYuan) }}。</li>
+            <li v-if="report.perMu.precisionSavingPerMu > 0">估算精准作业节本 {{ yuan(report.perMu.precisionSavingPerMu) }}/亩。</li>
+            <li v-if="activity">完工处方 {{ activity.executedCount }} 单，水肥作业 {{ activity.irrigationExecutedCount }} 次。</li>
             <li v-if="waterFeel">实灌 {{ volume.format(report.totals.totalWaterM3) }} m³ · {{ waterFeel.fullText }}</li>
+            <li v-if="activity?.rainSkipCount > 0">避灌 {{ activity.rainSkipCount }} 次，估算节水 {{ volume.format(activity.rainSkipSavedWaterM3) }} m³。</li>
           </ul>
           <table v-if="!fieldId && report.byField.length >= 2" class="ps-table">
             <thead><tr><th scope="col">地块</th><th scope="col">亩均投入</th><th scope="col">预计亩均毛利</th></tr></thead>

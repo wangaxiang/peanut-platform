@@ -9,8 +9,6 @@ import { createEvent } from '../api/fields'
 import { alertPrescriptionLink } from '../api/prescriptions'
 import { alertIrrigationLink } from '../api/irrigation'
 import { useAuthStore } from '../stores/auth'
-import { streamQuestion } from '../api/knowledge'
-import AnswerContent from '../components/AnswerContent.vue'
 import FarmEventForm from '../components/FarmEventForm.vue'
 import { actOnAlert, alertStats, canEditIot, getAlert, getAlertRules, getAlerts, getDeviceTypes,
   getMetricDefinitions, iotFields, iotRole, isIotAdmin, toggleAlertRule } from '../api/iot'
@@ -45,8 +43,7 @@ const page=ref(1), total=ref(0), rows=ref([]), stats=ref(null), metrics=ref([]),
 const listError=ref(''), directoryError=ref(''), loading=ref(false)
 const detailOpen=ref(false), detailId=ref(null), detail=ref(null), detailLoading=ref(false), detailError=ref('')
 const note=ref(''), actionBusy=ref(false)
-const diagnosis=ref(null), diagnosisLoading=ref(false), diagnosisError=ref('')
-let diagnosisRequest
+const moreFilters=ref(false)
 const maintenanceBusy=ref(false)
 const maintenanceAlerts=ref(new Set())
 const hardwareKinds=['offline','low_battery','low_signal','fault','data_timeout','sensor_stuck','data_anomaly']
@@ -92,7 +89,11 @@ function hashFilter() {
   const asId=key=>/^\d{1,15}$/.test(params.get(key))?Number(params.get(key)):undefined
   filters.fieldId=asId('fieldId')??props.fieldId
   filters.deviceId=asId('deviceId')
-  for(const key of ['status','deviceType']) filters[key]=params.get(key)??''
+  for(const key of ['status','deviceType','kind','severity']) filters[key]=params.get(key)??''
+  for(const key of ['start','end']) {
+    const value=params.get(key)
+    if(value && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) && Number.isFinite(Date.parse(value))) filters[key]=value
+  }
   const source=params.get('source')
   filters.source=source==='all'||source==='simulated'?source:'real'
   const id=asId('alertId')
@@ -102,7 +103,6 @@ function hashFilter() {
 }
 function closeDetail() {
   detailRequest++
-  resetDiagnosis()
   const params=new URLSearchParams(location.hash.split('?')[1])
   if(location.hash.startsWith('#/patrol/analytics')
       && (params.get('view')==='alerts'||params.has('alertId'))) {
@@ -110,9 +110,10 @@ function closeDetail() {
   }
 }
 function resetFilters() {
+  moreFilters.value=false
   Object.assign(filters,defaultFilters())
   page.value=1
-  replaceHashParams({fieldId:null,deviceId:null,deviceType:null,source:null,status:null,alertId:null,tab:null})
+  replaceHashParams({fieldId:null,deviceId:null,deviceType:null,kind:null,severity:null,start:null,end:null,source:null,status:null,alertId:null,tab:null})
 }
 
 function ruleSummary(rule) {
@@ -157,7 +158,6 @@ async function directory() {
 async function show(id,silent=false) {
   const request=++detailRequest
   if(!silent) {
-    resetDiagnosis()
     detailId.value=id;detail.value=null;note.value=''
     detailOpen.value=true;detailLoading.value=true;detailError.value=''
   }
@@ -173,6 +173,24 @@ async function show(id,silent=false) {
   } catch(error) {
     if(request===detailRequest) detailError.value=requestMessage(error,'无法读取告警详情')
   } finally { if(request===detailRequest) detailLoading.value=false }
+}
+watch(()=>[filters.deviceId,filters.kind,filters.deviceType,filters.start,filters.end], values=>{
+  if(values.some(Boolean)) moreFilters.value=true
+})
+function quickAction(row) {
+  if(!canEditIot.value) return
+  return {active:'acknowledge',acknowledged:'resolve'}[row.status]
+}
+async function handleRow(row) {
+  const action=quickAction(row)
+  if(!action || actionBusy.value) return
+  actionBusy.value=true
+  try {
+    await actOnAlert(row.id,action,'')
+    await load(true)
+    ElMessage.success(action==='resolve'?'告警已解决':'告警已确认')
+  } catch(error) { ElMessage.error(requestMessage(error,'告警处置失败')) }
+  finally { actionBusy.value=false }
 }
 async function act(action) {
   if(action==='note'&&!note.value.trim()) return
@@ -214,13 +232,6 @@ function duration(row) {
   const minutes=Math.max(0,Math.floor((end-Date.parse(row.triggeredAt))/60000))
   return minutes<1?'不足 1 分钟':minutes<60?minutes+' 分钟':Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟'
 }
-function resetDiagnosis() {
-  diagnosisRequest?.abort()
-  diagnosisRequest=undefined
-  diagnosis.value=null
-  diagnosisLoading.value=false
-  diagnosisError.value=''
-}
 function diagnosisPrompt() {
   const row=detail.value.alert
   const metric=metricNames.value[row.metric]
@@ -234,30 +245,8 @@ function diagnosisPrompt() {
     '阈值：'+reading(row.threshold),
     '持续时长：'+duration(row),
   ]
-  return (hardwareAlert.value?'请给出设备现场排查、维护与恢复上报的步骤。':'请结合地块生育期给出现场核实、处置与复查要点，并引用农技资料。')
+  return (hardwareAlert.value?'请给出设备现场排查、维护与恢复上报的步骤。':'请结合地块生育期给出现场排查、处置和复查建议。确认缺水请直接起草水肥补灌任务卡，养分或病虫异常请起草对应变量施肥或植保处方，如需巡查请起草无人机巡田任务卡供我确认。依据不足时先询问。')
     +'请区分模拟与实测。\n'+context.join('；')
-}
-async function diagnose() {
-  if (diagnosisLoading.value || !detail.value) return
-  const row=detail.value.alert
-  const current=new AbortController()
-  diagnosisRequest=current
-  diagnosisLoading.value=true
-  diagnosisError.value=''
-  diagnosis.value={answer:'',sources:[],stage:'正在读取告警上下文'}
-  try {
-    const result=await streamQuestion({question:diagnosisPrompt(),fieldId:row.fieldId??null},current.signal,(event,data)=>{
-      if(diagnosisRequest!==current) return
-      if(event==='delta') diagnosis.value.answer+=data.text
-      if(event==='stage') diagnosis.value.stage=data.message
-      if(event==='sources') diagnosis.value.sources=data
-    })
-    if(diagnosisRequest===current) diagnosis.value=result
-  } catch(error) {
-    if(diagnosisRequest===current) diagnosisError.value=error?.response?.data?.msg || error?.message || '诊断暂未完成，请重试'
-  } finally {
-    if(diagnosisRequest===current) { diagnosisRequest=undefined;diagnosisLoading.value=false }
-  }
 }
 async function startMaintenance() {
   if(!canMaintain.value||maintenanceBusy.value) return
@@ -354,7 +343,7 @@ onMounted(()=>{
   browserTimer=setInterval(()=>{if(!document.hidden) load(true)},20000)
 })
 onBeforeUnmount(()=>{
-  listRequest++;detailRequest++;resetDiagnosis()
+  listRequest++;detailRequest++
   removeEventListener('hashchange',hashFilter)
   clearInterval(browserTimer);clearTimeout(notificationTimer);clearTimeout(filterTimer);socket?.deactivate()
 })
@@ -366,29 +355,34 @@ onBeforeUnmount(()=>{
       <div><h1>阈值告警中心</h1><p>查看设备异常、处置记录与告警规则。</p></div>
       <div class="iot-actions"><el-button class="bp-page-action is-primary" @click="openRules">规则管理</el-button></div>
     </header>
-    <dl class="alert-stats">
-      <div class="monitor-panel"><dt>活动告警</dt><dd>{{ stats?.open ?? '—' }}</dd></div>
-      <div class="monitor-panel"><dt>严重告警</dt><dd :class="{ 'alert-critical': stats?.critical > 0 }">{{ stats?.critical ?? '—' }}</dd></div>
-    </dl>
+    <section class="bp-decision-hero alert-situation" :data-tone="stats?.critical?'danger':stats?.open?'warn':'normal'">
+      <h2>{{ listError?'告警态势暂不可用':!stats?'正在读取告警态势…':stats.critical?'有 '+stats.critical+' 条严重告警，建议优先处置':stats.open?'有 '+stats.open+' 条活动告警，请及时核查':'当前无活动告警，基地运行平稳' }}</h2>
+      <div class="bp-hero-chips">
+        <button v-for="[key,label] in [['','活动告警'],['critical','严重告警']]" :key="label" class="bp-hero-chip"
+          :aria-pressed="filters.status==='open'&&filters.severity===key" @click="filters.status='open'; filters.severity=key">
+          {{ label }} <strong>{{ stats?.[key||'open'] ?? '—' }}</strong>
+        </button>
+      </div>
+    </section>
     <section class="monitor-panel alert-board" aria-label="告警记录">
       <div class="alert-heading">
         <h2>告警记录</h2>
       </div>
-      <div class="alert-form-grid alert-filters bp-filterbar" aria-label="筛选告警">
+      <div class="alert-fast-filters bp-filterbar">
+        <label>状态<el-select class="botanical-select" :persistent="false" v-model="filters.status" aria-label="状态" placeholder="全部状态"><el-option value="" label="全部状态" /><el-option value="open" label="活动告警" /><el-option v-for="(name,key) in statuses" :key="key" :value="key" :label="name" /></el-select></label>
+        <label>严重级别<el-select class="botanical-select" :persistent="false" v-model="filters.severity" aria-label="严重级别" placeholder="全部级别"><el-option value="" label="全部级别" /><el-option v-for="(name,key) in severities" :key="key" :value="key" :label="name" /></el-select></label>
+        <ElCheckbox v-model="includeSimulated">包含模拟演示数据</ElCheckbox>
+        <el-button @click="resetFilters">重置筛选</el-button>
+        <el-button :aria-expanded="moreFilters" @click="moreFilters=!moreFilters">{{ moreFilters?'收起筛选':'更多筛选' }}</el-button>
+      </div>
+      <div v-if="moreFilters" class="alert-form-grid alert-filters bp-filterbar">
         <label>设备<el-select class="botanical-select" :persistent="false" v-model="filters.deviceId" aria-label="筛选设备" placeholder="全部设备"><el-option :value="null" label="全部设备" /><el-option v-for="device in availableDevices" :key="device.id" :value="device.id" :label="device.deviceName" /></el-select></label>
         <label>告警类型<el-select class="botanical-select" :persistent="false" v-model="filters.kind" aria-label="告警类型" placeholder="全部类型"><el-option value="" label="全部类型" /><el-option v-for="(name,key) in kinds" :key="key" :value="key" :label="name" /></el-select></label>
-        <label>严重级别<el-select class="botanical-select" :persistent="false" v-model="filters.severity" aria-label="严重级别" placeholder="全部级别"><el-option value="" label="全部级别" /><el-option v-for="(name,key) in severities" :key="key" :value="key" :label="name" /></el-select></label>
-        <label>状态<el-select class="botanical-select" :persistent="false" v-model="filters.status" aria-label="状态" placeholder="全部状态"><el-option value="" label="全部状态" /><el-option value="open" label="活动告警" /><el-option v-for="(name,key) in statuses" :key="key" :value="key" :label="name" /></el-select></label>
         <label>设备类型<el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="筛选设备类型" placeholder="全部类型">
           <el-option value="" label="全部设备类型" /><el-option v-for="type in types" :key="type.code" :value="type.code" :label="type.name" />
         </el-select></label>
         <label>开始时间（北京时间）<el-date-picker v-model="filters.start" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择开始时间" aria-label="开始时间（北京时间）" /></label>
         <label>结束时间（北京时间）<el-date-picker v-model="filters.end" type="datetime" value-format="YYYY-MM-DDTHH:mm" placeholder="选择结束时间" aria-label="结束时间（北京时间）" /></label>
-      </div>
-      <div class="alert-actions bp-filterbar alert-filter-actions">
-        <ElCheckbox v-model="includeSimulated">包含模拟演示数据</ElCheckbox>
-        <el-button @click="resetFilters">重置筛选</el-button>
-        <ElTag v-if="includeSimulated" type="warning" role="status">当前告警包含模拟演示数据</ElTag>
       </div>
       <div v-if="directoryError||listError" class="monitor-error" role="alert">{{ directoryError||listError }}
         <el-button @click="directoryError?directory():load()">重试</el-button>
@@ -416,7 +410,10 @@ onBeforeUnmount(()=>{
           </div>
           <div><time :datetime="row.triggeredAt">{{ formatTime(row.triggeredAt) }}</time><p>{{ duration(row) }} · {{ row.handler ?? '待处理' }}</p></div>
           <div class="alert-record-actions">
-            <el-button :aria-label="'查看 '+row.title" @click="show(row.id)">详情</el-button>
+            <div class="alert-inline">
+              <el-button size="small" @click="show(row.id)" :aria-label="'查看 '+row.title">详情</el-button>
+              <el-button v-if="quickAction(row)" link type="primary" :disabled="actionBusy" @click="handleRow(row)">{{ operationLabels[quickAction(row)] }}</el-button>
+            </div>
             <a v-if="irrigationLink(row)" :href="irrigationLink(row)">去水肥控制补灌</a>
             <a v-if="remedyLink(row)" :href="remedyLink(row)">去生成补救处方</a>
           </div>
@@ -447,10 +444,7 @@ onBeforeUnmount(()=>{
         <p v-if="detail.alert.details.faultMessage">{{ detail.alert.details.faultMessage }}</p>
         <section class="alert-response" aria-label="农艺诊断与记录">
           <div class="alert-actions">
-            <el-button type="primary" plain :loading="diagnosisLoading" @click="diagnose">
-              {{ diagnosis ? '重新诊断' : 'AI 诊断与处置建议' }}
-            </el-button>
-            <el-button @click="emit('copilot',{fieldId:detail.alert.fieldId,prompt:diagnosisPrompt()})">在 Copilot 中分析</el-button>
+            <el-button type="primary" @click="emit('copilot',{fieldId:detail.alert.fieldId,prompt:diagnosisPrompt()})">AI 智能研判并起草处置</el-button>
             <a v-if="irrigationLink(detail.alert)" :href="irrigationLink(detail.alert)">去水肥控制补灌</a>
             <a v-if="remedyLink(detail.alert)" :href="remedyLink(detail.alert)">去生成补救处方</a>
             <template v-if="agronomyAlert&&detail.alert.fieldId">
@@ -461,13 +455,6 @@ onBeforeUnmount(()=>{
             <el-button v-if="canMaintain&&!maintenanceAlerts.has(detail.alert.id)" :loading="maintenanceBusy"
               @click="startMaintenance">创建维护工单</el-button>
             <a v-if="maintenanceAlerts.has(detail.alert.id)" :href="'#/patrol/devices?deviceId='+detail.alert.deviceId+'&tab=maintenance'">查看维护工单</a>
-          </div>
-          <p v-if="diagnosisError" class="monitor-error" role="alert">{{ diagnosisError }}</p>
-          <div v-if="diagnosis" class="monitor-panel alert-diagnosis" aria-live="polite">
-            <h3>农艺处置建议</h3>
-            <p v-if="diagnosisLoading" class="rag-stage">{{ diagnosis.stage }}</p>
-            <AnswerContent v-if="diagnosis.answer" :answer="diagnosis.answer" :sources="diagnosis.sources"
-              :grounded="diagnosis.grounded" :streaming="diagnosisLoading" />
           </div>
         </section>
         <section v-if="detail.chart">
@@ -522,7 +509,4 @@ onBeforeUnmount(()=>{
 <style scoped>
 .alert-response { display: grid; gap: 12px; }
 .alert-response .alert-actions { flex-wrap: wrap; }
-.alert-filter-actions { gap:8px 16px; margin-top:6px; }
-.alert-diagnosis { padding: 14px; background: #f4f7f5; }
-.alert-diagnosis h3 { margin: 0 0 8px; }
 </style>

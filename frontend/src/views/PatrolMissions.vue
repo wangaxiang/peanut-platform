@@ -1,8 +1,9 @@
 <script setup>
-import { iotSession } from '../api/iot'
+import BaseEChart from '../components/common/BaseEChart.vue'
+import { iotSession, deploySimulatorKit } from '../api/iot'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Aim, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
-import { ElMessageBox, ElSwitch, ElTag, ElTimePicker, ElTooltip } from 'element-plus'
+import { Aim, MoreFilled, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
+import { ElDropdown, ElDropdownMenu, ElDropdownItem, ElDrawer, ElMessageBox, ElSwitch, ElTag, ElTimePicker, ElTooltip } from 'element-plus'
 import PatrolMissionMap from '../components/PatrolMissionMap.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import LegacyPatrolBindings from '../components/LegacyPatrolBindings.vue'
@@ -59,7 +60,8 @@ const ndviOnly=computed({
 })
 const filter=ref(props.fieldId), draft=ref(false), editingPoints=ref(false), reviewing=ref(false)
 const field=ref(null), chosenTask=ref(null), chosenFlight=ref(null), ndvi=ref(false), editingId=ref(null)
-const comparison=ref([])
+const comparison=ref([]), compareOpen=ref(false)
+watch(()=>comparison.value.length,count=>{compareOpen.value=count===2})
 const points=ref([]), tasks=ref([]), flights=ref([]), drones=ref([])
 const busy=ref(false), error=ref(''), file=ref(), page=ref(1), total=ref(0)
 const form=reactive({name:'',fieldId:undefined,droneDeviceId:undefined,scheduledAt:'',scheduleCron:'',requiresDock:false,
@@ -86,7 +88,7 @@ const schedulePreview=computed(()=>{
 const canSave=computed(()=>!!(form.name.trim()&&form.fieldId&&selectedDrone.value&&points.value.length>=2&&validSchedule.value))
 const statuses={active:'启用',paused:'暂停',pending:'待起飞',dispatching:'正在下发',flying:'飞行中',
   processing:'生成 NDVI',done:'已完成',failed:'失败'}
-const grades=[['red_pct','胁迫','#dc3a35'],['yellow_pct','中等','#e9b631'],['green_pct','良好','#309e58']]
+const grades=[['green_pct','良好','#309e58'],['yellow_pct','中等','#e9b631'],['red_pct','胁迫','#dc3a35']]
 const comparisonFields=[['mean','NDVI 均值'],['red_pct','红区 · 胁迫'],['yellow_pct','黄区 · 中等'],['green_pct','绿区 · 良好']]
 const canCompare=flight=>flight.status==='done'&&comparisonFields.every(([key])=>Number.isFinite(flight.ndviStats?.[key]))
 function toggleComparison(flight) {
@@ -111,10 +113,14 @@ function delta(key) {
 }
 const stats=computed(()=>chosenFlight.value?.ndviStats)
 const ndviValue=(value,digits,suffix='')=>Number.isFinite(value)?value.toFixed(digits)+suffix:'—'
-const ring=computed(()=>{
-  if(!stats.value||!grades.every(([key])=>Number.isFinite(stats.value[key]))) return ''
-  const red=stats.value.red_pct, yellow=red+stats.value.yellow_pct
-  return 'conic-gradient(#dc3a35 0% '+red+'%,#e9b631 '+red+'% '+yellow+'%,#309e58 '+yellow+'% 100%)'
+const gradeChart=computed(()=>{
+  const values=stats.value
+  return ()=>({
+    animation:false,grid:{top:0,left:0,right:0,bottom:0},
+    xAxis:{type:'value',show:false,max:100},yAxis:{type:'category',data:['覆盖面积'],show:false},
+    series:grades.map(([key,name,color])=>({name,type:'bar',stack:'area',barWidth:12,
+      itemStyle:{color},data:[values?.[key]??0]}))
+  })
 })
 const simulated=computed(()=>chosenFlight.value?.droneAccessMode==='simulated')
 const selectedField=computed(()=>filter.value??props.fieldChoices?.[0]?.id)
@@ -150,7 +156,7 @@ async function chooseTask(task) {
   points.value=path(task)
   await setMapField(task.fieldId)
 }
-async function chooseFlight(flight,showNdvi=false) {
+async function chooseFlight(flight,showNdvi=Boolean(flight?.ndviTileUrl)) {
   draft.value=false;chosenTask.value=null;chosenFlight.value=flight;ndvi.value=showNdvi
   points.value=[]
   const result=await getTasks({fieldId:flight.fieldId,size:200})
@@ -172,15 +178,11 @@ async function prepare(id, original=null) {
   if (original && original.fieldId===id) points.value=path(original)
   else autoRoute()
   try {
-    const available=[]
-    for(let page=0;;page++) {
-      const result=await getDevices({deviceType:'drone',status:'active',page,size:200})
-      if(current!==droneRequest||!draft.value||form.fieldId!==id) return
-      available.push(...result.content.filter(row=>row.fieldId===null||row.fieldId===id))
-      if(page+1>=result.totalPages||result.content.length<200) break
-    }
+    const available=await availableDrones(id)
+    if(current!==droneRequest||!draft.value||form.fieldId!==id) return
     drones.value=available
-    if(available.some(row=>row.id===original?.droneDeviceId)) form.droneDeviceId=original.droneDeviceId
+    form.droneDeviceId=(available.find(row=>row.id===original?.droneDeviceId)
+      ??available.find(row=>row.online)??available[0])?.id
   } catch(cause) { if(current===droneRequest) error.value=requestMessage(cause,'读取可用无人机失败') }
 }
 function localTime(value) {
@@ -202,11 +204,82 @@ function schedulePayload() {
   const [hour,minute]=form.scheduleTime.split(':').map(Number)
   return {scheduleCron:[minute,hour,'*','*',form.scheduleMode==='daily'?'*':form.weekDay].join(' '),scheduledAt:null}
 }
+async function availableDrones(id) {
+  const available=[]
+  for(let page=0;;page++) {
+    const result=await getDevices({deviceType:'drone',status:'active',page,size:200})
+    available.push(...result.content.filter(row=>row.fieldId===null||row.fieldId===id))
+    if(page+1>=result.totalPages||result.content.length<200) break
+  }
+  return available.sort((a,b)=>Number(b.fieldId===id)-Number(a.fieldId===id))
+}
+function routineName(id) {
+  const name=props.fieldChoices?.find(row=>row.id===id)?.name || field.value?.name || '当前地块'
+  const now=new Date()
+  const [month,day,hour,minute]=[now.getMonth()+1,now.getDate(),now.getHours(),now.getMinutes()].map(n=>String(n).padStart(2,'0'))
+  return name.slice(0,78)+' · 例行巡田 '+month+'-'+day+' '+hour+':'+minute
+}
+const noDrone=ref(false), deploying=ref(false)
+const kitField=computed(()=>draft.value?form.fieldId:selectedField.value)
+let probe=0
+async function probeDrones() {
+  const current=++probe
+  noDrone.value=false
+  if(!kitField.value||!isIotAdmin.value)return
+  try {
+    const rows=await availableDrones(kitField.value)
+    if(current===probe)noDrone.value=!rows.some(row=>row.online)
+  } catch { /* 新建与快速巡田会再次检查设备并显示具体错误 */ }
+}
+watch([kitField,isIotAdmin],probeDrones,{immediate:true})
+async function deployKit() {
+  const id=kitField.value
+  if(!id||!isIotAdmin.value||deploying.value)return
+  deploying.value=true
+  error.value=''
+  try {
+    await deploySimulatorKit(id)
+    await Promise.all([refresh(),probeDrones()])
+    if(draft.value&&form.fieldId===id){
+      const rows=await availableDrones(id)
+      if(draft.value&&form.fieldId===id) {
+        drones.value=rows
+        if(!selectedDrone.value?.online)form.droneDeviceId=rows.find(row=>row.online)?.id
+      }
+    }
+  } catch(cause){error.value=requestMessage(cause,'部署演示套件失败')}
+  finally{deploying.value=false}
+}
+async function quickLaunch() {
+  const id=selectedField.value
+  if(!canEditIot.value||busy.value||draft.value||!id)return
+  busy.value=true
+  error.value=''
+  try {
+    const drone=(await availableDrones(id)).find(row=>row.online)
+    if(id!==selectedField.value)return
+    noDrone.value=!drone
+    if(!drone){error.value='当前地块暂无在线无人机，请检查设备连接。';return}
+    const choice=props.fieldChoices?.find(row=>row.id===id)
+    const target=choice?.geometry?choice:await getField(id)
+    const route=coverageRoute(target.geometry)
+    if(route.length<2)throw new Error('请在新建任务中手动规划航线')
+    const taskName=routineName(id)
+    if(id!==selectedField.value||!await confirmLaunch(taskName+' · '+drone.deviceName,drone.accessMode==='simulated',id))return
+    if(id!==selectedField.value||!canEditIot.value||draft.value)return
+    const task=await createTask({fieldId:id,taskName,droneDeviceId:drone.id,requiresDock:false,
+      scheduledAt:null,scheduleCron:null,routeGeojson:waypointCollection(route)})
+    page.value=1
+    filter.value=id
+    await dispatch(task)
+  } catch(cause){error.value=requestMessage(cause,'快速巡田失败');refresh()}
+  finally{busy.value=false}
+}
 function startDraft(task=null, copy=false) {
   chosenTask.value=null;chosenFlight.value=null;ndvi.value=false;editingPoints.value=false;error.value=''
   editingId.value=copy?null:task?.id??null
   draft.value=true
-  Object.assign(form,{name:copy?task.taskName.slice(0,95)+'（副本）':task?.taskName??'',
+  Object.assign(form,{name:copy?task.taskName.slice(0,95)+'（副本）':task?.taskName??routineName(selectedField.value),
     fieldId:task?.fieldId??selectedField.value,droneDeviceId:undefined,
     scheduledAt:'',scheduleCron:'',scheduleTime:'08:00',weekDay:1,requiresDock:task?.requiresDock??false,
     ...scheduleForm(editingId.value?task:null)})
@@ -225,7 +298,7 @@ function stressContext() {
 function analyzeStress() {
   const prior=comparison.value.filter(item=>item.id!==chosenFlight.value.id&&item.fieldId===chosenFlight.value.fieldId)
     .map(item=>`${item.taskName} NDVI ${item.ndviStats.mean.toFixed(2)}`).join('；')
-  emit('copilot',{fieldId:chosenFlight.value.fieldId,prompt:'请分析长势下滑或胁迫的可能原因，结合地块墒情、地温与历史飞行，给出现场复核步骤。\n'
+  emit('copilot',{fieldId:chosenFlight.value.fieldId,prompt:'请结合长势、墒情、地温与历史飞行判断胁迫原因，给出现场复核步骤。需复查时直接起草无人机巡田任务卡，有施肥依据时直接起草变量施肥处方卡供我确认。模拟数据仅供演练。\n'
     +stressContext()+(prior?'\n对比航次：'+prior:'')})
 }
 function recordStress() {
@@ -279,7 +352,7 @@ async function confirmLaunch(name,simulation,fieldId) {
 async function dispatch(task) {
   const pending=await newFlight(task.id)
   const flight=await triggerFlight(pending.id)
-  view.value='flights'
+  replaceHashParams({view:'flights',flightId:null,ndvi:null})
   await chooseFlight(flight)
   refresh()
 }
@@ -386,10 +459,15 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
           </el-tag>
         </el-tooltip>
         <el-button v-if="isIotAdmin" class="bp-page-action" @click="reviewing=true" :icon="Search">核对历史任务</el-button>
-        <el-button v-if="canEditIot" class="bp-page-action is-primary" :icon="Plus" @click="startDraft()">新建巡田任务</el-button>
+        <el-button v-if="canEditIot" class="bp-page-action" :disabled="busy" :icon="Plus" @click="startDraft()">新建巡田任务</el-button>
+        <el-button v-if="canEditIot" class="bp-page-action is-primary" :disabled="busy||draft||!selectedField||deploying" :icon="VideoPlay" @click="quickLaunch">一键立即巡田</el-button>
       </div>
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }}</p>
+    <div v-if="isIotAdmin&&noDrone&&kitField" class="iot-kit-bar">
+      暂无在线无人机，可使用模拟设备体验巡田。
+      <el-button type="primary" :loading="deploying" :disabled="busy" @click="deployKit">一键部署演示套件</el-button>
+    </div>
     <div class="mission-layout">
       <aside class="monitor-panel mission-sidebar">
         <form v-if="draft" class="dialog-form" @submit.prevent="save(false)">
@@ -442,35 +520,49 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
           <ElSwitch v-if="view==='flights'" v-model="ndviOnly" aria-label="仅看已生成 NDVI" active-text="仅看已生成 NDVI" />
           <ol v-if="view==='tasks'" class="mission-timeline">
             <li v-for="task in tasks" :key="task.id" :class="{'is-selected':chosenTask?.id===task.id}">
-              <button type="button" class="mission-title" @click="chooseTask(task)">{{ task.taskName }}</button>
+              <div class="mission-card-head">
+                <button type="button" class="mission-title" @click="chooseTask(task)">{{ task.taskName }}</button>
               <span class="flight-tag" :class="{done:task.status==='active'}">{{ statuses[task.status] }}</span>
+                <el-dropdown v-if="canEditIot" trigger="click" :disabled="busy">
+                  <el-button text circle :icon="MoreFilled" aria-label="更多任务操作" />
+                  <template #dropdown><el-dropdown-menu>
+                    <el-dropdown-item @click="startDraft(task)">编辑航线</el-dropdown-item>
+                    <el-dropdown-item @click="startDraft(task,true)">复制任务</el-dropdown-item>
+                    <el-dropdown-item v-if="task.droneDeviceId" @click="status(task)">{{ task.status==='active'?'暂停':'启用' }}</el-dropdown-item>
+                    <el-dropdown-item divided @click="removeTask(task)">删除任务</el-dropdown-item>
+                  </el-dropdown-menu></template>
+                </el-dropdown>
+              </div>
               <p>{{ task.fieldName }} · {{ task.droneName||task.droneSn }}</p>
               <SimulationBadge v-if="task.droneAccessMode==='simulated'" />
-              <div v-if="canEditIot" class="mission-task-actions">
-                <el-button link @click="startDraft(task)">编辑航线</el-button>
-                <el-button link @click="startDraft(task,true)">复制任务</el-button>
-                <el-button link type="danger" :disabled="busy" @click="removeTask(task)">删除任务</el-button>
-                <el-button v-if="task.status==='active'&&task.droneDeviceId" link type="primary" :disabled="busy||!task.droneOnline" @click="start(task)">一键起飞</el-button>
-                <el-button v-if="task.droneDeviceId" link @click="status(task)">{{ task.status==='active'?'暂停':'启用' }}</el-button>
+              <div v-if="canEditIot&&task.status==='active'&&task.droneDeviceId" class="flight-card-actions">
+                <el-button size="small" type="primary" :disabled="busy||!task.droneOnline" @click="start(task)">一键起飞</el-button>
               </div>
             </li>
           </ol>
           <ol v-else class="mission-timeline">
             <li v-for="flight in flights" :key="flight.id" :class="{'is-selected':chosenFlight?.id===flight.id}">
-              <button type="button" class="mission-title" @click="chooseFlight(flight)">{{ flight.taskName }}</button>
+              <div class="mission-card-head">
+                <button type="button" class="mission-title" @click="chooseFlight(flight)">{{ flight.taskName }}</button>
               <span class="flight-tag" :class="{done:flight.status==='done'}">{{ statuses[flight.status] }}</span>
+                <el-dropdown v-if="fertilizerLink(flight)||canCompare(flight)||(canScan&&flight.status==='done')" trigger="click">
+                  <el-button text circle :icon="MoreFilled" aria-label="更多航次操作" />
+                  <template #dropdown><el-dropdown-menu>
+                    <el-dropdown-item v-if="fertilizerLink(flight)"><a :href="fertilizerLink(flight)">按此长势生成施肥处方</a></el-dropdown-item>
+                    <el-dropdown-item v-if="canCompare(flight)" @click="toggleComparison(flight)">{{ comparison.some(row=>row.id===flight.id)?'移出对比':'加入对比' }}</el-dropdown-item>
+                    <el-dropdown-item v-if="canScan&&flight.status==='done'" :disabled="!!scanId" @click="scanFlight(flight)">扫描病虫害</el-dropdown-item>
+                  </el-dropdown-menu></template>
+                </el-dropdown>
+              </div>
               <p>{{ formatTime(flight.startTime??flight.createdAt) }} · {{ flight.fieldName }}</p>
               <p v-if="flight.droneName || flight.droneSn">执飞 · {{ flight.droneName || flight.droneSn }}</p>
               <div class="flight-meta-tags">
-                <el-tag v-if="Number.isFinite(flight.ndviStats?.mean)" size="small" type="success" round>NDVI {{ flight.ndviStats.mean.toFixed(2) }}</el-tag>
+                <el-tag v-if="Number.isFinite(flight.ndviStats?.mean)" size="small" type="success" round>NDVI 均值 {{ flight.ndviStats.mean.toFixed(2) }}</el-tag>
                 <SimulationBadge v-if="flight.droneAccessMode==='simulated'" />
               </div>
-              <div v-if="flight.ndviTileUrl || canCompare(flight) || (canScan && flight.status === 'done')" class="flight-card-actions">
-                <button v-if="flight.ndviTileUrl" type="button" class="flight-pill is-primary" @click="chooseFlight(flight,true)">查看长势</button>
-                <a v-if="fertilizerLink(flight)" class="flight-pill" :href="fertilizerLink(flight)">按此长势生成施肥处方</a>
-                <button v-if="canCompare(flight)" type="button" class="flight-pill" :aria-pressed="comparison.some(row=>row.id===flight.id)" @click="toggleComparison(flight)">{{ comparison.some(row=>row.id===flight.id)?'移出对比':'加入对比' }}</button>
-                <button v-if="canScan && flight.status === 'done'" type="button" class="flight-pill pest-flight-pill" :disabled="!!scanId"
-                  @click="scanFlight(flight)">{{ scanId === flight.id ? '正在扫描…' : '扫描病虫害' }}</button>
+              <el-tag v-if="comparison.some(row=>row.id===flight.id)" type="warning" round size="small">已加入对比</el-tag>
+              <div v-if="flight.ndviTileUrl" class="flight-card-actions">
+                <button type="button" class="flight-pill is-primary" @click="chooseFlight(flight)">查看长势</button>
               </div>
               <p v-if="scanError && failedScanId === flight.id" class="monitor-error" role="alert">{{ scanError }}</p>
             </li>
@@ -484,44 +576,54 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
           <el-pagination v-if="total>12" v-model:current-page="page" :page-size="12" :total="total" layout="prev,pager,next" small />
         </template>
       </aside>
+      <div class="mission-stage">
       <section class="mission-main">
-        <section v-if="view==='flights'&&comparison.length" class="monitor-panel ndvi-compare">
-          <div class="workbench-section-head"><h2>NDVI 前后对比</h2><el-button link @click="comparison=[]">清空对比</el-button></div>
-          <p>{{ comparison[0].fieldName }} · 已选 {{ comparison.length }} / 2</p>
-          <p v-if="comparison.length===1">请再选择同一地块的一次已完成飞行。</p>
-          <table v-else>
-            <thead><tr><th>指标</th><th>前 · {{ formatTime(comparison[0].endTime??comparison[0].createdAt) }}</th>
-              <th>后 · {{ formatTime(comparison[1].endTime??comparison[1].createdAt) }}</th><th>变化</th></tr></thead>
-            <tbody><tr v-for="[key,label] in comparisonFields" :key="key">
-              <th scope="row">{{ label }}</th><td>{{ compareValue(comparison[0],key) }}</td>
-              <td>{{ compareValue(comparison[1],key) }}</td><td>{{ delta(key) }}</td>
-            </tr></tbody>
-          </table>
-        </section>
         <PatrolMissionMap :geometry="field?.geometry" :points="points" :flight="chosenFlight" :ndvi="ndvi" @waypoint="addWaypoint" />
         <div class="mission-map-toolbar"><MapLocation />{{ field?.name??'卫星底图' }}
           <span v-if="points.length"><Aim />{{ points.length }} 个航点</span>
           <el-button v-if="chosenFlight?.ndviTileUrl" size="small" @click="ndvi=!ndvi">{{ ndvi?'隐藏 NDVI':'显示 NDVI' }}</el-button>
-          <el-button v-if="fertilizerLink(chosenFlight)" tag="a" size="small" :href="fertilizerLink(chosenFlight)">按此长势生成施肥处方</el-button>
+          <div v-if="comparison.length" class="compare-float">
+            <span>已选 {{ comparison.length }}/2</span>
+            <el-button v-if="comparison.length===2" type="primary" size="small" @click="compareOpen=true">查看前后对比</el-button>
+            <span v-else>再选同地块航次</span>
+            <button type="button" @click="comparison=[]">清空</button>
+          </div>
         </div>
-        <div v-if="chosenFlight" class="monitor-panel mission-flight-summary">
-          <div class="workbench-section-head"><h2>{{ chosenFlight.taskName }}</h2><span class="flight-tag">{{ statuses[chosenFlight.status] }}</span></div>
+        <el-drawer v-model="compareOpen" append-to-body title="NDVI 前后对比" size="min(450px,94vw)">
+          <template v-if="comparison.length===2">
+            <h3>{{ comparison[0].fieldName }}</h3>
+            <p v-for="(item,i) in comparison" :key="item.id">{{ i?'后':'前' }} · {{ formatTime(item.endTime??item.createdAt) }} · {{ item.taskName }}</p>
+            <section v-for="[key,label] in comparisonFields" :key="key" class="compare-grade">
+              <strong>{{ label }}</strong><span>{{ compareValue(comparison[0],key) }} → {{ compareValue(comparison[1],key) }}</span>
+              <b>{{ delta(key) }}</b>
+            </section>
+            <el-button @click="comparison=[]">清空对比</el-button>
+          </template>
+        </el-drawer>
+        <div v-if="chosenFlight" class="bp-decision-hero mission-flight-summary" :data-tone="stats?.red_pct>=15?'warn':'normal'">
+          <div class="workbench-section-head"><h2>{{ !Number.isFinite(stats?.red_pct)?chosenFlight.taskName:stats.red_pct>=15?'局部长势偏弱 · 胁迫区 '+ndviValue(stats.red_pct,1,'%'):'长势总体良好 · NDVI 均值 '+ndviValue(stats.mean,2) }}</h2><span class="flight-tag">{{ statuses[chosenFlight.status] }}</span></div>
           <SimulationBadge v-if="simulated" />
           <p v-if="chosenFlight.errorMessage" class="monitor-muted">{{ chosenFlight.errorMessage }}</p>
-          <div v-if="stats&&ndvi" class="ndvi-distribution">
-            <div class="ndvi-ring" :style="{background:ring}"><strong>{{ ndviValue(stats.mean,2) }}</strong></div>
-            <ul><li v-for="[key,label,color] in grades" :key="key"><i :style="{background:color}"></i>{{ label }} <strong>{{ ndviValue(stats[key],1,'%') }}</strong></li></ul>
-          </div>
-          <div v-if="stats&&ndvi&&Number.isFinite(stats.red_pct)" class="iot-actions ndvi-actions">
-            <a :href="'#/fields?fieldId='+chosenFlight.fieldId">农田一张图查看</a>
-            <a :href="'#/patrol/analytics?fieldId='+chosenFlight.fieldId+'&preset=7d&metric=soil_moisture_vwc_pct'">近 7 天墒情曲线</a>
-            <el-button v-if="canEditIot" @click="recordStress">记入农事</el-button>
-            <el-button type="primary" plain @click="analyzeStress">AI 分析长势下滑</el-button>
-          </div>
+          <template v-if="Number.isFinite(stats?.red_pct)">
+            <BaseEChart :option="gradeChart" class="grade-chart" label="长势面积占比" />
+            <div class="grade-labels">
+              <span v-for="[key,label,color] in grades" :key="key"><i :style="{background:color}"></i>{{ label }} {{ ndviValue(stats[key],1,'%') }}</span>
+            </div>
+            <div class="grade-actions">
+              <el-button v-if="fertilizerLink(chosenFlight)" tag="a" type="primary" :href="fertilizerLink(chosenFlight)">生成变量施肥处方</el-button>
+              <el-button type="primary" plain @click="analyzeStress">AI 分析并起草方案</el-button>
+            </div>
+          </template>
+          <div class="grade-links">
+            <a :href="'#/fields?fieldId='+chosenFlight.fieldId">农田一张图</a>
+            <a :href="'#/patrol/analytics?fieldId='+chosenFlight.fieldId+'&preset=7d&metric=soil_moisture_vwc_pct'">近 7 天墒情</a>
+            <el-button v-if="canEditIot&&Number.isFinite(stats?.red_pct)" link @click="recordStress">记入农事</el-button>
           <input ref="file" hidden type="file" accept=".tif,.tiff" aria-label="选择多光谱影像" @change="upload">
-          <el-button v-if="canEditIot&&!simulated&&['flying','processing','failed'].includes(chosenFlight.status)" :loading="uploadingImage" @click="file.click()">上传多光谱影像</el-button>
+          <el-button v-if="canEditIot&&!simulated&&['flying','processing','failed'].includes(chosenFlight.status)" :loading="uploadingImage" @click="file.click()" link>上传多光谱</el-button>
+          </div>
         </div>
       </section>
+      </div>
     </div>
     <LegacyPatrolBindings v-if="isIotAdmin&&reviewing" :open="reviewing" :field-id="filter"
       @close="reviewing=false" @mapped="refresh" />

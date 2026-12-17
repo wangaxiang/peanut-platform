@@ -9,6 +9,7 @@ import FieldEconomicsPanel from './FieldEconomicsPanel.vue'
 const props = defineProps({ fieldId:Number, fieldChoices:{type:Array,default:()=>[]}, canCreate:Boolean, writable:Boolean })
 const emit = defineEmits(['open','start'])
 const type = ref(''), days = ref(180), revision = ref(0)
+const view = ref('overview')
 const scenarios = useScenarioStore()
 const ledger = ref(null), loading = ref(false), error = ref(''), event = ref(null), eventRow = ref(null), eventOpen = ref(false)
 const activity = ref(null)
@@ -22,9 +23,8 @@ const eventSolubleMix = computed(() => {
   if (!parsedEvent.value.nutrientValues) return { items: [], totalKg: 0, commercialConcPct: null }
   return estimateSolubleFertilizers(parsedEvent.value.nutrientValues, event.value?.unit === 'm³' ? event.value.amount : 0)
 })
-const fieldName = computed(() => props.fieldChoices.find(field => field.id === props.fieldId)?.name)
 const simulated = row => row.isSimulated || row.actualSummary?.simulated
-const hasSimulated = computed(() => ledger.value?.timeline.some(simulated))
+const hasSimulated = ref(false)
 const rowWaterPerMu = row => {
   const area = fieldAreaById.value.get(row.fieldId)
   return row.actualWaterM3 != null && area > 0 ? number(row.actualWaterM3 / area, 2) + ' m³' : null
@@ -35,12 +35,15 @@ function openEvent(row) {
   eventRow.value = row
   eventOpen.value = true
 }
-watch([()=>props.fieldId,type,days,revision,()=>scenarios.revision],async ([fieldId,mapType,days],_,cleanup)=>{
+watch([()=>props.fieldId,type,days,revision,()=>scenarios.revision],async ([fieldId,mapType,days,reload,scene],previous,cleanup)=>{
   const request=new AbortController()
   cleanup(()=>request.abort())
   error.value=''
   ledger.value=null
-  activity.value=null
+  if (fieldId!==previous?.[0] || days!==previous?.[2] || reload!==previous?.[3] || scene!==previous?.[4]) {
+    activity.value=null
+    hasSimulated.value=false
+  }
   loading.value=true
   try {
     const scope = { fieldId, days }
@@ -50,9 +53,13 @@ watch([()=>props.fieldId,type,days,revision,()=>scenarios.revision],async ([fiel
     if (!request.signal.aborted) {
       ledger.value = data
       activity.value = totals.kpis
+      hasSimulated.value = totals.timeline.some(simulated)
     }
   }
-  catch (cause){ if(!request.signal.aborted) error.value=await errorMessage(cause) }
+  catch (cause) {
+    const message = await errorMessage(cause)
+    if (!request.signal.aborted) error.value=message
+  }
   finally { if(!request.signal.aborted) loading.value=false }
 },{immediate:true})
 const maxArea = computed(()=>Math.max(1,...(ledger.value?.byField || []).map(row=>row.areaMu)))
@@ -65,9 +72,24 @@ const reviewLink = id => '#/pest?fieldId='+id
 
 <template>
   <section class="ps-ledger" aria-label="作业台账与效益">
-    <FieldEconomicsPanel :field-id="fieldId" :field-name="fieldName" :days="days" :revision="revision" :writable="writable"
-      :activity="activity" :rain-skips="irrigationOnly ? ledger?.kpis : null" :has-simulated="hasSimulated" />
+    <header class="ledger-toolbar">
+      <div class="ledger-views" role="group" aria-label="作业台账视图">
+        <button type="button" :aria-pressed="view === 'overview'" @click="view = 'overview'">经营与长势总览</button>
+        <button type="button" :aria-pressed="view === 'detail'" @click="view = 'detail'">
+          作业执行明细 <span v-if="ledger" class="ledger-view-count">{{ ledger.timeline.length }}</span>
+        </button>
+      </div>
+      <div class="ledger-period">
+        <el-select v-model="days" class="botanical-select" aria-label="统计时段">
+          <el-option :value="30" label="近 30 天" /><el-option :value="90" label="近 90 天" /><el-option :value="180" label="近 180 天" />
+        </el-select>
+        <el-button :icon="Refresh" :disabled="loading" @click="revision++">刷新</el-button>
+      </div>
+    </header>
+    <FieldEconomicsPanel v-if="view === 'overview'" :field-id="fieldId" :days="days" :revision="revision" :writable="writable"
+      :activity="activity" :has-simulated="hasSimulated" />
 
+    <template v-else>
     <section class="ledger-card ledger-records" aria-labelledby="ledger-records-title">
       <header class="ledger-heading">
         <h2 id="ledger-records-title">执行记录</h2>
@@ -76,10 +98,6 @@ const reviewLink = id => '#/pest?fieldId='+id
             <el-option value="" label="全部作业类型" /><el-option value="fertilize" label="变量施肥" />
             <el-option value="spray" label="变量施药" /><el-option value="irrigation" label="水肥灌溉" />
           </el-select>
-          <el-select v-model="days" class="botanical-select" aria-label="统计时段">
-            <el-option :value="30" label="近 30 天" /><el-option :value="90" label="近 90 天" /><el-option :value="180" label="近 180 天" />
-          </el-select>
-          <el-button :icon="Refresh" :disabled="loading" @click="revision++">刷新</el-button>
         </div>
       </header>
       <p v-if="error" class="ps-error" role="alert">{{ error }}</p>
@@ -149,7 +167,7 @@ const reviewLink = id => '#/pest?fieldId='+id
         </div>
       </div>
     </section>
-    <el-dialog v-model="eventOpen" title="关联农事记录" width="min(92vw, 620px)" align-center class="ps-dialog">
+    <el-dialog v-model="eventOpen" title="关联农事记录" width="min(92vw, 620px)" align-center class="ps-dialog ledger-detail-dialog">
       <div v-if="event" class="ps-event-modal">
         <div v-if="eventRow" class="ps-event-context">
           <span><strong>{{ eventRow.fieldName }}</strong> · {{ eventRow.title || (eventRow.mapType === 'irrigation' ? '水肥灌溉' : eventRow.mapType === 'spray' ? '变量施药' : '变量施肥') }}</span>
@@ -209,5 +227,6 @@ const reviewLink = id => '#/pest?fieldId='+id
         </div>
       </template>
     </el-dialog>
+    </template>
   </section>
 </template>

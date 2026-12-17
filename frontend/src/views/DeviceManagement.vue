@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElCheckbox, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElMessageBox } from 'element-plus'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import { useAuthStore } from '../stores/auth'
-import { ArrowDown, Box, CircleCheck, CircleClose, Connection, MagicStick, Tools } from '@element-plus/icons-vue'
+import { ArrowDown, Box, Connection, MagicStick } from '@element-plus/icons-vue'
 import DeviceConnectionDrawer from '../components/DeviceConnectionDrawer.vue'
 import SimulatorDrawer from '../components/SimulatorDrawer.vue'
 import PatrolDeviceDetail from './PatrolDeviceDetail.vue'
@@ -41,6 +41,15 @@ function installationPoint({fieldName,installLocation}) {
   return /^[\s·•，,：:—–/-]|^$/.test(suffix) ? suffix.replace(/^[\s·•，,：:—–/-]+/,'') : point
 }
 const filters=reactive({ keyword:'',deviceType:'',fieldId:props.fieldId,online:'',status:'in_use',source:'',groupId:undefined,sort:'createdAt,desc' })
+const summaryOptions=[
+  ['total','全部','in_use',''],['online','在线','in_use',true],
+  ['offline','离线','in_use',false],['maintenance','维护中','maintenance',''],
+]
+function filterSummary(status,online) {
+  archived.value=false
+  filters.status=status
+  filters.online=online
+}
 const devices=ref([])
 const types=ref([])
 const groups=ref([])
@@ -255,12 +264,15 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
       </div>
     </header>
     <p v-if="iotRole==='VIEWER'" class="device-readonly" role="status">你当前可以查看设备，编辑和退役需要管理权限。<el-button v-if="!auth.enabled" link type="primary" @click="emit('request-iot-access')">切换权限</el-button></p>
-    <dl class="device-stat-grid">
-      <div v-for="(label,key) in { total:'设备总数',online:'在线',offline:'离线',maintenance:'维护中' }" :key="key" class="monitor-panel">
-        <span class="device-stat-icon" :data-metric="key"><component :is="{total:Box,online:CircleCheck,offline:CircleClose,maintenance:Tools}[key]" /></span>
-        <dt>{{ label }}</dt><dd>{{ stats?.[key]??'—' }}</dd>
+    <section class="bp-decision-hero device-summary-strip" data-tone="normal">
+      <h2>当前管理 {{ stats?.total ?? '—' }} 台设备 · 在线 {{ stats?.online ?? '—' }} 台</h2>
+      <div class="bp-hero-chips" role="group" aria-label="设备状态快捷筛选">
+        <button v-for="[key,label,status,online] in summaryOptions" :key="key" type="button" class="bp-hero-chip"
+          :aria-pressed="filters.status===status && filters.online===online" @click="filterSummary(status,online)">
+          {{ label }} <strong>{{ stats?.[key] ?? '—' }}</strong>
+        </button>
       </div>
-    </dl>
+    </section>
     <section class="monitor-panel iot-registry">
       <div class="workbench-section-head iot-registry-head">
         <nav class="workbench-tabs" aria-label="设备来源">

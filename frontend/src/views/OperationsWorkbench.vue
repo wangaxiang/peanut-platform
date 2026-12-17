@@ -11,6 +11,7 @@ import OperationsLedgerPanel from '../components/OperationsLedgerPanel.vue'
 import IrrigationControlPanel from '../components/IrrigationControlPanel.vue'
 import {
   cancelPrescription, completePrescription, confirmPrescription, copyPrescription, dateTime, deletePrescription,
+  createDemoPrescriptionDevice,
   downloadPrescription, errorMessage, getPrescription, getPrescriptionContext, levels, levelNames, listPrescriptions, number,
   palettes, previewSummary, rateFields, resetPrescription, savePrescription, statuses, zoneGroups,
 } from '../api/prescriptions'
@@ -58,6 +59,11 @@ const activeGroups=computed(()=>groups.value.filter(group=>group.area>0))
 const inactiveGroupCount=computed(()=>groups.value.length-activeGroups.value.length)
 const hasSavings=computed(()=>activeGroups.value.length>1 && summary.value.saving_pct>0)
 const colors=computed(()=>palettes[record.value?.mapType || 'fertilize'])
+const zonedArea=computed(()=>activeGroups.value.reduce((total,group)=>total+group.area,0))
+const areaMix=computed(()=>activeGroups.value.map(group=>({
+  ...group, label:levelNames[record.value.mapType][group.level], color:colors.value[levels.indexOf(group.level)],
+  share:100*group.area/zonedArea.value,
+})))
 const totalNutrients=computed(()=>['n','p2o5','k2o','cao'].every(key=>Number.isFinite(summary.value['total_'+key+'_kg']))
   ? ['n','p2o5','k2o','cao'].reduce((sum,key)=>sum+summary.value['total_'+key+'_kg'],0) : undefined)
 const doseUnit=computed(()=>summary.value.dose_unit?.split('/')[0])
@@ -78,12 +84,15 @@ const safety=computed(()=>hasBlock.value?['block','存在阻断']:hasWarn.value?
 const capability=computed(()=>spray.value?'prescription_spray':'prescription_fertilize')
 const devices=computed(()=>(context.value?.devices || []).filter(d=>d.capabilities?.[capability.value]))
 const eligibleDevice=computed(()=>devices.value.some(d=>d.id===deviceId.value && d.online))
-const readyToConfirm=computed(()=>editable.value && !dirty.value && (!hasWarn.value || acknowledged.value)
+watch(decision, view => {
+  if(view==='execute' && editable.value && !hasOnlineDevice.value) executionMode.value='offline_export'
+})
+const readyToConfirm=computed(()=>editable.value && (!hasWarn.value || acknowledged.value)
   && (!hasBlock.value || (admin.value && overrideOpen.value && override.value.trim())) && (executionMode.value!=='mqtt_device' || eligibleDevice.value))
 const showExecutionProgress=computed(()=>['confirmed','executing','executed'].includes(record.value?.status))
 const canCompleteManually=computed(()=>writable.value && record.value?.status==='confirmed' && ['manual_record','offline_export'].includes(record.value.executionMode))
 const modes=[['mqtt_device','在线农机下发','接收设备进度回执',Connection],
-  ['offline_export','导出给农机','下载文件后导入设备',Download],['manual_record','打印后人工执行','带纸质施工单到田间',Printer]]
+  ['offline_export','导出给农机','下载导入农机',Download],['manual_record','打印人工执行','打印纸质施工单',Printer]]
 const reviewLink=computed(()=>record.value?'#/pest?fieldId='+record.value.fieldId:'#/pest')
 const farmlandLink=computed(()=>record.value?'#/fields?fieldId='+record.value.fieldId:'#/fields')
 
@@ -132,13 +141,14 @@ async function openFromLedger(row) {
 function openCreator(fromRoute=false) {
   if (!writable.value) return
   createInitial.value={fieldId:fieldId.value,flightId:fromRoute?numeric('flightId'):undefined,
+    includeSimulated:fromRoute && params.value.get('includeSimulated')==='1',
     mapType:fromRoute?params.value.get('mapType'):undefined,targetPestCode:fromRoute?params.value.get('targetPestCode'):undefined}
   createOpen.value=true
 }
 watch([()=>params.value.get('create'),writable,activeTab],([value,canWrite,tab])=>{
   if (canWrite && tab==='studio' && ['1','true'].includes(value)) openCreator(true)
 },{immediate:true})
-watch(createOpen,open=>{if(!open && params.value.has('create')) updateRoute({create:undefined})})
+watch(createOpen,open=>{if(!open && params.value.has('create')) updateRoute({create:undefined,includeSimulated:undefined})})
 function applyRecord(row) {
   const changed=row.id!==record.value?.id
   record.value=row
@@ -208,7 +218,7 @@ async function loadMore() {
 function created(row) {
   if (row.fieldId!==fieldId.value) emit('update:field-id',row.fieldId)
   applyRecord(row)
-  updateRoute({fieldId:row.fieldId,tab:'studio',prescriptionId:row.id,fromPrescriptionId:undefined,mapType:undefined,targetPestCode:undefined,flightId:undefined,create:undefined})
+  updateRoute({fieldId:row.fieldId,tab:'studio',prescriptionId:row.id,fromPrescriptionId:undefined,mapType:undefined,targetPestCode:undefined,includeSimulated:undefined,flightId:undefined,create:undefined})
   revision.value++
   ElMessage.success('处方草稿已生成')
 }
@@ -316,8 +326,35 @@ async function remove(){
   const success=await action('delete',async()=>{await deletePrescription(record.value.id);return true},'处方已删除')
   if(success){updateRoute({prescriptionId:undefined});revision.value++}
 }
+async function createDemoDevice(){
+  const {id,fieldId,mapType}=record.value
+  await action('demo',async ()=>{
+    const device=await createDemoPrescriptionDevice({fieldId,mapType})
+    const updated=await getPrescriptionContext(fieldId)
+    if(record.value?.id!==id)return
+    context.value=updated
+    deviceId.value=device.id
+    executionMode.value='mqtt_device'
+    if(eligibleDevice.value) ElMessage.success('已选中在线模拟农机')
+    else ElMessage.warning('设备暂未上线，请刷新台账')
+  })
+}
 async function confirm(){
   if(!readyToConfirm.value)return
+  if(dirty.value){
+    const id=record.value.id
+    const previous=JSON.stringify(guards.value)
+    await save()
+    if(record.value?.id!==id || dirty.value)return
+    if(previous!==JSON.stringify(guards.value) && (hasWarn.value || hasBlock.value)){
+      acknowledged.value=false
+      overrideOpen.value=false
+      override.value=''
+      ElMessage.warning('重算后安全提示有变化，请重新核对后确认')
+      return
+    }
+    if(!readyToConfirm.value)return
+  }
   const row=await action('confirm',()=>confirmPrescription(record.value.id,{
     executionMode:executionMode.value,deviceId:executionMode.value==='mqtt_device'?deviceId.value:undefined,
     acknowledgeWarnings:acknowledged.value,overrideBlockReason:hasBlock.value && overrideOpen.value ? override.value.trim() : undefined,
@@ -353,7 +390,7 @@ function copilotPrompt(){
     : '纯养分合计 '+number(totalNutrients.value)+' kg，钙 '+number(s.total_cao_kg)+' kg CaO'
   return '请审核花生变量'+(spray.value?'施药':'施肥')+'处方。地块：'+fieldName.value+'；生育期：'+(row.growthStage || '未记录')+
     '；'+amounts+'；预计节省 '+number(s.saving_pct)+'%；护栏：'+(guards.value.map(g=>'['+g.level+'] '+g.message).join('；') || '未记录')+
-    '。请逐项核对用量、作业窗口与防漂移风险，并列出下发前需现场确认的项目。'
+    '。请先给出可下发、需调整或暂缓的审核结论，再核对用量、天气窗口和漂移风险，列出具体修改、现场复核与后续处置步骤。演示数据仅供演练，保留全部安全限制。'
 }
 function reviewCopilot(){
   emit('copilot',{field:context.value?.field,fieldId:record.value.fieldId,prompt:copilotPrompt()})
@@ -406,7 +443,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
         <button v-if="writable && record && fieldId && activeTab==='studio'" type="button" class="bp-page-action" :disabled="!!busy" @click="duplicate"><CopyDocument />复制为新草稿</button>
         <button v-if="writable && fieldId && activeTab==='studio'" type="button" class="bp-page-action is-primary" :disabled="!fieldChoices.length" @click="openCreator()"><Plus />新建处方图</button>
         <button v-if="activeTab==='irrigation' && fieldId" type="button" class="bp-page-action is-quiet" @click="irrigationCopilot"><MagicStick aria-hidden="true" />AI 水肥建议</button>
-        <button v-if="writable && activeTab==='irrigation' && fieldId" type="button" class="bp-page-action is-primary" @click="irrigationPanel?.openRegister()"><Plus aria-hidden="true" />登记水肥控制器</button>
+        <button v-if="writable && activeTab==='irrigation' && fieldId" type="button" class="bp-page-action is-quiet" @click="irrigationPanel?.openRegister()"><Plus aria-hidden="true" />登记水肥控制器</button>
       </div>
     </header>
     <div class="ps-workbench-nav">
@@ -436,35 +473,20 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
           </div>
         </div>
         <template v-else>
-          <div class="ps-card ps-summary-strip" aria-label="处方摘要">
-            <div>
-              <span>全田总用量</span>
-              <strong v-if="spray">{{ doseText(summary.total_dose) }}</strong>
-              <strong v-else>{{ number(totalNutrients,2) }} kg 纯养分</strong>
-              <small v-if="spray">兑水 {{ number(summary.total_water_l,2) }} L · 约 {{ number(summary.tank_count,0) }} 箱／架次</small>
-              <small v-else>覆盖 {{ number(summary.total_area_mu,2) }} 亩</small>
-            </div>
-            <div :class="{ 'has-savings': hasSavings }">
-              <template v-if="hasSavings">
-                <strong>{{ spray ? '减药' : '节肥' }} {{ number(summary.saving_pct) }}%</strong>
-                <small v-if="summary.estimated_saving_yuan>0">· 约省 ¥{{ number(summary.estimated_saving_yuan,0) }}</small>
-              </template>
-              <template v-else>
-                <strong>{{ activeGroups.length<=1 ? '均匀方案' : '暂无节本' }}</strong>
-                <small v-if="!record.flightId">关联无人机巡田 NDVI 后可自动变量节本</small>
-              </template>
-            </div>
+          <div class="ps-card ps-summary-strip" aria-label="处方上下文">
+            <h2>{{ record.title || '处方 #'+record.id }}</h2>
             <div class="ps-summary-status">
-              <span class="ps-status" :data-status="record.status">{{ statuses[record.status] }}</span>
+              <span class="ps-type-tag">{{ spray?'变量施药':'变量施肥' }}</span>
+              <span class="ps-status" :data-status="record.status">{{ statuses[record.status] || record.status }}</span>
               <small class="ps-safety" :data-level="safety[0]">{{ safety[1] }}</small>
             </div>
-          <el-select v-if="historyOptions.length" class="botanical-select ps-history-picker" :model-value="currentId" aria-label="历史处方" placeholder="历史处方" filterable :loading="listBusy" @change="selectRecord">
-            <el-option v-for="row in historyOptions" :key="row.id" :value="row.id" :label="historyLabel(row)">
-              <span class="ps-history-option"><span class="ps-status-dot" :data-status="row.status"></span><span>{{ historyLabel(row) }}</span>
-                <small class="ps-type-tag">{{ row.mapType==='spray'?'施药':'施肥' }}</small><small>{{ statuses[row.status] }}</small></span>
-            </el-option>
-            <template v-if="list.length<listTotal" #footer><el-button text :loading="listBusy" @click="loadMore">载入更多历史处方</el-button></template>
-          </el-select>
+            <el-select v-if="historyOptions.length" class="botanical-select ps-history-picker" :model-value="currentId" aria-label="历史处方" placeholder="历史处方" filterable :loading="listBusy" @change="selectRecord">
+              <el-option v-for="row in historyOptions" :key="row.id" :value="row.id" :label="historyLabel(row)">
+                <span class="ps-history-option"><span class="ps-status-dot" :data-status="row.status"></span><span>{{ historyLabel(row) }}</span>
+                  <small class="ps-type-tag">{{ row.mapType==='spray'?'施药':'施肥' }}</small><small>{{ statuses[row.status] }}</small></span>
+              </el-option>
+              <template v-if="list.length<listTotal" #footer><el-button text :loading="listBusy" @click="loadMore">载入更多历史处方</el-button></template>
+            </el-select>
           </div>
           <div class="ps-studio-grid">
             <PrescriptionMapCanvas :key="record.id" :record="record" :zones="zones" :context="context" :editable="editable" :dirty="dirty"
@@ -472,7 +494,6 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                 @select="selectZone" @paint="paint" @brush-start="firstBrush=true" @boundary="boundary" @multiply="multiply"
                 @undo="undo" @reset="reset" @save="save" @highlight="highlighted=$event" />
             <aside class="ps-card ps-decision" aria-label="处方决策工作栏">
-              <div class="ps-decision-title"><h2>{{ record.title || '处方 #'+record.id }}</h2><span class="ps-type-tag">{{ spray?'变量施药':'变量施肥' }}</span></div>
               <Transition name="ps-fade">
                 <section v-if="editable && selectedZone" class="ps-zone-editor" aria-label="分区用量微调">
                   <header>
@@ -500,15 +521,48 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
               </div>
               <Transition name="ps-fade" mode="out-in">
                 <section v-if="decision==='formula'" key="formula" class="ps-decision-body">
-                  <div v-if="blockers.length" class="ps-guard" data-level="block" role="alert">
-                    <Warning aria-hidden="true" />
-                    <div><strong>存在阻断</strong><ul><li v-for="(guard,i) in blockers" :key="i">
-                      {{ guard.message }}
-                      <small v-if="guard.rotationAlternatives?.length">备选轮换药剂：{{ guard.rotationAlternatives.map(a=>a.name).join('、') }}</small>
-                    </li></ul></div>
-                  </div>
-                  <div class="ps-mix-card">
-                    <h3>{{ spray?'配药与兑水':'每田配肥清单' }}</h3>
+                  <section class="ps-effect-hero" :class="{ 'is-blocked': hasBlock }" aria-labelledby="ps-effect-title">
+                    <h3 id="ps-effect-title">成效与安全结论</h3>
+                    <div v-if="hasSavings" class="ps-effect-savings">
+                      <strong>{{ spray ? '减药' : '节肥' }} <b>{{ number(summary.saving_pct) }}%</b></strong>
+                      <span v-if="summary.estimated_saving_yuan>0">约省 ¥{{ number(summary.estimated_saving_yuan,0) }}</span>
+                    </div>
+                    <template v-else>
+                      <strong class="ps-effect-uniform">{{ activeGroups.length<=1 ? '均匀处方' : '暂无变量节本' }} · 覆盖 {{ number(summary.total_area_mu ?? zonedArea,2) }} 亩</strong>
+                      <p v-if="activeGroups.length<=1 && !record.flightId" class="ps-muted">关联无人机巡田 NDVI 后可自动变量节本</p>
+                    </template>
+                    <div v-if="hasBlock" class="ps-guard" data-level="block" role="alert">
+                      <Warning aria-hidden="true" />
+                      <div><strong>存在阻断</strong><ul><li v-for="(guard,i) in blockers" :key="i">
+                        {{ guard.message }}
+                        <small v-if="guard.rotationAlternatives?.length">备选轮换药剂：{{ guard.rotationAlternatives.map(a=>a.name).join('、') }}</small>
+                      </li></ul></div>
+                    </div>
+                    <p v-else-if="!hasWarn" class="ps-safety" data-level="ok">安全通过</p>
+                    <details v-if="reminders.length" class="ps-details ps-reminders" :data-level="hasWarn ? 'warn' : undefined">
+                      <summary>{{ reminders.length }} 条农艺提醒{{ hasRotation ? '（含轮换建议）' : '' }}</summary>
+                      <ul><li v-for="(guard,i) in reminders" :key="i">
+                        <strong>{{ guard.level==='warn' ? '注意' : '通过' }}</strong> · {{ guard.message }}
+                        <small v-if="guard.rotationAlternatives?.length">备选轮换药剂：{{ guard.rotationAlternatives.map(a=>a.name).join('、') }}</small>
+                      </li></ul>
+                    </details>
+                  </section>
+                  <section v-if="areaMix.length" class="ps-area-mix" aria-labelledby="ps-area-title">
+                    <h3 id="ps-area-title">分区面积占比</h3>
+                    <div class="ps-area-track" role="group" aria-label="按面积占比高亮地图档位">
+                      <button v-for="g in areaMix" :key="g.level" type="button" :aria-pressed="highlighted===g.level"
+                        :aria-label="`${g.label} ${number(g.share,1)}%`" :title="`${g.label} · ${number(g.area,2)} 亩`"
+                        :style="{ flexBasis:g.share+'%', '--zone-color':g.color }" @click="toggleLevel(g.level)"></button>
+                    </div>
+                    <div class="ps-area-legend" role="group" aria-label="按档位高亮地图">
+                      <button v-for="g in areaMix" :key="g.level" type="button" :aria-pressed="highlighted===g.level" @click="toggleLevel(g.level)">
+                        <i :style="{background:g.color}" aria-hidden="true"></i>
+                        {{ g.label }} <strong>{{ number(g.share,1) }}%</strong><small>{{ number(g.area,2) }} 亩</small>
+                      </button>
+                    </div>
+                  </section>
+                  <section class="ps-mix-card" aria-labelledby="ps-mix-title">
+                    <h3 id="ps-mix-title">{{ spray?'配药与兑水':'每田配肥清单' }}</h3>
                     <template v-if="spray">
                       <p v-if="record.chemicalName"><strong>{{ record.chemicalName }}</strong></p>
                       <dl><div><dt>总药量</dt><dd>{{ doseText(summary.total_dose) }}</dd></div>
@@ -519,38 +573,34 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                     <dl v-else><div v-for="p in (summary.commercial_fertilizers ?? []).filter(item => item.total_kg > 0)" :key="p.name"><dt>{{ p.name }}</dt>
                       <dd>{{ number(p.total_kg,2) }} kg · {{ p.reference_bags }} 袋</dd></div></dl>
                     <p v-if="dirty" class="ps-muted">编辑预览 · 保存后以空间引擎重算为准</p>
-                  </div>
-                  <details v-if="reminders.length" class="ps-details ps-reminders">
-                    <summary>{{ blockers.length ? '另有 ' : '' }}{{ reminders.length }} 条农艺与{{ spray ? '用药' : '施肥' }}提醒{{ hasRotation ? '（含轮换建议）' : '' }}</summary>
-                    <ul><li v-for="(guard,i) in reminders" :key="i">
-                      <strong>{{ guard.level==='warn' ? '注意' : '通过' }}</strong> · {{ guard.message }}
-                      <small v-if="guard.rotationAlternatives?.length">备选轮换药剂：{{ guard.rotationAlternatives.map(a=>a.name).join('、') }}</small>
-                    </li></ul>
-                  </details>
-                  <div class="ps-table-scroll">
-                    <p class="ps-load-unit">{{ spray ? `亩药量（${summary.dose_unit || 'mL/亩'}）· 亩兑水（L/亩）` : '各档位均值单位：kg/亩（纯养分）' }}</p>
-                    <table class="ps-table ps-load-table">
-                      <thead>
-                        <tr>
-                          <th>档位</th>
-                          <th>面积（亩）</th>
-                          <template v-if="spray"><th>亩药量</th><th>亩兑水</th></template>
-                          <template v-else><th>氮 N</th><th>磷 P₂O₅</th><th>钾 K₂O</th><th>钙 CaO</th></template>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="g in activeGroups" :key="g.level" :class="{chosen:highlighted===g.level}">
-                          <td><button type="button" class="ps-text-button" :aria-pressed="highlighted===g.level" @click="toggleLevel(g.level)"><i :style="{background:colors[levels.indexOf(g.level)]}"></i>{{ levelNames[record.mapType][g.level] }}</button></td>
-                          <td :class="{'is-zero':!g.area}">{{ number(g.area,2) }}</td>
-                          <td v-for="[key] in rateFields[record.mapType]" :key="key" :class="{'is-zero':!groupRate(g,key)}">
-                            {{ groupRate(g,key) ? number(groupRate(g,key),2) : '—' }}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                  <small v-if="inactiveGroupCount" class="ps-muted">其余 {{ inactiveGroupCount }} 个档位当前面积为 0</small>
-                  <details v-if="summary.dataQualityNotes?.length" class="ps-details"><summary>数据质量</summary><p v-for="n in summary.dataQualityNotes" :key="n">{{ n }}</p></details>
+                    <details class="ps-details ps-load-details">
+                      <summary>查看各档位用量明细表（{{ activeGroups.length }} 个档位）</summary>
+                      <div class="ps-table-scroll">
+                        <p class="ps-load-unit">{{ spray ? `亩药量（${summary.dose_unit || 'mL/亩'}）· 亩兑水（L/亩）` : '各档位均值单位：kg/亩（纯养分）' }}</p>
+                        <table class="ps-table ps-load-table">
+                          <thead>
+                            <tr>
+                              <th scope="col">档位</th>
+                              <th scope="col">面积（亩）</th>
+                              <template v-if="spray"><th scope="col">亩药量</th><th scope="col">亩兑水</th></template>
+                              <template v-else><th scope="col">氮 N</th><th scope="col">磷 P₂O₅</th><th scope="col">钾 K₂O</th><th scope="col">钙 CaO</th></template>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr v-for="g in areaMix" :key="g.level" :class="{chosen:highlighted===g.level}">
+                              <td><button type="button" class="ps-text-button" :aria-pressed="highlighted===g.level" @click="toggleLevel(g.level)"><i :style="{background:g.color}" aria-hidden="true"></i>{{ g.label }}</button></td>
+                              <td>{{ number(g.area,2) }}</td>
+                              <td v-for="[key] in rateFields[record.mapType]" :key="key" :class="{'is-zero':!groupRate(g,key)}">
+                                {{ groupRate(g,key) ? number(groupRate(g,key),2) : '—' }}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <p v-if="inactiveGroupCount" class="ps-muted">其余 {{ inactiveGroupCount }} 个档位当前面积为 0</p>
+                    </details>
+                    <details v-if="summary.dataQualityNotes?.length" class="ps-details"><summary>数据质量</summary><p v-for="n in summary.dataQualityNotes" :key="n">{{ n }}</p></details>
+                  </section>
                 </section>
                 <section v-else key="execute" class="ps-decision-body">
                   <div v-if="showExecutionProgress" class="ps-execution-progress">
@@ -569,6 +619,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                     <button v-for="[id,label,hint,icon] in modes" :key="id" type="button" :disabled="!!busy" :aria-pressed="executionMode===id"
                             @click="executionMode=id"><component :is="icon" /><span><strong>{{ label }}</strong><small>{{ hint }}</small></span></button>
                   </div>
+                  <p v-if="editable && !hasOnlineDevice && !spray" class="ps-muted">暂无在线撒施机，建议转入水肥一体机执行，也可离线导出。</p>
                   <template v-if="executionMode==='mqtt_device'">
                     <label v-if="editable && hasOnlineDevice" class="ps-control-label">地块执行设备
                       <el-select v-model="deviceId" aria-label="地块执行设备" placeholder="选择在线设备">
@@ -578,6 +629,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                       </el-select>
                     </label>
                     <div v-else-if="editable" class="ps-device-help">
+                      <el-button type="primary" :loading="busy==='demo'" :disabled="!!busy" @click="createDemoDevice">一键创建模拟作业农机</el-button>
                       <span class="ps-muted">暂无匹配的在线农机</span>
                       <a class="ps-text-button" href="#/patrol/devices">去接入农机设备 <ArrowRight aria-hidden="true" /></a>
                     </div>
@@ -596,22 +648,22 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                       </Transition>
                     </template>
                     <p v-if="hasBlock && !admin" class="ps-review">须由管理员复核和特批。</p>
-                    <p v-if="dirty" class="ps-review">请先保存分区修改，再审核执行。</p>
+                    <p v-if="dirty" class="ps-review">确认时自动保存并重算，风险变化时需重新核对。</p>
                   </div>
                   <div class="ps-output-actions">
                     <el-button v-if="editable" type="primary" :loading="busy==='confirm'" :disabled="!readyToConfirm || !!busy" @click="confirm">
-                      {{ executionMode==='mqtt_device' ? '审核并下发' : '确认并锁定处方' }}
+                      {{ executionMode==='mqtt_device' ? (dirty ? '保存修改并审核下发' : '审核并下发') : (dirty ? '保存并确认锁定' : '确认并锁定处方') }}
                     </el-button>
-                    <template v-if="executionMode==='mqtt_device'">
+                    <template v-if="executionMode!=='manual_record'">
                       <el-button v-if="writable && !spray && ['draft','confirmed','executed'].includes(record.status)" plain :icon="Connection" :disabled="!!busy" @click="sendToIrrigation">转入水肥一体机执行</el-button>
                     </template>
-                    <el-dropdown v-else-if="executionMode==='offline_export'" trigger="click" :disabled="!!busy || dirty || (editable && hasBlock)" @command="download">
+                    <el-dropdown v-if="executionMode==='offline_export'" trigger="click" :disabled="!!busy || dirty || (editable && hasBlock)" @command="download">
                       <el-button :icon="Download" :disabled="!!busy || dirty || (editable && hasBlock)">下载农机处方文件 <ArrowDown aria-hidden="true" /></el-button>
                       <template #dropdown>
                         <el-dropdown-menu><el-dropdown-item command="shapefile">Shapefile ZIP</el-dropdown-item><el-dropdown-item command="geojson">GeoJSON</el-dropdown-item></el-dropdown-menu>
                       </template>
                     </el-dropdown>
-                    <el-button v-else :icon="Printer" :disabled="!!busy || dirty" @click="openPrint">打印 A4 施工单</el-button>
+                    <el-button v-else-if="executionMode==='manual_record'" :icon="Printer" :disabled="!!busy || dirty" @click="openPrint">打印 A4 施工单</el-button>
                     <el-button v-if="canCompleteManually && executionMode!=='mqtt_device'" type="primary" @click="openComplete">标记完工并写入农事台账</el-button>
                   </div>
                   <a v-if="record.status==='executed' && spray" class="ps-text-button" :href="reviewLink">7 天后复查防效 <ArrowRight /></a>

@@ -20,6 +20,11 @@ const strategy = computed(() => ({
   花针期: '控氮补钙、增钾补磷', 结荚期: '控氮补钙、增钾补磷', 饱果期: '停氮补磷钾，防早衰',
   收获期: '收获期停止施肥', '已收获/休耕': '已收获或休耕，停止作业',
 })[form.growthStage] || '平衡氮磷钾，促根壮苗')
+const includeSimulated = ref(false)
+const targets = computed(() => ctx.value?.pest.hotspots.filter(p => p.pestCode === form.targetPestCode) || [])
+const hasReal = computed(() => targets.value.some(p => !p.simulated))
+const demoAvailable = computed(() => form.mapType === 'spray' && targets.value.length > 0 && !hasReal.value)
+watch(() => [form.mapType, form.targetPestCode, form.fieldId], () => { includeSimulated.value = false }, { flush:'sync' })
 const recommended = computed(() => ctx.value?.pest?.recommended)
 const counts = computed(() => Object.values(ctx.value?.pest?.counts || {}).reduce((a,b) => a+b, 0))
 
@@ -44,6 +49,7 @@ watch([() => props.modelValue, () => form.fieldId, () => scenarios.revision], as
     const reuse = Number(props.initial?.fieldId) === Number(id)
     form.flightId = (reuse && props.initial?.flightId) || result.flights[0]?.id
     form.targetPestCode = (reuse && props.initial?.targetPestCode) || result.pest.recommended?.code || 'leaf_spot'
+    includeSimulated.value = reuse && demoAvailable.value && [true,1,'1'].includes(props.initial?.includeSimulated)
     form.chemicalName = ''
   } catch (cause) {
     if (!controller.signal.aborted) error.value = await errorMessage(cause)
@@ -57,14 +63,15 @@ async function submit() {
   saving.value = true
   try {
     const spray = form.mapType === 'spray'
-    const hasTargetHotspots = ctx.value.pest.hotspots.some(point=>!point.simulated && point.pestCode===form.targetPestCode)
+    const includeSimulatedHotspots = demoAvailable.value && includeSimulated.value
+    const hasTargetHotspots = hasReal.value || includeSimulatedHotspots
     const sourceMode = spray
       ? (hasTargetHotspots ? 'pest_hotspot' : 'template_manual')
       : (form.flightId ? 'ndvi_soil' : 'template_manual')
     const record = await createPrescription({
       fieldId: form.fieldId, flightId: form.flightId, mapType: form.mapType, growthStage: form.growthStage,
       title: form.title.trim() || (ctx.value.field.name + ' · ' + (spray ? '变量施药' : '变量施肥')),
-      sourceMode, gridSizeM: form.gridSizeM, applicatorMode: form.applicatorMode,
+      sourceMode, includeSimulatedHotspots, gridSizeM: form.gridSizeM, applicatorMode: form.applicatorMode,
       targetYieldKgMu: spray ? undefined : form.targetYieldKgMu, targetPestCode: spray ? form.targetPestCode : undefined,
       chemicalName: spray ? form.chemicalName.trim() || undefined : undefined,
       waterVolumeLPerMu: spray ? form.waterVolumeLPerMu ?? undefined : undefined,
@@ -111,6 +118,9 @@ async function submit() {
         </el-select>
       </label>
       <p v-if="ctx && form.mapType==='spray' && !counts" class="ps-muted">当前无近期病虫害记录，请核对防治对象。无热点时将生成均匀参考模板。</p>
+      <label v-if="demoAvailable" class="ps-check">
+        <input v-model="includeSimulated" type="checkbox">包含演示样本病虫落点（生成演练差异化变量图）
+      </label>
       <details v-if="ctx" class="ps-details">
         <summary>进阶参数</summary>
         <div class="ps-form-grid">
