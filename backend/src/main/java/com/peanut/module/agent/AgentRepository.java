@@ -99,7 +99,7 @@ class AgentRepository {
                     CAST(:sources AS jsonb),:answer,:provider,:model,:latency,CAST(:spatial AS jsonb),CAST(:fleet AS jsonb)) RETURNING id
                 """).param("id",session.id()).param("field",session.fieldId()).param("scenario",scenario)
                 .param("message",chat.message()).param("intent",intent).param("mode",session.strategyMode().name())
-                .param("trace",encode(trace)).param("whatIf",encode(whatIf)).param("sources",done.required("sources").toString())
+                .param("trace",encode(trace)).param("whatIf",whatIf==null?null:encode(whatIf)).param("sources",done.required("sources").toString())
                 .param("answer",done.required("answer").textValue()).param("provider",done.required("provider").textValue())
                 .param("model",done.required("model").textValue()).param("latency",latency)
                 .param("fleet",done.has("fleetPlan")?done.get("fleetPlan").toString():null)
@@ -109,7 +109,13 @@ class AgentRepository {
         for (var card:cards) {
             insertAction(turn,scenario,card);
             // 同一方案的配套处方和主任务共享止损预测，仅归给主动作。
-            if (card.status().equals("PENDING") && saved.isNumber() && !"OBSERVE".equals(recommended.path("action").textValue())) {
+            boolean matches=switch (recommended.path("action").asText()) {
+                case "IRRIGATION_AND_CALCIUM" -> "IRRIGATION_TASK".equals(card.actionType());
+                case "SPRAY_AND_GROWTH_CONTROL" -> "PRESCRIPTION_DRAFT".equals(card.actionType())
+                        && "spray".equals(card.proposedPayload().path("mapType").asText());
+                default -> false;
+            };
+            if (matches && card.fieldId()==session.fieldId() && card.status().equals("PENDING") && saved.isNumber()) {
                 db.sql("UPDATE agent_action_audit SET expected_gain_yuan_per_mu=:gain WHERE id=:id")
                         .param("gain",saved.decimalValue()).param("id",card.id()).update();
                 saved=com.fasterxml.jackson.databind.node.NullNode.instance;

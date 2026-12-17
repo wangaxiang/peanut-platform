@@ -7,7 +7,7 @@ import { tableTime } from '../composables/tableTime'
 import { useScenarioStore } from '../stores/scenario'
 import FieldEconomicsPanel from './FieldEconomicsPanel.vue'
 const props = defineProps({ fieldId:Number, fieldChoices:{type:Array,default:()=>[]}, canCreate:Boolean, writable:Boolean })
-const emit = defineEmits(['open','start'])
+const emit = defineEmits(['open','start','copilot'])
 const type = ref(''), days = ref(180), revision = ref(0)
 const view = ref('overview')
 const scenarios = useScenarioStore()
@@ -35,12 +35,26 @@ function openEvent(row) {
   eventRow.value = row
   eventOpen.value = true
 }
+function refreshAgentContext(action) {
+  if (['IRRIGATION_TASK','PRESCRIPTION_DRAFT','FARM_EVENT_BATCH'].includes(action?.actionType)) revision.value++
+}
+defineExpose({refreshAgentContext})
+
+function reviewBenefits() {
+  const totals = props.fieldId && activity.value
+  const context = totals ? ' 本地块台账' + (hasSimulated.value ? '（含模拟数据）' : '') +
+    '显示完工处方 ' + totals.executedCount + ' 单，水肥作业 ' + totals.irrigationExecutedCount + ' 次。' : ''
+  emit('copilot',{fieldId:props.fieldId,sendNow:true,
+    prompt:'请复盘近' + days.value + '天的作业效益，测算继续观察和采取干预的产量、投入与净回报，区分实际记录和预测，缺少的数据请说明，不用建单。' + context})
+}
+
 watch([()=>props.fieldId,type,days,revision,()=>scenarios.revision],async ([fieldId,mapType,days,reload,scene],previous,cleanup)=>{
   const request=new AbortController()
   cleanup(()=>request.abort())
   error.value=''
-  ledger.value=null
-  if (fieldId!==previous?.[0] || days!==previous?.[2] || reload!==previous?.[3] || scene!==previous?.[4]) {
+  const scopeChanged=fieldId!==previous?.[0] || days!==previous?.[2] || scene!==previous?.[4]
+  if (scopeChanged || mapType!==previous?.[1]) ledger.value=null
+  if (scopeChanged) {
     activity.value=null
     hasSimulated.value=false
   }
@@ -83,6 +97,7 @@ const reviewLink = id => '#/pest?fieldId='+id
         <el-select v-model="days" class="botanical-select" aria-label="统计时段">
           <el-option :value="30" label="近 30 天" /><el-option :value="90" label="近 90 天" /><el-option :value="180" label="近 180 天" />
         </el-select>
+        <el-button type="primary" plain :disabled="loading" @click="reviewBenefits">让管家复盘效益</el-button>
         <el-button :icon="Refresh" :disabled="loading" @click="revision++">刷新</el-button>
       </div>
     </header>

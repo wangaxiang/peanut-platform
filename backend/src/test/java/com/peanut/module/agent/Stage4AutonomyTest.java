@@ -49,6 +49,10 @@ class Stage4AutonomyTest {
     private double probability=10;
     private double rainfall=0;
     private AgentAutonomyService service;
+    private final AgentProposals proposals=mock(AgentProposals.class);
+    private final FieldWeather weather=mock(FieldWeather.class);
+    private final com.peanut.module.patrol.PatrolService patrol=mock(com.peanut.module.patrol.PatrolService.class);
+    private final AgentMorningBrief briefs=mock(AgentMorningBrief.class);
 
     @BeforeEach
     void setup() {
@@ -58,15 +62,14 @@ class Stage4AutonomyTest {
         var agronomist=mock(AgronomistAgent.class);
         var economics=mock(EconomistAgent.class);
         var operations=mock(OperationsAgent.class);
-        var proposals=mock(AgentProposals.class);
-        var weather=mock(FieldWeather.class);
         var manager=mock(PlatformTransactionManager.class);
         when(manager.getTransaction(any())).thenAnswer(i->mock(TransactionStatus.class));
         service=new AgentAutonomyService(store,repo,json,fields,yields,scout,agronomist,economics,operations,
                 proposals,actions,memories,scenarios,weather,mock(AgentAutonomyNotifier.class),
-                new TransactionTemplate(manager),Clock.fixed(Instant.parse("2026-07-15T00:00:00Z"),ZoneOffset.UTC));
+                new TransactionTemplate(manager),Clock.fixed(Instant.parse("2026-07-15T00:00:00Z"),ZoneOffset.UTC),patrol,briefs);
 
         var field=mock(FieldVO.class);
+        when(field.name()).thenReturn("东田");
         when(field.id()).thenReturn(FIELD);
         when(field.currentGrowthStage()).thenReturn("花针期");
         when(field.areaMu()).thenReturn(BigDecimal.TEN);
@@ -126,14 +129,15 @@ class Stage4AutonomyTest {
         mode(AgentAutonomyService.Mode.SEMI_AUTO);
         var checked=new CountDownLatch(2);
         var checkedBefore=new AtomicBoolean();
-        when(store.hasRun(eq(FIELD),eq("live"),eq("EVENT_RESPONSE"),any())).thenAnswer(i->{
-            assertThat(i.<java.time.OffsetDateTime>getArgument(3).toInstant())
+        when(store.alert(FIELD,100)).thenReturn(AgentAutonomyStore.Alert.INACTIVE);
+        when(store.recentlyHandled(any(),any())).thenAnswer(i->{
+            assertThat(i.<java.time.OffsetDateTime>getArgument(1).toInstant())
                     .isEqualTo(Instant.parse("2026-07-14T22:00:00Z"));
             checked.countDown();
             return checkedBefore.getAndSet(true);
         });
         service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.IOT_ALERT,100));
-        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.NDVI_READY,101));
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.IOT_ALERT,100));
         assertThat(checked.await(3,TimeUnit.SECONDS)).isTrue();
         assertThat(logs).extracting(run->run.path("runType").asText()).containsExactly("EVENT_RESPONSE");
         verify(scenarios,times(2)).live(any());
@@ -299,6 +303,134 @@ class Stage4AutonomyTest {
         mvc.perform(post("/api/agent/autonomy/simulate-day").requestAttr(key,viewer)).andExpect(status().isForbidden());
         mvc.perform(post("/api/agent/actions/batch-approve").requestAttr(key,viewer).contentType("application/json")
                 .content("{\"actionIds\":[9]}")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void ndviThresholdAndPestSignalsDoNotSuppressEachOther() {
+        mode(AgentAutonomyService.Mode.SEMI_AUTO);
+        when(store.latestStress(FIELD,1)).thenReturn(new BigDecimal("14.99"));
+        when(store.latestStress(FIELD,2)).thenReturn(new BigDecimal("15.0"));
+        when(store.pestName(FIELD,3)).thenReturn("叶斑病");
+        when(weather.sprayWindow(FIELD)).thenReturn(new FieldWeather.SprayWindow("potential",5d,0d,0d,List.of()));
+        var fertilizer=new AgentProposals.Card(11,FIELD,"PRESCRIPTION_DRAFT","L2","PENDING",null,json.createObjectNode());
+        var spray=new AgentProposals.Card(12,FIELD,"PRESCRIPTION_DRAFT","L2","PENDING",null,json.createObjectNode());
+        when(proposals.draft(any(),eq(false),isNull(),anyString())).thenReturn(fertilizer);
+        when(proposals.draft(any(),eq(true),eq("leaf_spot"),anyString())).thenReturn(spray);
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.NDVI_READY,1));
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.NDVI_READY,2));
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.PEST_DETECTION,3));
+        verify(repo,timeout(3000)).insertAction(null,"live",spray);
+        verify(repo).insertAction(null,"live",fertilizer);
+        verify(proposals,times(1)).draft(any(),eq(false),isNull(),anyString());
+        verifyNoInteractions(actions);
+    }
+
+    @Test
+    void adverseWeatherDefersSpray() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.pestName(FIELD,3)).thenReturn("叶斑病");
+        when(weather.sprayWindow(FIELD)).thenReturn(new FieldWeather.SprayWindow("avoid",25d,90d,20d,List.of()));
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.PEST_DETECTION,3));
+        verify(store,timeout(3000)).record(eq(FIELD),eq("live"),any(),eq("EVENT_RESPONSE"),any(),anyString(),
+                contains("先别喷药"),any(),isNull());
+        verifyNoInteractions(actions,repo);
+    }
+
+    @Test
+    void dryAlertUsesGuardedWaterOnlyAndRechecksSource() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.alert(FIELD,7)).thenReturn(AgentAutonomyStore.Alert.DRY);
+        when(proposals.directIrrigation(any(),any(),eq("water_only"),any(),any(),eq(false),any(),any(),any()))
+                .thenReturn(List.of(new AgentProposals.Card(9,FIELD,"IRRIGATION_TASK","L3","PENDING",null,payload)));
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.IOT_ALERT,7));
+        verify(store,timeout(3000)).annotate(eq(1L),eq("AUTO_EXECUTED"),anyString(),anyString(),any());
+        verify(store,atLeast(2)).alert(FIELD,7);
+        verify(store).unacknowledgedWarning(FIELD,7);
+        verify(actions).approveAutomatic(eq(9L),eq(FIELD),any());
+    }
+
+    @Test
+    void unrelatedAlertNeverStartsWater() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.alert(FIELD,7)).thenReturn(AgentAutonomyStore.Alert.OTHER);
+        var card=new AgentProposals.Card(17,FIELD,"ALERT_RESOLVE","L2","PENDING",null,json.createObjectNode());
+        when(proposals.card(eq("ALERT_RESOLVE"),any(),isNull())).thenReturn(card);
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.IOT_ALERT,7));
+        verify(repo,timeout(3000)).insertAction(null,"live",card);
+        verifyNoInteractions(actions);
+    }
+
+    @Test
+    void staleImageryNeedsSafeWeatherAndAnOnlineDrone() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.needsFlight(eq(FIELD),any())).thenReturn(true);
+        when(weather.daily(eq(FIELD),anyString(),isNull())).thenReturn(new FieldWeather.Forecast(List.of(),List.of(),null,false,
+                new FieldWeather.FlightConditions(true,false,List.of()),null));
+        when(patrol.pickAvailableDroneId(FIELD)).thenReturn(Optional.of(123L));
+        var card=new AgentProposals.Card(17,FIELD,"PATROL_MISSION","L2","PENDING",null,json.createObjectNode());
+        when(proposals.patrolMission(any(),anyString(),anyString(),any(),eq(123L))).thenReturn(card);
+        when(store.duplicateDraft(eq(FIELD),eq(card),any())).thenReturn(false,true);
+        service.morning();
+        service.morning();
+        verify(repo,times(1)).insertAction(null,"live",card);
+        verify(patrol,never()).create(any());
+    }
+
+    @Test
+    void briefRejectsJargonAndCachesDailyFallback() {
+        var model=mock(com.peanut.module.knowledge.KnowledgeModelClient.class);
+        var overview=mock(FieldOverview.class);
+        var field=mock(FieldVO.class);
+        when(field.id()).thenReturn(FIELD);
+        when(field.name()).thenReturn("东田");
+        when(field.currentGrowthStage()).thenReturn("花针期");
+        var soil=mock(FieldOverview.Metrics.class);
+        when(soil.moistureSource()).thenReturn("real");
+        when(soil.relativeFcPct()).thenReturn(30d);
+        when(overview.metrics(List.of(FIELD))).thenReturn(List.of(soil));
+        when(model.morningBrief(anyString(),anyMap())).thenReturn(json.createObjectNode().put("briefing","ROI 很高。L2 作业。"));
+        var briefing=new AgentMorningBrief(overview,weather,model,store,Clock.systemUTC());
+        var first=briefing.read(field,"live",List.of());
+        assertThat(first).contains("东田","偏干").doesNotContain("ROI","L2","1+4");
+        assertThat(briefing.read(field,"live",List.of())).isEqualTo(first);
+        verify(model,times(1)).morningBrief(eq("东田"),anyMap());
+    }
+
+    @Test
+    void activeSafetyIntervalStopsEvenGoodSprayWindow() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.pestName(FIELD,3)).thenReturn("叶斑病");
+        when(weather.sprayWindow(FIELD)).thenReturn(new FieldWeather.SprayWindow("potential",3d,0d,0d,List.of()));
+        when(store.safetyInterval(FIELD)).thenReturn(true);
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.PEST_DETECTION,3));
+        verify(store,timeout(3000)).record(eq(FIELD),eq("live"),any(),eq("EVENT_RESPONSE"),eq("VETOED"),anyString(),
+                contains("安全间隔"),any(),isNull());
+        verifyNoInteractions(actions,repo);
+    }
+
+    @Test
+    void concurrentWarningStopsAutomaticResponseButKeepsDraft() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.alert(FIELD,7)).thenReturn(AgentAutonomyStore.Alert.DRY);
+        when(store.unacknowledgedWarning(FIELD,7)).thenReturn(true);
+        var water=new AgentProposals.Card(9,FIELD,"IRRIGATION_TASK","L3","PENDING",null,payload);
+        when(proposals.directIrrigation(any(),any(),eq("water_only"),any(),any(),eq(false),any(),any(),any()))
+                .thenReturn(List.of(water));
+        service.onSignal(new AgentAutonomyService.Signal(FIELD,AgentAutonomyService.EventKind.IOT_ALERT,7));
+        verify(store,timeout(3000)).annotate(eq(1L),eq("ACTION_STAGED"),anyString(),contains("告警"),any());
+        verify(repo).insertAction(null,"live",water);
+        verifyNoInteractions(actions);
+    }
+
+    @Test
+    void inboxReturnsOnlyVerifiedDailyCount() {
+        mode(AgentAutonomyService.Mode.GUARDED_AUTO);
+        when(store.counts(eq(FIELD),eq("live"),any())).thenReturn(java.util.Map.of("autoDoneToday",2L,"autoCompleted",5L));
+        when(briefs.read(any(),eq("live"),anyList())).thenReturn("今天偏湿。暂时不用浇水。");
+        var result=service.inbox(FIELD);
+        assertThat(result.autoDoneToday()).isEqualTo(2);
+        assertThat(result.morningBriefing()).contains("今天偏湿");
+        assertThat(result.summaryCounts()).containsEntry("autoCompleted",5L);
     }
 
     private void mode(AgentAutonomyService.Mode mode) {

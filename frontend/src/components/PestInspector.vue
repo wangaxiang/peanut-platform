@@ -199,7 +199,7 @@ watch(() => record.value?.id, () => {
             <span v-if="index>=boxes.length">疑似病灶</span>
             <span>{{ Number.isFinite(box.confidence) ? '置信度 ' + percent(box.confidence) : '专家标注' }}</span>
             <small v-if="Number.isFinite(box.areaMu)">{{ box.areaMu.toFixed(3) }} 亩</small>
-            <small v-if="detail.alerts && index<boxes.length">{{ alerts.has(box.name) ? '首次检出已触发预警' : '24h 内同地块同病害已静默去重' }}</small>
+            <span v-if="detail.alerts && index<boxes.length">{{ alerts.has(box.name) ? '已预警' : '已记录' }}</span>
           </button>
         </div>
       </section>

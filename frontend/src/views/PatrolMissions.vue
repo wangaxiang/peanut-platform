@@ -128,15 +128,23 @@ const flightWeather=ref(null)
 const weatherField=computed(()=>draft.value?form.fieldId:field.value?.id??selectedField.value)
 let request=0,mapRequest=0,weatherRequest=0,droneRequest=0,timer
 const path=task=>task?.routeGeojson?.features?.map(item=>item.geometry.coordinates.slice(0,2))??[]
-async function refresh() {
+function refreshAgentContext(action) {
+  if (action?.actionType==='PATROL_MISSION') return refresh(true)
+}
+defineExpose({ refreshAgentContext })
+async function refresh(both=false) {
   const current=++request
   try {
     const query={fieldId:filter.value,page:page.value-1,size:12}
-    const result=view.value==='tasks'?await getTasks(query):await getFlights({...query,ndviOnly:ndviOnly.value})
+    const tasksVisible=view.value==='tasks'
+    const [taskPage,flightPage]=await Promise.all([
+      tasksVisible || both===true ? getTasks(query) : null,
+      !tasksVisible || both===true ? getFlights({...query,ndviOnly:ndviOnly.value}) : null,
+    ])
     if(current!==request) return
-    if(view.value==='tasks') tasks.value=result.content
-    else flights.value=result.content
-    total.value=result.totalElements
+    if(taskPage) tasks.value=taskPage.content
+    if(flightPage) flights.value=flightPage.content
+    total.value=(tasksVisible?taskPage:flightPage).totalElements
   } catch(cause) { if(current===request) error.value=requestMessage(cause,'读取巡田工作台失败') }
 }
 async function setMapField(id) {

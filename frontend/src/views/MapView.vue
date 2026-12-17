@@ -331,8 +331,9 @@ watch([mapReady, () => spatial.priorityPins, () => fields.mapRows, drawing, fiel
       markers.push(new maplibregl.Marker({element,anchor:'bottom',offset:[0,-24]}).setLngLat([lng+x/(3*area),lat+y/(3*area)]).addTo(map))
     }
   })
-const layerNames = { ndvi:'长势', prescription:'处方', pest:'病虫害' }
+const layerNames = { devices:'设备', ndvi:'长势', prescription:'处方', pest:'病虫害' }
 function switchView(layer) {
+  if (layer === 'devices') deviceLayer.value = true
   theme.value = layer==='ndvi' ? 'ndvi' : 'standard'
   prescriptionLayer.value = layer==='prescription'
   pestLayer.value = layer==='pest'
@@ -354,7 +355,20 @@ watch([mapReady, () => spatial.spatialDirective, drawing, fieldForm], async ([re
     if (active) ElMessage.error(message(e,'无法定位地块'))
   }
 })
-defineExpose({ refreshAgentContext() { if (selected.value) loadEventPage(0) } })
+const fieldDetail = ref(null)
+const prescriptionRevision = ref(0), pestRevision = ref(0), deviceRevision = ref(0)
+function refreshAgentContext(actions = []) {
+  const kinds = new Set(actions.map(item => item.actionType))
+  if (kinds.has('PEST_REVIEW')) pestRevision.value++
+  if (kinds.has('ALERT_RESOLVE')) deviceRevision.value++
+  if (kinds.has('PRESCRIPTION_DRAFT')) prescriptionRevision.value++
+  refreshMetrics()
+  if (selected.value) {
+    fieldDetail.value?.refreshAgentContext()
+    loadEventPage(kinds.has('FARM_EVENT_BATCH') ? 0 : eventPage.value)
+  }
+}
+defineExpose({refreshAgentContext})
 const hover = ref(null)
 const hoverCard=ref(null)
 const unknownColor = '#aeb8b6'
@@ -674,8 +688,8 @@ watch([stageFilter,alertsOnly],()=>{
 watch(listTotal,total=>{
   if (isFiltered.value) page.value=Math.min(page.value,Math.max(0,Math.ceil(total/20)-1))
 })
-watch([mapReady, deviceLayer, drawing, fieldForm, () => selected.value?.id], loadDevices)
-watch([()=>selected.value?.id,prescriptionLayer],async ([field],_,cleanup)=>{
+watch([mapReady, deviceLayer, deviceRevision, drawing, fieldForm, () => selected.value?.id], loadDevices)
+watch([()=>selected.value?.id,prescriptionLayer,prescriptionRevision],async ([field],_,cleanup)=>{
   fieldPrescription.value=null
   prescriptionNotice.value=''
   if(!field)return
@@ -692,7 +706,7 @@ watch([()=>selected.value?.id,prescriptionLayer],async ([field],_,cleanup)=>{
   }
 },{immediate:true})
 watch([showPrescription,fieldPrescription],()=>zonesOverlay?.update(showPrescription.value?fieldPrescription.value:null))
-watch([mapReady, pestLayer, drawing, fieldForm, () => selected.value?.id], async () => {
+watch([mapReady, pestLayer, pestRevision, drawing, fieldForm, () => selected.value?.id], async () => {
   const version = ++pestRequest
   pestMarkers.forEach(marker => marker.remove())
   pestMarkers = []
@@ -707,7 +721,7 @@ watch([mapReady, pestLayer, drawing, fieldForm, () => selected.value?.id], async
     }
   }
 })
-const stopPestRiskLayers = watch([mapReady, pestLayer, spreadLayer, drawing, fieldForm, () => selected.value?.id], async (_, __, cleanup) => {
+const stopPestRiskLayers = watch([mapReady, pestLayer, pestRevision, spreadLayer, drawing, fieldForm, () => selected.value?.id], async (_, __, cleanup) => {
   spreadNotice.value = ''
   if (!mapReady.value || !pestLayer.value || drawing.value || fieldForm.value) return
   const request = new AbortController()
@@ -1329,7 +1343,7 @@ async function saveEvent(values) {
           <button type="button" @click="finishDrawing">{{ adjusting?'完成微调':'完成绘制' }}</button>
           <button type="button" @click="cancelDrawing">取消绘制</button>
         </div>
-        <FieldDetail @copilot="emit('copilot',$event)" :field="selected" :prescription="fieldPrescription" :events="events" :total="eventTotal" :page="eventPage"
+        <FieldDetail ref="fieldDetail" @copilot="emit('copilot',$event)" :field="selected" :prescription="fieldPrescription" :events="events" :total="eventTotal" :page="eventPage"
           :loading="eventsLoading" :error="eventLoadError" @close="closeDetails" @edit="editField"
           @add-event="openEventForm()" @edit-event="openEventForm" @delete-event="removeEvent" @delete="removeField"
           :can-write="canWrite" :can-delete="canDelete" @change-page="loadEventPage" />

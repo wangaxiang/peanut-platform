@@ -27,7 +27,8 @@ import org.springframework.web.server.ResponseStatusException;
 @Component
 public class KnowledgeModelClient {
     private final RestClient client;
-    private final RestClient plannerClient;
+    private final RestClient reactClient;
+    private final RestClient briefClient;
     private final ObjectMapper json;
     private final RestClient documentClient;
 
@@ -36,9 +37,12 @@ public class KnowledgeModelClient {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(Duration.ofSeconds(570));
         this.client = RestClient.builder().baseUrl(url).requestFactory(factory).build();
-        var plannerFactory = new JdkClientHttpRequestFactory(http);
-        plannerFactory.setReadTimeout(Duration.ofSeconds(18));
-        this.plannerClient = RestClient.builder().baseUrl(url).requestFactory(plannerFactory).build();
+        var reactFactory = new JdkClientHttpRequestFactory(http);
+        reactFactory.setReadTimeout(Duration.ofSeconds(30));
+        this.reactClient = RestClient.builder().baseUrl(url).requestFactory(reactFactory).build();
+        var briefFactory = new JdkClientHttpRequestFactory(http);
+        briefFactory.setReadTimeout(Duration.ofSeconds(10));
+        this.briefClient = RestClient.builder().baseUrl(url).requestFactory(briefFactory).build();
         this.json = json;
         var documentFactory = new JdkClientHttpRequestFactory(http);
         documentFactory.setReadTimeout(Duration.ofMinutes(40));
@@ -76,6 +80,10 @@ public class KnowledgeModelClient {
     }
 
     public SearchHits search(String question, String variety, String stage) {
+        return retrieve(question,variety,stage);
+    }
+
+    public SearchHits retrieve(String question, String variety, String stage) {
         return post("/retrieve", Map.of("question", question, "variety", variety, "growth_stage", stage),
                 SearchHits.class);
     }
@@ -137,6 +145,29 @@ public class KnowledgeModelClient {
         return valid(json.convertValue(done, ModelAnswer.class));
     }
 
+    public JsonNode reactStep(Map<String,Object> body) {
+        try {
+            var result=reactClient.post().uri("/agent/react-step").body(body).retrieve().body(JsonNode.class);
+            if (result!=null && result.hasNonNull("type")) return result;
+        } catch (RestClientException unavailable) {
+            // Let the orchestrator supply local evidence and stream the fallback.
+        }
+        return json.createObjectNode().put("type","fallback_local");
+    }
+
+    public JsonNode reactStream(Map<String,Object> body, java.util.function.BiConsumer<String,JsonNode> events) {
+        return streamEvents("/agent/react-stream",body,events);
+    }
+
+    public JsonNode morningBrief(String fieldName, Map<String,Object> summary) {
+        try {
+            return briefClient.post().uri("/agent/morning-brief")
+                    .body(Map.of("field_name",fieldName,"summary",summary)).retrieve().body(JsonNode.class);
+        } catch (RestClientException unavailable) {
+            return null;
+        }
+    }
+
     public JsonNode agentStatus() {
         try {
             var status=client.get().uri("/agent/llm-status").retrieve().body(JsonNode.class);
@@ -149,34 +180,12 @@ public class KnowledgeModelClient {
         }
     }
 
-    public JsonNode parseAgentIntent(Map<String,String> request) {
-        return post("/agent/parse-intent",request,JsonNode.class);
-    }
-
-    public JsonNode planAgentTurn(Map<String,Object> body) {
-        try {
-            var plan=plannerClient.post().uri("/agent/plan").body(body).retrieve().body(JsonNode.class);
-            if (plan!=null && plan.path("intent").isTextual() && !plan.get("intent").textValue().isBlank()) return plan;
-        } catch (RestClientException unavailable) {
-            // Older AI service images only expose parse-intent. The same fallback handles planner timeouts.
-        }
-        var legacy=new java.util.LinkedHashMap<String,String>();
-        for (String key:List.of("message","field_name","growth_stage")) {
-            if (body.get(key) instanceof String value) legacy.put(key,value);
-        }
-        return parseAgentIntent(legacy);
-    }
-
     public JsonNode parseWatchdog(Object request) {
         return post("/agent/parse-watchdog",request,JsonNode.class);
     }
 
     public JsonNode parseAgentEvents(Object request) {
         return post("/agent/parse-events",request,JsonNode.class);
-    }
-
-    public JsonNode synthesizeAgent(Object evidence, java.util.function.BiConsumer<String,JsonNode> events) {
-        return streamEvents("/agent/synthesize-stream",evidence,events);
     }
 
     private JsonNode streamEvents(String path,Object body,java.util.function.BiConsumer<String,JsonNode> events) {

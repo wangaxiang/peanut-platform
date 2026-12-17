@@ -34,7 +34,7 @@ class AgentAutonomyController {
     }
 
     @GetMapping("/autonomy/inbox")
-    ApiResult<AgentAutonomyService.Inbox> inbox(@RequestParam long fieldId,HttpServletRequest request) {
+    ApiResult<AgentAutonomyService.Inbox> inbox(@RequestParam @Positive long fieldId,HttpServletRequest request) {
         AuthHttp.requireField(request,fieldId,false);
         return ApiResult.ok(autonomy.inbox(fieldId));
     }

@@ -39,6 +39,7 @@ watch([fieldId, () => props.fieldChoices.length], ([id,count])=>{
 },{immediate:true})
 const currentId = computed(()=>activeTab.value==='studio' ? numeric('prescriptionId') : undefined)
 const fromPrescriptionId = computed(()=>numeric('fromPrescriptionId'))
+const ledgerPanel = ref(null)
 const irrigationPanel = ref(null)
 const createOpen=ref(false), printOpen=ref(false), completeOpen=ref(false)
 const createInitial=ref(null), context=shallowRef(null), record=shallowRef(null), zones=shallowRef(null)
@@ -404,9 +405,14 @@ function irrigationCopilot(){
   })
 }
 function refreshAgentContext(action) {
-  if (action.fieldId !== fieldId.value) return
-  if (action.actionType === 'IRRIGATION_TASK') irrigationPanel.value?.refreshTasks()
-  if (action.actionType === 'PRESCRIPTION_DRAFT') agentListRevision.value++
+  if (fieldId.value && action.fieldId !== fieldId.value) return
+  if (!['IRRIGATION_TASK','PRESCRIPTION_DRAFT','FARM_EVENT_BATCH'].includes(action.actionType)) return
+  ledgerPanel.value?.refreshAgentContext(action)
+  irrigationPanel.value?.refreshTasks()
+  if (action.actionType !== 'IRRIGATION_TASK') {
+    listPage.value=0
+    agentListRevision.value++
+  }
 }
 defineExpose({copilotPrompt,canChangeField:discard,refreshAgentContext})
 watch(()=>[record.value?.id,record.value?.fieldId,record.value?.status,record.value?.executionMode],([id,field,status,mode],_,cleanup)=>{
@@ -455,7 +461,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
     </div>
 
     <Transition name="ps-fade" mode="out-in">
-      <OperationsLedgerPanel v-if="activeTab==='ledger'" key="ledger" :field-id="fieldId" :field-choices="fieldChoices" :can-create="writable && fieldChoices.length>0" :writable="writable"
+      <OperationsLedgerPanel ref="ledgerPanel" @copilot="emit('copilot',$event)" v-if="activeTab==='ledger'" key="ledger" :field-id="fieldId" :field-choices="fieldChoices" :can-create="writable && fieldChoices.length>0" :writable="writable"
         @open="openFromLedger" @start="tab => { selectTab(tab); if (tab === 'studio' && fieldId) openCreator() }" />
       <IrrigationControlPanel v-else-if="activeTab==='irrigation'" ref="irrigationPanel" key="irrigation"
         :field-id="fieldId" :field-choices="fieldChoices" :from-prescription-id="fromPrescriptionId"
@@ -572,7 +578,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                     </template>
                     <dl v-else><div v-for="p in (summary.commercial_fertilizers ?? []).filter(item => item.total_kg > 0)" :key="p.name"><dt>{{ p.name }}</dt>
                       <dd>{{ number(p.total_kg,2) }} kg · {{ p.reference_bags }} 袋</dd></div></dl>
-                    <p v-if="dirty" class="ps-muted">编辑预览 · 保存后以空间引擎重算为准</p>
+                    <p v-if="dirty" class="ps-muted">预览中 · 保存后重算</p>
                     <details class="ps-details ps-load-details">
                       <summary>查看各档位用量明细表（{{ activeGroups.length }} 个档位）</summary>
                       <div class="ps-table-scroll">

@@ -155,9 +155,13 @@
 .dashboard-workbench .ops-reading:focus-visible { outline:2px solid var(--ops-green); outline-offset:2px; }
 .ops-reading-value { color:var(--ops-green); font-weight:720; font-size:clamp(1.1rem,1.75vw,1.55rem); font-variant-numeric:tabular-nums; line-height:1.15; }
 .ops-reading-value small { font-size:.75rem; font-weight:550; margin-inline-start:4px; }
-.ops-reading-meta { display:flex; align-items:center; flex-wrap:wrap; gap:4px; color:var(--ops-muted-color); font-size:.72rem; }
-.ops-reading-meta > span:first-child { min-width:0; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.ops-reading-meta .bp-simulation { font-size:.68rem; }
+.ops-env-heading,.ops-reading-name { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.ops-env-heading { margin-bottom:12px; }
+.ops-env-heading h2 { margin:0; flex:none; }
+.ops-env-heading > span { min-width:0; border-radius:16px; padding:4px 9px; background:var(--ops-wash); color:var(--ops-muted-color); font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.ops-reading-name { font-size:14px; font-weight:600; }
+.ops-metric-grid .ops-reading { gap:8px; padding:12px; }
+.ops-metric-grid .ops-reading-value { font-size:clamp(21px,1.8vw,26px); }
 .ops-freshness { flex:0 0 7px; height:7px; border-radius:50%; background:#879991; }
 .ops-freshness[data-freshness="fresh"] { background:light-dark(#218056,#74c89c); }
 .ops-freshness[data-freshness="stale"] { background:light-dark(#b66b20,#edba67); }

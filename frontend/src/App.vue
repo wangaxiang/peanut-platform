@@ -72,8 +72,10 @@ function runCommand() {
 function refreshAgentContext(action) {
   spatial.contextRevision++
   loadFieldChoices()
-  mapView.value?.refreshAgentContext()
-  if (action) activePage.value?.refreshAgentContext?.(action)
+  const actions = Array.isArray(action) ? action : [action]
+  const changes = new Map(actions.filter(Boolean).map(item => [item.fieldId + '/' + item.actionType, item]))
+  mapView.value?.refreshAgentContext([...changes.values()])
+  for (const change of changes.values()) activePage.value?.refreshAgentContext?.(change)
 }
 const copilotButton = ref(null)
 const iotAccessPanel = ref(null)
@@ -145,6 +147,16 @@ watch(() => scenarios.revision, () => {
     spatial.refreshWatchdogs()
   }
 })
+watch(() => spatial.spatialDirective, directive => {
+  const { flyToFieldId, switchLayer, focusReason } = directive ?? {}
+  if (!Number.isSafeInteger(flyToFieldId) || flyToFieldId <= 0 || !/定位|切换.*图层|地图|locate_on_map/i.test(focusReason ?? '')) return
+  if (location.hash.split('?')[0] !== '#/fields') {
+    const query = new URLSearchParams({ fieldId:String(flyToFieldId) })
+    if (switchLayer === 'devices') query.set('devices','1')
+    if (switchLayer === 'pest') query.set('pests','1')
+    location.hash = '#/fields?' + query
+  }
+}, { flush:'sync' })
 watch(() => spatial.watchdogOpen, open => {
   if (open && !scenarios.scenario) scenarios.load().catch(() => {})
 })
@@ -207,11 +219,21 @@ function openAgent({ field, fieldId, prompt, tab = 'expert' }) {
   spatial.pendingPrompt = prompt ? { message:prompt, fieldId } : null
   if (!drawer.value?.open) openCopilot()
 }
-function openPestCopilot({ field, fieldId, prompt }) {
+function openPageCopilot({ field, fieldId, prompt, sendNow }) {
   spatial.drawerTab = 'expert'
-  const id=field?.id??fieldId??null
-  copilotDraft.value = { text: prompt, fieldId:id, field:field??(id?{id,name:'地块 #'+id}:null) }
+  const id=field?.id ?? fieldId ?? (fieldChoices.value.length===1 ? fieldChoices.value[0].id : null)
+  if (sendNow && id) {
+    openAgent({ field:field ?? {id,name:'地块 #'+id}, fieldId:id, prompt })
+    return
+  }
+  copilotDraft.value = { text: prompt, sendNow, fieldId:id, field:field??(id?{id,name:'地块 #'+id}:null) }
   if (!drawer.value?.open) openCopilot()
+}
+function selectAgentField(id) {
+  const draft = copilotDraft.value
+  selectedField.value = id
+  copilotDraft.value = null
+  if (id && draft?.sendNow && !draft.fieldId) spatial.pendingPrompt = {fieldId:id, message:draft.text}
 }
 function openGlobalCopilot() {
   spatial.drawerTab = 'expert'
@@ -398,18 +420,18 @@ onBeforeUnmount(() => {
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
-        <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPestCopilot" />
+        <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPageCopilot" />
         <MapView v-else-if="current.component === MapView" ref="mapView" v-bind="fieldRoute" :dark="dark"
-                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPestCopilot" @consult="runCommand" @open-agent="openAgent" />
-        <component v-else-if="current.href === '#/knowledge'" :is="current.component"
+                 @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPageCopilot" @consult="runCommand" @open-agent="openAgent" />
+        <component v-else-if="current.href === '#/knowledge'" ref="activePage" :is="current.component" @copilot="openPageCopilot"
                    :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" @open-agent="openAgent" />
-        <component v-else-if="current.href === '#/knowledge/chunks'" :is="current.component" :route="hash" />
-        <component v-else-if="current.href === '#/pest'" :is="current.component" :route="hash"
-                   :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot" />
+        <component v-else-if="current.href === '#/knowledge/chunks'" ref="activePage" :is="current.component" :route="hash" @copilot="openPageCopilot" />
+        <component v-else-if="current.href === '#/pest'" ref="activePage" :is="current.component" :route="hash"
+                   :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPageCopilot" />
         <component v-else-if="current.href === '#/operations'" ref="activePage" :is="current.component" :route="hash"
-                   :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPestCopilot"
+                   :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPageCopilot"
                    @update:field-id="selectedField = $event ?? ''" />
-        <component v-else :is="current.component" />
+        <component v-else ref="activePage" :is="current.component" @copilot="openPageCopilot" />
         <SpatialCommandBar ref="command" :map-active="current.component===MapView" @submit="runCommand" />
         <Transition name="agent-fade">
           <button v-if="spatial.notifyWatchdog && !copilotOpen" class="watchdog-notice"
@@ -421,11 +443,11 @@ onBeforeUnmount(() => {
       @cancel.prevent="closeCopilot" @close="restoreFocus">
       <div class="bp-drawer-head">
         <div class="copilot-brand-icon"><ChatDotRound aria-hidden="true" /></div>
-        <div class="copilot-title"><h2 id="copilot-title">Agri-Agent</h2><p>1+4 花生多智能体协同 · 确定性农学与损益推演</p></div>
+        <div class="copilot-title"><h2 id="copilot-title">Agri-Agent</h2><p>花生田间智能管家</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Agri-Agent" autofocus @click="closeCopilot"><Close /></button>
       </div>
       <CopilotConversation :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft" @refresh="refreshAgentContext"
-        :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="copilotDraft = null; selectedField = $event" @close="closeCopilot" />
+        :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="selectAgentField" @close="closeCopilot" />
     </dialog>
   </div>
 </template>

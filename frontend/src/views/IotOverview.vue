@@ -42,7 +42,20 @@ function copilotPrompt() {
   return '请分析当前监测驾驶舱，指出需要现场核实的指标与告警，区分真实与模拟来源。\n'
     +'环境指标：'+(detail||'暂无')+'。\n最近告警：'+(alerts||'暂无')+'。'
 }
-defineExpose({copilotPrompt})
+const emit=defineEmits(['copilot'])
+function refreshAgentContext(action) {
+  if (['ALERT_RESOLVE','IRRIGATION_TASK','PATROL_MISSION'].includes(action?.actionType)) return refresh()
+}
+defineExpose({copilotPrompt,refreshAgentContext})
+
+const sourceName = metric => ({simulated:'模拟',scenario:'演练',real:'实测'}[metric.reading.source] || '')
+const metricHint = metric => [metric.deviceName,sourceName(metric),freshness[metric.freshness]].filter(Boolean).join(' · ')
+const sourceLabel = computed(()=>{
+  const rows=summary.value?.metrics ?? []
+  const devices=new Set(rows.map(row=>row.deviceId ?? row.deviceName))
+  const name=devices.size>1 ? '多台设备' : rows[0]?.deviceName?.split('·').at(-1).trim()
+  return [name,[...new Set(rows.map(sourceName).filter(Boolean))].join(' / ')].filter(Boolean).join(' · ')
+})
 const summaryError=ref(''), mapError=ref(''), typeError=ref('')
 const loading=ref(true), selected=ref(null), recentView=ref(null)
 const freshness={fresh:'数据新鲜',stale:'数据已过期',never:'从未上报'}
@@ -215,6 +228,7 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
     <header class="bp-page-bar">
       <div><h1>监测驾驶舱</h1><p>地块设备、环境读数与告警动态集中查看。</p></div>
       <div class="iot-actions">
+        <button type="button" class="bp-page-action is-quiet" :disabled="!summary || loading" @click="emit('copilot',{fieldId:filters.fieldId,prompt:copilotPrompt(),sendNow:true})">问田间管家</button>
         <a v-if="canEditIot" class="bp-page-action is-primary" :href="link('devices',{add:'1'})"><Connection />接入实机</a>
         <a v-if="isIotAdmin" class="bp-page-action is-simulation" :href="link('devices',{kit:'1'})"><MagicStick />开启模拟</a>
       </div>
@@ -297,11 +311,11 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
         </template>
       </section>
       <section class="monitor-panel ops-section">
-        <h2>关键环境指标</h2>
+        <div class="ops-env-heading"><h2>关键环境指标</h2><span v-if="sourceLabel" :title="sourceLabel">{{ sourceLabel }}</span></div>
         <ElSkeleton v-if="loading&&!summary" :rows="3" />
         <p v-else-if="!summary?.metrics.length" class="ops-muted environment-empty">{{ summary ? '当前筛选范围暂无环境指标上报。' : '环境指标暂不可用。' }}</p>
-        <a v-if="soilMetric" class="ops-reading ops-soil" :href="metricLink(soilMetric)" :data-tone="soil?.tone">
-          <span>土壤墒情</span>
+        <a v-if="soilMetric" class="ops-reading ops-soil" :title="metricHint(soilMetric)" :href="metricLink(soilMetric)" :data-tone="soil?.tone">
+          <span class="ops-reading-name">土壤墒情<i class="ops-freshness" :data-freshness="soilMetric.freshness" role="img" :aria-label="metricHint(soilMetric)"></i></span>
           <span class="ops-reading-value">
             <strong v-if="soil">{{ soil.percent }}<small>% FC</small></strong>
             <strong v-else>{{ displayValue(soilMetric.reading.value,soilCode) }}<small>{{ soilMetric.reading.unit }} VWC</small></strong>
@@ -312,21 +326,11 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
             <small>适宜区间 {{ soil.min }}–{{ soil.max }}% FC</small>
           </template>
           <small v-else>暂无可用的田间持水量或生育期，无法判断适宜区间。</small>
-          <span class="ops-reading-meta">
-            <span :title="soilMetric.deviceName">{{ soilMetric.deviceName }}</span>
-            <i class="ops-freshness" :data-freshness="soilMetric.freshness" :aria-label="freshness[soilMetric.freshness]" :title="freshness[soilMetric.freshness]" role="img"></i>
-            <SimulationBadge v-if="soilMetric.reading.source==='simulated'" />
-          </span>
         </a>
         <div v-if="otherMetrics.length" class="ops-metric-grid">
-          <a v-for="metric in otherMetrics" :key="metric.code" class="ops-reading" :href="metricLink(metric)">
-            <span>{{ plainMetrics[metric.code]??metric.label }}</span>
+          <a v-for="metric in otherMetrics" :key="metric.code" class="ops-reading" :title="metricHint(metric)" :href="metricLink(metric)">
+            <span class="ops-reading-name">{{ plainMetrics[metric.code]??metric.label }}<i class="ops-freshness" :data-freshness="metric.freshness" role="img" :aria-label="metricHint(metric)"></i></span>
             <strong class="ops-reading-value">{{ displayValue(metric.reading.value,metric.code) }}<small>{{ metric.reading.unit }}</small></strong>
-            <span class="ops-reading-meta">
-              <span :title="metric.deviceName">{{ metric.deviceName }}</span>
-              <i class="ops-freshness" :data-freshness="metric.freshness" :aria-label="freshness[metric.freshness]" :title="freshness[metric.freshness]" role="img"></i>
-              <SimulationBadge v-if="metric.reading.source==='simulated'" />
-            </span>
           </a>
         </div>
       </section>

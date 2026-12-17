@@ -765,7 +765,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
     <div v-if="!fieldId" class="ps-card irr-empty">
       <div class="irr-empty-icon"><Odometer aria-hidden="true" /></div>
       <h2>选择一个地块开启水肥一体控制</h2>
-      <p>实时查看土壤相对含水量（%FC）、远程启停分区电磁阀，并将变量施肥处方一键折算为三段式水肥滴灌作业。</p>
+      <p>查看墒情，安排灌溉和施肥。</p>
       <div v-if="fieldChoices.length" class="irr-field-pills">
         <el-button
           v-for="f in fieldChoices.slice(0, 8)"
@@ -1155,7 +1155,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                   <div class="irr-conc-track">
                     <i :style="{ transform: `scaleX(${Math.min(1, concentrationPct)})` }"></i>
                   </div>
-                  <small>按纯养分估算。商品水溶肥实际浓度约为 1.5–2.5 倍，请核对包装稀释倍数。</small>
+                  <small>商品肥浓度约为纯养分的 1.5–2.5 倍，请核对包装稀释倍数。</small>
                 </div>
 
                 <div v-if="solubleMix.items.length" class="irr-soluble-card">
@@ -1251,7 +1251,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
     <!-- Auto-Irrigation Policy Dialog -->
     <el-dialog v-if="writable" v-model="policyOpen" title="避灌保护设置" width="min(92vw, 600px)" align-center class="ps-dialog irr-policy-dialog">
       <form class="ps-drawer-body" @submit.prevent="savePolicy">
-        <p class="irr-policy-intro">此处用于配置低温/降雨避灌及控制器底线保护；日常无人巡检与小额自动滴灌请前往右上角 Agri-Agent「今日托管」统一管理。</p>
+        <p class="irr-policy-intro">设置低温、降雨避灌和设备保护。自动巡检和滴灌请到管家的「托管设置」。</p>
         <label class="ps-check" style="justify-content: space-between">
           <span>启用墒情低阈值自动补灌（仅采信 30 分钟内实测墒情）</span>
           <el-switch v-model="policyForm.autoIrrigationEnabled" />

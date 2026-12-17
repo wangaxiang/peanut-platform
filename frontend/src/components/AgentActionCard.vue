@@ -5,17 +5,19 @@ import { Delete, Warning } from '@element-plus/icons-vue'
 import { approveAgentAction, rejectAgentAction } from '../api/agent'
 import { decodeBlobError } from '../api/blobError'
 import { getReportPdf } from '../api/knowledge'
+import { getAlert } from '../api/iot'
+import { getPestDetail, severity } from '../api/pest'
 import { pestNames } from '../api/prescriptions'
 import { useAuthStore } from '../stores/auth'
 import { metrics, units, operators } from './watchdogLabels'
 import { memoryTypes } from './memoryTypes'
 
 const props = defineProps({ action:{ type:Object, required:true }, saved:Boolean, targetField:String, locked:Boolean })
-const emit = defineEmits(['updated','follow-up','busy'])
+const emit = defineEmits(['updated','follow-up','busy','edited'])
 const auth = useAuthStore()
-const titles = { IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线', WATCHDOG_CREATE:'启用主动哨兵', MEMORY_SAVE:'保存地块记忆', PATROL_MISSION:'无人机巡田任务', GROWTH_REPORT:'农情长势报告 (PDF)' }
-const links = { IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案', WATCHDOG_CREATE:'查看监测地块', MEMORY_SAVE:'查看地块档案', PATROL_MISSION:'前往无人机巡田', GROWTH_REPORT:'查看 / 下载 PDF' }
-const confirmLabels = { MEMORY_SAVE:'确认记住', WATCHDOG_CREATE:'确认启用哨兵', IRRIGATION_TASK:'审批并派发', PATROL_MISSION:'确认创建巡田', GROWTH_REPORT:'一键生成报告' }
+const titles = { ALERT_RESOLVE:'处置告警', PEST_REVIEW:'病虫害复核', IRRIGATION_TASK:'水肥任务', PRESCRIPTION_DRAFT:'变量处方草稿', FARM_EVENT_BATCH:'农事入账', VETOED_BLOCKED:'农艺安全红线', WATCHDOG_CREATE:'启用主动哨兵', MEMORY_SAVE:'保存地块记忆', PATROL_MISSION:'无人机巡田任务', GROWTH_REPORT:'农情长势报告 (PDF)' }
+const links = { ALERT_RESOLVE:'查看告警', PEST_REVIEW:'查看检出', IRRIGATION_TASK:'前往水肥控制', PRESCRIPTION_DRAFT:'前往处方工作室', FARM_EVENT_BATCH:'查看农事档案', WATCHDOG_CREATE:'查看监测地块', MEMORY_SAVE:'查看地块档案', PATROL_MISSION:'前往无人机巡田', GROWTH_REPORT:'查看 / 下载 PDF' }
+const confirmLabels = { MEMORY_SAVE:'确认写入', FARM_EVENT_BATCH:'确认写入' }
 const types = { SOW:'播种', FERTILIZE:'施肥', SPRAY:'施药', HARVEST:'采收', IRRIGATE:'灌溉', INSPECT:'巡田', CLEARING:'清田', DRAIN:'排涝', GROWTH_CONTROL:'控旺', FOLIAR_CALCIUM:'叶面补钙', MULCH_WEED:'覆膜除草', DRYING:'晾晒' }
 const writable = computed(() => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
 const pending = computed(() => props.action.status === 'PENDING')
@@ -23,6 +25,27 @@ const busy = ref(false), confirm = ref(false), error = ref('')
 const disabled = computed(() => !writable.value || busy.value || !props.saved || props.locked)
 const draft = ref()
 const quota = ref()
+const subject = ref('')
+const baseline = ref('')
+watch(draft, value => emit('edited',JSON.stringify(value)!==baseline.value), {deep:true})
+watch(() => props.action, async (action,_,cleanup) => {
+  const p = action.finalPayload ?? action.proposedPayload
+  subject.value = ''
+  let active = true
+  cleanup(() => { active = false })
+  try {
+    if (action.actionType === 'ALERT_RESOLVE') {
+      const { alert } = await getAlert(p.alertId)
+      if (active && alert?.fieldId === action.fieldId) subject.value = alert.title
+    } else if (action.actionType === 'PEST_REVIEW') {
+      const { detection } = await getPestDetail(p.detectionId)
+      if (!active || detection?.fieldId !== action.fieldId) return
+      const names = [...new Set((detection.detections || []).map(d=>d.name).filter(Boolean))]
+      subject.value = [detection.expertPestName || names.join('、'),severity[detection.severity],
+        detection.simulated ? '演示样本' : ''].filter(Boolean).join(' · ')
+    }
+  } catch { if (active) subject.value = '详情暂不可用，请先核对原记录' }
+}, { immediate:true })
 const patrol = computed(() => props.action.actionType === 'PATROL_MISSION')
 const blocked = computed(() => props.action.status === 'VETOED_BLOCKED' || props.action.actionType === 'VETOED_BLOCKED')
 const receiptLink = computed(() => props.action.receipt?.deepLink)
@@ -38,6 +61,8 @@ watch(() => props.action, action => {
     if (draft.value.mapType==='spray' && !draft.value.targetPestCode) draft.value.targetPestCode = 'leaf_spot'
     if (draft.value.mapType!=='spray' && !Number.isFinite(draft.value.targetYieldKgMu)) draft.value.targetYieldKgMu = 350
   }
+  if (action.actionType==='PATROL_MISSION' && (draft.value.scheduledAt || draft.value.scheduleCron || !draft.value.droneDeviceId || draft.value.warnings?.length)) draft.value.autoLaunch = false
+  baseline.value = JSON.stringify(draft.value)
   confirm.value = false
 }, { immediate:true })
 watch(() => draft.value?.mapType, mapType => {
@@ -63,7 +88,7 @@ const scheduledAt = computed({
   },
   set(value) {
     draft.value.scheduledAt = value ? new Date(value).toISOString() : null
-    if (value) draft.value.scheduleCron = null
+    if (value) { draft.value.scheduleCron = null; draft.value.autoLaunch = false }
   },
 })
 function changeWater(event) {
@@ -95,7 +120,7 @@ async function decide(approve,confirmed=false) {
   try {
     const payload = confirm.value ? { ...draft.value, acknowledgeWarnings:true } : draft.value
     const result = approve ? await approveAgentAction(props.action.id,payload)
-      : await rejectAgentAction(props.action.id,'用户在会话中驳回')
+      : await rejectAgentAction(props.action.id,'用户选择暂不执行')
     emit('updated',result)
   } catch (e) {
     error.value = e.response?.data?.msg ?? e.response?.data?.message ?? e.message
@@ -125,12 +150,26 @@ async function openReceipt(event) {
 
 <template>
   <form class="action" :class="{ blocked }" @submit.prevent="decide(true,$event.submitter?.value==='confirm')">
-    <header><strong>{{ titles[action.actionType] }}</strong><span :class="action.safetyLevel">{{ action.safetyLevel }}</span><small>{{ status }}</small></header>
+    <header><strong>{{ titles[action.actionType] }}</strong><span :class="{ caution:pending && action.actionType==='IRRIGATION_TASK' }">{{ blocked ? '安全拦截' : pending ? (action.actionType==='IRRIGATION_TASK' ? '安全复核' : '待你确认') : status }}</span></header>
     <b v-if="targetField">{{ targetField }}</b>
     <template v-if="blocked">
-      <b>红牌拦截 · 已触发农学安全红线，禁止派发</b><div>{{ action.vetoReason }}</div>
+      <b>这次不能执行</b><div>{{ action.vetoReason }}</div>
     </template>
     <fieldset v-else :disabled="!pending || disabled || confirm">
+      <template v-if="action.actionType==='ALERT_RESOLVE'">
+        <p>{{ subject || draft.alertTitle || draft.title || '设备告警' }} · #{{ draft.alertId }}</p>
+        <label>处理方式<select v-model="draft.alertAction" required>
+          <option value="acknowledge">确认已知晓</option><option value="resolve">标记已解决</option>
+        </select></label>
+        <label>处置备注<textarea rows="2" v-model.trim="draft.note" /></label>
+      </template>
+      <template v-if="action.actionType==='PEST_REVIEW'">
+        <p>{{ subject || draft.pestName || '病虫害检出' }} · #{{ draft.detectionId }}</p>
+        <label>复核结论<select v-model="draft.reviewStatus" required>
+          <option value="agreed">同意 AI 结论</option><option value="rejected">判为误报忽略</option>
+        </select></label>
+        <label>复核意见<textarea rows="2" v-model.trim="draft.advice" /></label>
+      </template>
       <template v-if="patrol">
         <label>任务名称<input required maxlength="100" v-model.trim="draft.taskName"></label>
         <label>巡检目的<textarea rows="2" maxlength="240" v-model.trim="draft.purpose" /></label>
@@ -139,7 +178,9 @@ async function openReceipt(event) {
           <span v-if="draft.droneDeviceId">匹配无人机 <b>#{{ draft.droneDeviceId }}</b></span>
         </div>
         <label>计划执行时间<input type="datetime-local" v-model="scheduledAt"></label>
-        <small v-if="!draft.scheduledAt && !draft.scheduleCron">创建后手动起飞</small>
+        <label v-if="pending" class="launch"><input type="checkbox" role="switch" v-model="draft.autoLaunch"
+          :disabled="!!draft.scheduledAt || !!draft.scheduleCron || !draft.droneDeviceId || warnings.length > 0">创建后立即起飞</label>
+        <p v-if="pending && draft.autoLaunch">当前仅提交起飞意向。任务创建后仍需到巡田中心确认航线和天气，手动下发。</p>
       </template>
       <template v-if="action.actionType==='GROWTH_REPORT'">
         <p class="report-title">{{ draft.title }}</p>
@@ -211,7 +252,7 @@ async function openReceipt(event) {
       </section>
     </fieldset>
     <aside v-if="!blocked && (warnings.length || (pending && warning))" class="action-warning">
-      <b><Warning aria-hidden="true" />黄牌提醒<span v-if="pending && !warning"> · 可确认</span></b>
+      <b><Warning aria-hidden="true" />请留意<span v-if="pending && !warning"> · 可确认</span></b>
       <ul v-if="warnings.length"><li v-for="(item,index) in warnings" :key="index">{{ item }}</li></ul>
       <p v-if="pending && warning">
         {{ warning }} <a v-if="patrol" :href="'#/patrol/devices?fieldId='+action.fieldId">前往设备接入</a>
@@ -236,10 +277,10 @@ async function openReceipt(event) {
         <button class="primary" type="submit" value="confirm" :disabled="disabled">确认派发</button>
       </footer>
       <footer v-else-if="pending && !blocked">
-        <small v-if="!writable">只读账号仅支持查看推演</small>
+        <small v-if="!writable">当前账号仅可查看</small>
         <small v-else-if="!saved">会话保存后可审批</small>
-        <button type="button" :disabled="disabled" @click="decide(false)">驳回</button>
-        <button type="submit" class="primary" :disabled="disabled || !!warning">{{ confirmLabels[action.actionType] ?? '确认写入' }}</button>
+        <button type="button" :disabled="disabled" @click="decide(false)">先不用</button>
+        <button type="submit" class="primary" :disabled="disabled || !!warning">{{ confirmLabels[action.actionType] ?? '确认执行' }}</button>
       </footer>
     </Transition>
     <div v-if="error || action.receipt?.errorMessage" role="alert">{{ error || action.receipt.errorMessage }}</div>
@@ -247,13 +288,13 @@ async function openReceipt(event) {
 </template>
 
 <style scoped>
-.action { margin:14px 0; background:white; border:1px solid #dce8e0; border-radius:16px; padding:14px; color:#385648; font-size:13px; line-height:1.65; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.action { margin:12px 0; background:white; border:1px solid #dce8e0; border-radius:16px; padding:14px; color:#385648; font-size:14px; line-height:1.6; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 header,footer { display:flex; align-items:center; gap:8px }
 header { margin-bottom:8px }
 strong { font-size:15px; color:#155e42 }
 header span,aside,.receipt { border-radius:9px; padding:4px 9px; color:#155e42; background:#edf6ef }
-header span { padding:0 7px; font-size:12px }
-aside,.L3,footer:has([value=confirm]) { color:#b86b11; background:#fff7e9 }
+header span { margin-left:auto; padding:3px 10px; font-size:13px; white-space:nowrap }
+aside,.caution,footer:has([value=confirm]) { color:#b86b11; background:#fff7e9 }
 aside,.receipt,footer { margin-top:10px; padding:9px }
 .blocked,.blocked strong,.blocked span,[role=alert] { background:#fdf3f2; color:#b43a35 }
 header small,header button,footer button:first-of-type { margin-left:auto }
@@ -274,7 +315,7 @@ section+section,footer { border-top:1px solid #dce8e0; margin-top:12px; padding:
 footer { flex-wrap:wrap }
 .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:8px 0 }
 .costs { grid-template-columns:30% minmax(0,1fr) }
-input,textarea { display:block; color:#203d31; font:inherit; font-variant-numeric:tabular-nums; border:1px solid #dce8e0; width:100%; height:34px; background:#f6f9f6; border-radius:9px; padding:5px 8px; box-sizing:border-box }
+select,input,textarea { display:block; color:#203d31; font:inherit; font-variant-numeric:tabular-nums; border:1px solid #dce8e0; width:100%; height:34px; background:#f6f9f6; border-radius:9px; padding:5px 8px; box-sizing:border-box }
 textarea { height:auto; min-height:70px; padding:7px 8px; resize:none; line-height:1.55 }
 input:disabled,textarea:disabled { background:transparent; border-color:transparent; padding:0 }
 button { color:#155e42; border:1px solid #dce8e0; border-radius:10px; background:white; min-height:34px; padding:0 12px; cursor:pointer; transition:transform .16s }
@@ -286,8 +327,8 @@ svg { width:15px; vertical-align:middle }
 .action-follow-up > button { min-height:44px }
 .is-dark .action { background:#163327; border-color:#365747; color:#e7f7ec; color-scheme:dark }
 .is-dark .action :is(strong,button:not(.primary),small,.action-follow-up) { color:#a9edbf }
-.is-dark .action :is(header small,header span,.receipt,button:not(.primary),input,textarea,.patrol-summary) { background:#204635; color:#e7f7ec; border-color:#365747 }
-.is-dark .action :is(aside,.L3,footer:has([value="confirm"])) { background:#47351f; color:#ffc780; border-color:#7d6037 }
+.is-dark .action :is(header small,header span,.receipt,button:not(.primary),select,input,textarea,.patrol-summary) { background:#204635; color:#e7f7ec; border-color:#365747 }
+.is-dark .action :is(aside,.caution,footer:has([value="confirm"])) { background:#47351f; color:#ffc780; border-color:#7d6037 }
 .is-dark .action.blocked,.is-dark .action.blocked :is(strong,header span,header small),.is-dark .action [role="alert"] { background:#4a2526; color:#ffb5ae }
 .is-dark .action :deep(.el-select) { --el-fill-color-blank:#204635; --el-text-color-regular:#e7f7ec; --el-border-color:#365747 }
 @media(prefers-reduced-motion:reduce) { .action button { transition:none } }
@@ -297,4 +338,9 @@ a { color:inherit; font-weight:600; margin-left:10px }
   input,textarea,:deep(.el-select__wrapper) { font-size:16px }
   a { display:inline-flex; align-items:center; min-height:44px }
 }
+fieldset > label.launch { display:flex; align-items:center; gap:9px; margin:14px 0 6px }
+.launch input { width:18px; height:18px; min-height:0; margin:0; accent-color:#176443 }
+fieldset > p { margin:6px 0; font-weight:550 }
+fieldset > label > select { height:40px; margin-top:4px }
+footer button { min-height:40px; padding:0 18px; font:inherit; font-weight:600 }
 </style>

@@ -10,7 +10,10 @@ const props=defineProps({ fieldId:Number, fieldChoices:Array, route:String })
 const emit=defineEmits(['copilot'])
 onMounted(() => iotSession().catch(() => {}))
 const alerts=ref(null), curves=ref(null)
-defineExpose({copilotPrompt:()=>curves.value?.copilotPrompt()})
+function refreshAgentContext(action) {
+  if (action?.actionType==='ALERT_RESOLVE') return alerts.value?.refreshAgentContext(action)
+}
+defineExpose({copilotPrompt:()=>curves.value?.copilotPrompt(),refreshAgentContext})
 const params=computed(()=>new URLSearchParams(props.route?.split('?')[1]))
 const view=computed(()=>params.value.get('view')==='alerts'||params.value.has('alertId')?'alerts':'curves')
 function switchView(next) {

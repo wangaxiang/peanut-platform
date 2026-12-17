@@ -7,6 +7,7 @@ import com.peanut.module.irrigation.IrrigationCommands;
 import com.peanut.module.irrigation.IrrigationProtocol;
 import com.peanut.module.knowledge.GrowthReportService;
 import com.peanut.module.patrol.PatrolService;
+import com.peanut.module.pest.PestWorkbench;
 import com.peanut.module.prescription.PrescriptionApi;
 import com.peanut.module.prescription.PrescriptionService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,10 +41,12 @@ class AgentExecution {
     private final FieldMemoryService memories;
     private final PatrolService patrol;
     private final GrowthReportService reports;
+    private final PestWorkbench pests;
 
     AgentExecution(FarmEventService farms,PrescriptionService prescriptions,IrrigationCommands irrigation,
                    JdbcClient db,ObjectMapper json,Validator validator,WatchdogService watchdogs,FieldMemoryService memories,
-                   PatrolService patrol,GrowthReportService reports) {
+                   PatrolService patrol,GrowthReportService reports,PestWorkbench pests) {
+        this.pests=pests;
         this.patrol=patrol; this.reports=reports;
         this.memories=memories;
         this.watchdogs=watchdogs;
@@ -72,6 +75,18 @@ class AgentExecution {
     Link execute(JsonNode action,JsonNode payload,String actor,HttpServletRequest request) {
         long field=action.required("fieldId").longValue();
         return switch (action.required("actionType").asText()) {
+            case "ALERT_RESOLVE" -> handleAlert(field,payload,actor);
+            case "PEST_REVIEW" -> {
+                long id=target(payload,"detectionId");
+                String status=text(payload,"reviewStatus");
+                if (!"agreed".equals(status) && !"rejected".equals(status)) throw bad("复核结论无效");
+                db.sql("SELECT id FROM pest_detection WHERE id=:id AND field_id=:field AND expert_status='unreviewed' FOR UPDATE")
+                        .param("id",id).param("field",field).query(Long.class).optional()
+                        .orElseThrow(()->bad("当前地块没有该待复核记录"));
+                pests.review(request,id,new PestWorkbench.Review(status,null,"rejected".equals(status)?"none":null,
+                        text(payload,"advice"),null));
+                yield new Link("PEST_DETECTION",List.of(id),"#/pest?fieldId="+field+"&detectionId="+id,"已完成病虫害复核");
+            }
             case "MEMORY_SAVE" -> new Link("FIELD_MEMORY",List.of(memories.create(field,payload,request)),
                     "#/fields?fieldId="+field,"地块记忆已保存，可随时停用");
             case "WATCHDOG_CREATE" -> new Link("WATCHDOG_RULE",List.of(watchdogs.create(payload,request)),
@@ -91,6 +106,31 @@ class AgentExecution {
         };
     }
 
+    private static long target(JsonNode payload,String key) {
+        var id=payload.path(key);
+        if (!id.isIntegralNumber() || !id.canConvertToLong() || id.longValue()<1) throw bad("请核对记录编号");
+        return id.longValue();
+    }
+
+    private Link handleAlert(long field,JsonNode payload,String actor) {
+        long id=target(payload,"alertId");
+        String action=text(payload,"alertAction"), note=text(payload,"note");
+        if (!"acknowledge".equals(action) && !"resolve".equals(action)) throw bad("告警动作无效");
+        boolean resolve="resolve".equals(action);
+        var update=db.sql(resolve ? """
+                UPDATE iot_alert SET status='resolved',resolved_at=now(),resolved_by=:actor,resolution_note=:note
+                WHERE id=:id AND field_id=:field AND status IN ('active','acknowledged')
+                """ : """
+                UPDATE iot_alert SET status='acknowledged',acknowledged_at=now(),acknowledged_by=:actor
+                WHERE id=:id AND field_id=:field AND status='active'
+                """).param("actor",actor).param("id",id).param("field",field);
+        if (resolve) update.param("note",note);
+        if (update.update()!=1) throw bad("告警状态已改变或不属于当前地块");
+        db.sql("INSERT INTO iot_alert_operation(alert_id,action,actor,note) VALUES (:id,:action,:actor,:note)")
+                .param("id",id).param("action",action).param("actor",actor).param("note",note).update();
+        return new Link("IOT_ALERT",List.of(id),"#/patrol/analytics?view=alerts&fieldId="+field,"已按你的指令完成告警处置");
+    }
+
     private Link createPatrol(long field,JsonNode payload) {
         var drone=payload.path("droneDeviceId");
         if (!drone.isIntegralNumber() || !drone.canConvertToLong()) throw bad("请选择可用的无人机");
@@ -107,6 +147,7 @@ class AgentExecution {
                 scheduledAt,drone.longValue(),null,dock.booleanValue(),payload.get("routeGeojson")));
         var created=patrol.create(input);
         return new Link("PATROL_MISSION",List.of(created.id()),"#/patrol/missions?fieldId="+field,
+                payload.path("autoLaunch").asBoolean()?"巡田任务已就绪，尚未起飞，请在巡田中心核对安全条件后下发":
                 "已创建无人机巡田任务，可前往巡田中心下发飞行");
     }
 

@@ -60,7 +60,7 @@ public class PestWorkbench {
             String expertStatus, Boolean includeSimulated,
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime start,
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime end, Integer page, Integer size) {}
-    record Review(String status, String pestName, String severity, String advice, JsonNode expertBoxes) {}
+    public record Review(String status, String pestName, String severity, String advice, JsonNode expertBoxes) {}
     record Treatment(String status, boolean createFarmEvent, @Valid FarmEventRequest farmEvent) {
         Treatment {
             if (status == null) status = "treated";

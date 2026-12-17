@@ -215,7 +215,11 @@ async function loadRules() {
   finally{rulesLoading.value=false}
 }
 function openRules() { rulesOpen.value=true;editing.value=false;loadRules() }
-defineExpose({openRules})
+function refreshAgentContext(action) {
+  if (action?.actionType!=='ALERT_RESOLVE') return
+  return Promise.all([load(true),detailOpen.value && detailId.value && show(detailId.value,true)])
+}
+defineExpose({openRules,refreshAgentContext})
 function editRule(rule=null) { draft.value=rule;editing.value=true }
 async function toggle(rule) {
   if(rule.enabled) {

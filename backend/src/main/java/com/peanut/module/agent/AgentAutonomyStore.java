@@ -85,6 +85,78 @@ class AgentAutonomyStore {
                 """).param("f",field).param("scene",scene).param("type",type).param("since",since).query(Boolean.class).single();
     }
 
+    boolean recentlyHandled(AgentAutonomyService.Signal signal,OffsetDateTime since) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM agent_daily_run WHERE field_id=:f AND scenario_key='live'
+                    AND run_type='EVENT_RESPONSE' AND metrics_json->>'eventKind'=:kind
+                    AND metrics_json->>'eventSourceId'=:source AND created_at>=:since)
+                """).param("f",signal.fieldId()).param("kind",signal.kind().name())
+                .param("source",Long.toString(signal.sourceId())).param("since",since).query(Boolean.class).single();
+    }
+
+    private static final String REAL_FLIGHTS="""
+            FROM patrol_flight p JOIN patrol_device d ON d.id=p.drone_device_id
+            WHERE p.field_id=:f AND p.status='done' AND p.ndvi_stats IS NOT NULL
+              AND d.access_mode<>'simulated' AND p.raw_image_path NOT LIKE 'demo/%'
+            """;
+
+    BigDecimal latestStress(long field,long flight) {
+        return db.sql("""
+                SELECT (stats->>'red_pct')::numeric FROM (
+                    SELECT p.id,p.ndvi_stats AS stats
+                """+REAL_FLIGHTS+"""
+                    ORDER BY coalesce(p.end_time,p.created_at) DESC,p.id DESC LIMIT 1
+                ) latest WHERE id=:id AND jsonb_typeof(stats->'red_pct')='number'
+                """).param("f",field).param("id",flight).query(BigDecimal.class).optional().orElse(null);
+    }
+
+    boolean needsFlight(long field,OffsetDateTime cutoff) {
+        return db.sql("SELECT NOT EXISTS(SELECT 1 "+REAL_FLIGHTS+" AND coalesce(p.end_time,p.created_at)>=:cutoff)")
+                .param("f",field).param("cutoff",cutoff).query(Boolean.class).single();
+    }
+
+    String pestName(long field,long detection) {
+        return db.sql("""
+                SELECT coalesce(expert_pest_name,(
+                    SELECT box->>'name' FROM jsonb_array_elements(coalesce(expert_boxes,detections)) box
+                    WHERE box->>'name' IS NOT NULL ORDER BY box->'confidence' DESC NULLS LAST LIMIT 1))
+                FROM pest_detection WHERE id=:id AND field_id=:f AND NOT is_simulated AND severity IN ('medium','high')
+                    AND expert_status<>'rejected' AND handling_status NOT IN ('treated','ignored')
+                """).param("f",field).param("id",detection).query(String.class).optional().orElse(null);
+    }
+
+    enum Alert { DRY, OTHER, INACTIVE }
+
+    Alert alert(long field,long id) {
+        return db.sql("""
+                SELECT alert_type='metric_threshold' AND metric_code='soil_moisture_vwc_pct'
+                    AND details->'rule'->>'comparison' IN ('lt','lte') AND observed_value<=threshold_value
+                    AND severity<>'critical'
+                FROM iot_alert WHERE id=:id AND field_id=:f AND source='real' AND status='active'
+                """).param("f",field).param("id",id).query((r,n)->r.getBoolean(1)?Alert.DRY:Alert.OTHER)
+                .optional().orElse(Alert.INACTIVE);
+    }
+
+    boolean duplicateDraft(long field,AgentProposals.Card card,OffsetDateTime since) {
+        var p=card.proposedPayload();
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM agent_action_audit WHERE field_id=:f AND scenario_key='live'
+                    AND action_type=:type AND (created_at>=:since OR status='PENDING')
+                    AND coalesce(proposed_payload_json->>'mapType','')=:mapType
+                    AND coalesce(proposed_payload_json->>'targetPestCode','')=:pest
+                    AND coalesce(proposed_payload_json->>'alertId','')=:alert)
+                """).param("f",field).param("type",card.actionType()).param("since",since)
+                .param("mapType",p.path("mapType").asText("")).param("pest",p.path("targetPestCode").asText(""))
+                .param("alert",p.path("alertId").asText("")).query(Boolean.class).single();
+    }
+
+    int recentPests(long field,OffsetDateTime since) {
+        return db.sql("""
+                SELECT count(*) FROM pest_detection WHERE field_id=:f AND created_at>=:since
+                    AND NOT is_simulated AND severity<>'none' AND expert_status<>'rejected'
+                """).param("f",field).param("since",since).query(Integer.class).single();
+    }
+
     boolean hasAction(long field,String scene,String type,OffsetDateTime since,OffsetDateTime until) {
         return db.sql("""
                 SELECT EXISTS(SELECT 1 FROM agent_action_audit WHERE field_id=:f AND scenario_key=:scene AND action_type=:type
@@ -126,9 +198,15 @@ class AgentAutonomyStore {
     Map<String,Object> counts(long field,String scene,OffsetDateTime since) {
         return db.sql("""
                 SELECT count(*) FILTER (WHERE status IN ('COMPLETED','AUTO_EXECUTED','NO_ACTION')) AS "autoCompleted",
+                    count(*) FILTER (WHERE scenario_key='live' AND metrics_json->>'manual' IS DISTINCT FROM 'true'
+                        AND (status='AUTO_EXECUTED' OR (status='COMPLETED' AND action_audit_id IS NULL)
+                            OR (status='NO_ACTION' AND run_type='MORNING_PATROL' AND metrics_json->>'inspectionDone'='true')))
+                        AS "autoDoneToday",
                     count(*) FILTER (WHERE status='VETOED') AS "vetoed",
                     count(DISTINCT action_audit_id) FILTER (WHERE EXISTS
-                        (SELECT 1 FROM agent_action_audit a WHERE a.id=r.action_audit_id AND a.status='PENDING')) AS "pendingApproval"
+                        (SELECT 1 FROM agent_action_audit a WHERE a.id=r.action_audit_id AND a.status='PENDING'))
+                    + count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agent_action_audit m
+                        WHERE m.id=(r.metrics_json->>'patrolActionId')::bigint AND m.status='PENDING')) AS "pendingApproval"
                 FROM agent_daily_run r WHERE field_id=:f AND scenario_key=:scene AND created_at>=:since
                 """).param("f",field).param("scene",scene).param("since",since).query().singleRow();
     }
@@ -165,11 +243,11 @@ class AgentAutonomyStore {
                 """).param("f",field).query(Boolean.class).single();
     }
 
-    boolean unacknowledgedWarning(long field) {
+    boolean unacknowledgedWarning(long field,long dryAlert) {
         return db.sql("""
                 SELECT EXISTS(SELECT 1 FROM iot_alert WHERE field_id=:f AND source='real' AND status='active'
-                    AND severity IN ('warning','critical'))
-                """).param("f",field).query(Boolean.class).single();
+                    AND severity IN ('warning','critical') AND (id<>:dry OR severity='critical'))
+                """).param("f",field).param("dry",dryAlert).query(Boolean.class).single();
     }
 
     boolean online(long field,long device) {

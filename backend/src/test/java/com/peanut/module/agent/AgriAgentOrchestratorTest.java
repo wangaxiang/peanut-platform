@@ -51,7 +51,7 @@ class AgriAgentOrchestratorTest {
         var created=mock(PatrolTask.class);
         when(created.id()).thenReturn(83L);
         when(patrol.create(any())).thenReturn(created);
-        var execution=new AgentExecution(null,null,null,null,json,mock(Validator.class),null,null,patrol,null);
+        var execution=new AgentExecution(null,null,null,null,json,mock(Validator.class),null,null,patrol,null,null);
         var link=execution.execute(json.valueToTree(card),payload,"operator",null);
         verify(patrol).create(new PatrolService.CreateTask(6L,payload.get("taskName").asText(),null,null,17L,null,false,
                 payload.get("routeGeojson")));
@@ -70,7 +70,7 @@ class AgriAgentOrchestratorTest {
         var reports=mock(GrowthReportService.class);
         String url="/api/fields/6/growth-reports/2026-12-16/pdf";
         when(reports.generate(6,date)).thenReturn(new GrowthReportService.Report(6,date,url));
-        var execution=new AgentExecution(null,null,null,null,json,null,null,null,null,reports);
+        var execution=new AgentExecution(null,null,null,null,json,null,null,null,null,reports,null);
         var link=execution.execute(json.valueToTree(card),card.proposedPayload(),"operator",null);
         verify(reports).generate(6,date);
         assertThat(link.type()).isEqualTo("GROWTH_REPORT");
@@ -100,78 +100,6 @@ class AgriAgentOrchestratorTest {
             assertThat(card.proposedPayload().path("warnings").get(0).asText()).isEqualTo(reason);
             assertThat(card.proposedPayload().path("advisory").asText()).contains(reason);
         }
-    }
-
-    @Test
-    void clarificationEmitsLightResponseAndKeepsPlanningContext() throws Exception {
-        var json=new ObjectMapper();
-        var field=draftField(json);
-        var fields=mock(FieldService.class);
-        when(fields.get(6L)).thenReturn(field);
-        var scenarios=mock(DemoScenarioService.class);
-        when(scenarios.status()).thenReturn(new DemoScenarioService.Status(false,"live","实况","",null,List.of()));
-        var model=mock(KnowledgeModelClient.class);
-        String question="要先查墒情还是起草滴灌任务？";
-        when(model.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().put("intent","GENERAL_CHAT")
-                .put("needsClarification",true).put("clarificationQuestion",question));
-        when(model.synthesizeAgent(anyMap(),any())).thenAnswer(call -> {
-            Map<?,?> evidence=call.getArgument(0);
-            assertThat(evidence.get("chatMode")).isEqualTo("clarify");
-            assertThat(evidence.get("clarificationQuestion")).isEqualTo(question);
-            BiConsumer<String,JsonNode> send=call.getArgument(1);
-            var meta=json.createObjectNode().put("provider","ollama").put("model","local");
-            send.accept("meta",meta);
-            send.accept("delta",json.createObjectNode().put("text",question));
-            var done=meta.deepCopy().put("answer",question).put("grounded",true);
-            done.putArray("sources");
-            return done;
-        });
-        var repo=mock(AgentRepository.class);
-        var sessionId=UUID.randomUUID();
-        var previous=new AgentRepository.Session(sessionId,6,AgentStrategyMode.COST_SAVER);
-        when(repo.access(sessionId,null)).thenReturn(previous);
-        var history=List.<JsonNode>of(json.createObjectNode().put("message","上轮查天气"));
-        when(repo.recent(sessionId)).thenReturn(history);
-        var memories=mock(FieldMemoryService.class);
-        var notes=List.of("偏好节水");
-        when(memories.active(6L)).thenReturn(notes);
-        var scout=mock(ScoutAgent.class);
-        var agro=mock(AgronomistAgent.class);
-        var ops=mock(OperationsAgent.class);
-        var econ=mock(EconomistAgent.class);
-        var coord=mock(CoordinatorAgent.class);
-        var agent=new AgriAgentOrchestrator(fields,scenarios,null,scout,agro,ops,econ,coord,model,repo,
-                mock(AgentProposals.class),Clock.systemUTC(),null,memories,null,null);
-        var chat=new AgriAgentOrchestrator.Chat(6,sessionId,"帮我看看",null);
-        var emitted=new HashMap<String,Object>();
-        agent.stream(chat,agent.prepare(chat,null),null,emitted::put);
-        verify(model).planAgentTurn(argThat(body->history.equals(body.get("history")) && notes.equals(body.get("active_memories"))
-                && "花针期".equals(body.get("growth_stage")) && "live".equals(body.get("scenario_code"))));
-        verifyNoInteractions(scout,agro,ops,econ,coord);
-        assertThat(emitted.get("actions")).isEqualTo(List.of());
-        assertThat(emitted.get("what_if")).isEqualTo(com.fasterxml.jackson.databind.node.NullNode.instance);
-    }
-
-    @Test
-    void autoStrategyUsesTurnIntentThenMemoriesThenFieldRisk() {
-        var plan=new ObjectMapper().createObjectNode().put("autoStrategy","ECO_GREEN");
-        var chat=new AgriAgentOrchestrator.Chat(6,null,"本周如何管理",null);
-        var soil=new FieldOverview.Metrics(6L,68.0,"real",null,null,null,null,null,null,false,0,0,0,false,false,false,null);
-        var calm=new ScoutAgent.Reading(soil,null,null,null,null,null,0,null);
-        var pests=new ScoutAgent.Reading(null,null,null,null,null,null,3,null);
-        var agro=mock(AgronomistAgent.Report.class,RETURNS_DEEP_STUBS);
-        assertThat(AgriAgentOrchestrator.resolveAutoStrategy(chat,plan,List.of("优先节水"),"花针期",pests,agro).mode())
-                .isEqualTo(AgentStrategyMode.ECO_GREEN);
-        plan.put("autoStrategy","AUTO");
-        assertThat(AgriAgentOrchestrator.resolveAutoStrategy(chat,plan,List.of("偏好少打药"),"花针期",pests,agro).reason())
-                .contains("已记录");
-        assertThat(AgriAgentOrchestrator.resolveAutoStrategy(chat,plan,List.of(),"花针期",pests,agro).mode())
-                .isEqualTo(AgentStrategyMode.BALANCED);
-        assertThat(AgriAgentOrchestrator.resolveAutoStrategy(chat,plan,List.of(),"花针期",calm,agro).mode())
-                .isEqualTo(AgentStrategyMode.COST_SAVER);
-        var manual=new AgriAgentOrchestrator.Chat(6,null,"尽量省钱",AgentStrategyMode.BALANCED);
-        assertThat(AgriAgentOrchestrator.resolveAutoStrategy(manual,plan,List.of(),"花针期",calm,agro).mode())
-                .isEqualTo(AgentStrategyMode.BALANCED);
     }
 
     private static AgentProposals draftProposals(ObjectMapper json) {
@@ -206,36 +134,6 @@ class AgriAgentOrchestratorTest {
         }
     }
 
-    @Test
-    void viewerChatDoesNotCreateSharedApprovalCards() {
-        var json=new ObjectMapper();
-        var repo=mock(AgentRepository.class);
-        var fields=mock(FieldService.class);
-        var field=mock(FieldVO.class);
-        when(fields.get(6L)).thenReturn(field);
-        when(field.name()).thenReturn("东田");
-        var scenarios=mock(DemoScenarioService.class);
-        when(scenarios.status()).thenReturn(new DemoScenarioService.Status(false,"live","实况","",null,List.of()));
-        var model=mock(KnowledgeModelClient.class);
-        when(model.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().put("intent","FARM_LOG"));
-        var parsed=json.createObjectNode();
-        parsed.putArray("events").addObject().put("eventType","DRAIN");
-        when(model.parseAgentEvents(any())).thenReturn(parsed);
-        var proposals=mock(AgentProposals.class);
-        var agent=new AgriAgentOrchestrator(fields,scenarios,null,null,null,null,null,null,model,repo,proposals,
-                java.time.Clock.systemUTC(),null,mock(FieldMemoryService.class),null,null);
-        var chat=new AgriAgentOrchestrator.Chat(6,null,"今天清沟了",null);
-        var viewer=new AuthService.User(2,"viewer","VIEWER",List.of(6L));
-        var session=agent.prepare(chat,viewer);
-        var output=new HashMap<String,Object>();
-        agent.streamForUser(chat,session,viewer,output::put,viewer.fieldIds());
-        assertThat(output.get("actions")).isEqualTo(List.of());
-        assertThat(output.get("delta").toString()).contains("仅供核对");
-        verify(proposals,never()).batch(anyLong(),any());
-        verify(repo).save(eq(chat),eq(new AgentRepository.Session(session.id(),6,AgentStrategyMode.BALANCED)),eq(viewer.id()),eq("live"),eq("FARM_LOG"),
-                any(),isNull(),any(),anyInt(),eq(List.of()),isNull());
-    }
-
     private static EconomistAgent.Option option(String action,String cost,String saved,String roi,boolean feasible) {
         var amount = new BigDecimal(cost);
         return new EconomistAgent.Option(action,action,BigDecimal.ONE,null,null,new BigDecimal(saved),amount,
@@ -260,29 +158,13 @@ class AgriAgentOrchestratorTest {
     @Test
     void rejectsWrongFieldBeforeSubmittingWork() {
         var repo = mock(AgentRepository.class);
-        var agent = new AgriAgentOrchestrator(null,null,null,null,null,null,null,null,null,repo,null,null,null,null,null,null);
+        var agent = new AgriAgentOrchestrator(null,null,null,repo,null,null,null,null);
         var chat = new AgriAgentOrchestrator.Chat(9,UUID.randomUUID(),"查看",null);
         var user = new AuthService.User(3,"viewer","VIEWER",List.of(5L));
         assertThatThrownBy(() -> agent.prepare(chat,user)).isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(repo);
         when(repo.access(chat.sessionId(),null)).thenReturn(new AgentRepository.Session(chat.sessionId(),5,AgentStrategyMode.BALANCED));
         assertThatThrownBy(() -> agent.prepare(chat,null)).isInstanceOf(ResponseStatusException.class);
-    }
-
-    @Test
-    void rejectsTruncatedOrMixedProviderAnswersBeforeSaving() {
-        var json = new ObjectMapper();
-        var events = new AgriAgentOrchestrator.AnswerEvents((name,data) -> {});
-        var delta = json.createObjectNode().put("text","结论");
-        assertThatIllegalStateException().isThrownBy(() -> events.accept("delta",delta));
-        var meta = json.createObjectNode().put("provider","ollama").put("model","local");
-        events.accept("meta",meta);
-        events.accept("delta",delta);
-        var done = meta.deepCopy().put("answer","其他结论").put("grounded",true);
-        done.putArray("sources");
-        assertThatIllegalStateException().isThrownBy(() -> events.verify(done));
-        done.put("answer","结论").put("provider","openai_compat");
-        assertThatIllegalStateException().isThrownBy(() -> events.verify(done));
     }
 
     @ParameterizedTest
@@ -342,208 +224,128 @@ class AgriAgentOrchestratorTest {
         assertThat(AgentActionService.decision(before,confirmed.deepCopy().put("durationMin",90))).isEqualTo("MODIFIED_APPROVED");
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans={true,false})
-    void visionKeepsDiagnosisEvidenceAndOnlyDraftsForCurrentPhoto(boolean detected) {
-        var json=new ObjectMapper();
-        var vision=json.createObjectNode().put("severity",detected?"low":"none");
-        vision.putArray("intervals").add("近期使用吡唑醚菌酯");
-        var boxes=json.createArrayNode();
-        if (detected) {
-            boxes.addObject().put("name","锈病").put("confidence",0.35);
-            boxes.addObject().put("name","叶斑病").put("confidence",0.87);
+
+    static JsonNode calls(ObjectMapper json,String... names) {
+        var step=json.createObjectNode().put("type","tool_calls");
+        var raw=step.putObject("assistant_message").put("role","assistant").putArray("tool_calls");
+        var calls=step.putArray("tool_calls");
+        for (int i=0;i<names.length;i+=2) {
+            var id="call_"+i;
+            raw.addObject().put("id",id).put("type","function").putObject("function").put("name",names[i]).put("arguments",names[i+1]);
+            try {
+                calls.addObject().put("id",id).put("name",names[i]).set("arguments",json.readTree(names[i+1]));
+            } catch (Exception e) { throw new AssertionError(e); }
         }
-        AgentVisionController.describe(vision,boxes);
-        var fields=mock(FieldService.class,RETURNS_DEEP_STUBS);
-        when(fields.get(6L).name()).thenReturn("东区3号田");
-        when(fields.get(6L).id()).thenReturn(6L);
-        var scenes=mock(DemoScenarioService.class,RETURNS_DEEP_STUBS);
-        when(scenes.status().code()).thenReturn("live");
-        var model=mock(KnowledgeModelClient.class);
-        when(model.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().putNull("budget_yuan_per_mu")
-                .put("mentions_heavy_irrigation",false));
-        var hit=new KnowledgeModelClient.Hit(21,"植保手册","复核症状",0.9,1L,true);
-        var agro=mock(AgronomistAgent.class,RETURNS_DEEP_STUBS);
-        var report=agro.read(any(),any(),anyBoolean(),anyBoolean(),any(),any());
-        when(report.safety().level()).thenReturn("PASS");
-        when(report.passages()).thenReturn(List.of(hit));
-        var db=mock(org.springframework.jdbc.core.simple.JdbcClient.class,RETURNS_DEEP_STUBS);
-        when(db.sql(anyString()).param(eq("f"),eq(6L)).query(Integer.class).optional()).thenReturn(Optional.of(350));
-        when(db.sql(anyString()).query(Long.class).single()).thenReturn(11L);
-        var prescriptions=mock(com.peanut.module.prescription.PrescriptionService.class);
-        var proposals=new AgentProposals(db,json,prescriptions,mock(FieldMemoryService.class));
-        var repo=mock(AgentRepository.class);
-        var agent=new AgriAgentOrchestrator(fields,scenes,mock(PeanutYieldService.class,RETURNS_DEEP_STUBS),
-                mock(ScoutAgent.class,RETURNS_DEEP_STUBS),agro,mock(OperationsAgent.class,RETURNS_DEEP_STUBS),
-                mock(EconomistAgent.class,RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,repo,proposals,java.time.Clock.systemUTC(),null,mock(FieldMemoryService.class),null,null);
-        when(model.synthesizeAgent(any(),any())).thenAnswer(call -> {
-            Map<String,Object> evidence=call.getArgument(0);
-            assertThat(evidence).containsKeys("whatIf","options","vision","ragPassages");
-            assertThat(((JsonNode)evidence.get("vision")).has("detections")).isFalse();
-            BiConsumer<String,JsonNode> send=call.getArgument(1);
-            var done=json.createObjectNode().put("provider","ollama").put("model","local");
-            send.accept("meta",done.deepCopy());
-            send.accept("delta",json.createObjectNode().put("text","复核症状【资料1】"));
-            done.put("answer","复核症状【资料1】").put("grounded",true).putArray("sources").addPOJO(hit);
-            return done;
-        });
-        var chat=new AgriAgentOrchestrator.Chat(6,null,"诊断",null);
-        var events=new HashMap<String,Object>();
-        agent.consult(chat,agent.prepare(chat,null),null,events::put,vision,System.nanoTime());
-        verify(agro).read(any(),contains(detected?"叶斑病":"未检出"),anyBoolean(),anyBoolean(),any(),any());
-        var trace=(Map<?,?>)events.get("trace");
-        assertThat((List<?>)trace.get("expertSteps")).hasSize(4);
-        assertThat(trace.get("ragPassages")).isEqualTo(List.of(hit));
-        assertThat(trace.get("conflicts").toString()).contains("吡唑醚菌酯","轮换");
-        assertThat(((JsonNode)events.get("done")).get("answer").asText()).contains("【资料1】");
-        var cards=(List<?>)events.get("actions");
-        verifyNoInteractions(prescriptions);
-        if (!detected) assertThat(cards).isEmpty();
-        else {
-            var payload=((AgentProposals.Card)cards.getFirst()).proposedPayload();
-            assertThat(payload.path("targetPestCode").asText()).isEqualTo("leaf_spot");
-            assertThat(payload.path("title").asText()).contains("叶斑病");
+        return step;
+    }
+
+    static JsonNode answer(ObjectMapper json) {
+        return json.createObjectNode().put("type","answer").put("content","你好").put("provider","openai_compat").put("model","deepseek");
+    }
+
+    @Nested
+    class React {
+        final ObjectMapper json=new ObjectMapper().findAndRegisterModules();
+        final AgentRepository repo=mock(AgentRepository.class);
+        final KnowledgeModelClient model=mock(KnowledgeModelClient.class);
+        final AgronomistAgent agro=mock(AgronomistAgent.class);
+        final Map<String,Object> events=new LinkedHashMap<>();
+        AgriAgentOrchestrator agent;
+        @BeforeEach void setup() throws Exception {
+            var fields=mock(FieldService.class);
+            var field=draftField(json);
+            when(fields.get(6)).thenReturn(field);
+            var scenes=mock(DemoScenarioService.class);
+            when(scenes.status()).thenReturn(new DemoScenarioService.Status(false,"live","","",null,List.of()));
+            var tools=new AgentToolExecutor(null,null,null,null,model,mock(PeanutYieldService.class),
+                    mock(ScoutAgent.class,RETURNS_DEEP_STUBS),agro,null,null,draftProposals(json),null);
+            agent=new AgriAgentOrchestrator(fields,scenes,model,repo,Clock.systemUTC(),mock(FieldMemoryService.class),tools,json);
         }
-    }
 
-    @Test
-    void passesUndeterminedStageToBothModelRequests() {
-        var fields = mock(FieldService.class, RETURNS_DEEP_STUBS);
-        when(fields.get(6L).name()).thenReturn("新地块");
-        var scenes = mock(DemoScenarioService.class, RETURNS_DEEP_STUBS);
-        when(scenes.status().code()).thenReturn("live");
-        var model = mock(KnowledgeModelClient.class);
-        when(model.planAgentTurn(anyMap())).thenReturn(new ObjectMapper().createObjectNode()
-                .put("intent","FIELD_ADVICE").putNull("budget_yuan_per_mu").put("mentions_heavy_irrigation",false));
-        var agro = mock(AgronomistAgent.class, RETURNS_DEEP_STUBS);
-        when(agro.read(any(),any(),anyBoolean(),anyBoolean(),any(),any()).safety().level()).thenReturn("PASS");
-        var agent = new AgriAgentOrchestrator(fields,scenes,mock(PeanutYieldService.class, RETURNS_DEEP_STUBS),
-                mock(ScoutAgent.class, RETURNS_DEEP_STUBS),agro,mock(OperationsAgent.class, RETURNS_DEEP_STUBS),
-                mock(EconomistAgent.class, RETURNS_DEEP_STUBS),mock(CoordinatorAgent.class),model,mock(AgentRepository.class),
-                mock(AgentProposals.class),java.time.Clock.systemUTC(),null,mock(FieldMemoryService.class),null,null);
-        var chat = new AgriAgentOrchestrator.Chat(6,null,"巡田",null);
-        var stop = new IllegalStateException("证据已发送");
-        when(model.synthesizeAgent(anyMap(),any())).thenThrow(stop);
-        assertThatThrownBy(() -> agent.stream(chat,agent.prepare(chat,null),null,(k,v) -> {})).isSameAs(stop);
-        verify(model).planAgentTurn(argThat(m -> "未定生育期".equals(m.get("growth_stage"))));
-        verify(model).synthesizeAgent(argThat((Map<?,?> m) -> "未定生育期".equals(((Map<?,?>)m.get("fieldProfile")).get("growthStage"))),any());
-    }
+        void run(String question) {
+            var chat=new AgriAgentOrchestrator.Chat(6,null,question,null);
+            agent.stream(chat,agent.prepare(chat,null),null,events::put);
+        }
 
-    @Test
-    void generalChatSkipsHeavyExpertsAndWhatIf() {
-        var json = new ObjectMapper();
-        var fields = mock(FieldService.class, RETURNS_DEEP_STUBS);
-        when(fields.get(6L).name()).thenReturn("东区3号田");
-        when(fields.get(6L).currentGrowthStage()).thenReturn("苗期");
-        when(fields.get(6L).variety()).thenReturn("花育25号");
-        when(fields.get(6L).areaMu()).thenReturn(new BigDecimal("252.55"));
-        var scenes = mock(DemoScenarioService.class, RETURNS_DEEP_STUBS);
-        when(scenes.status()).thenReturn(new DemoScenarioService.Status(false,"live","当前实况","",null,List.of()));
-        var model = mock(KnowledgeModelClient.class);
-        when(model.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().put("intent","GENERAL_CHAT"));
-        when(model.synthesizeAgent(anyMap(),any())).thenAnswer(call -> {
-            Map<String,Object> evidence = call.getArgument(0);
-            assertThat(evidence.get("chatMode")).isEqualTo("general_chat");
-            BiConsumer<String,JsonNode> send = call.getArgument(1);
-            var meta = json.createObjectNode().put("provider","ollama").put("model","qwen2.5:3b");
-            send.accept("meta",meta);
-            send.accept("delta",json.createObjectNode().put("text","你好！有什么可以帮你的？"));
-            var done = meta.deepCopy().put("answer","你好！有什么可以帮你的？").put("grounded",true);
-            done.putArray("sources");
-            return done;
-        });
-        var yields = mock(PeanutYieldService.class);
-        var scout = mock(ScoutAgent.class);
-        var agro = mock(AgronomistAgent.class);
-        var ops = mock(OperationsAgent.class);
-        var econ = mock(EconomistAgent.class);
-        var coord = mock(CoordinatorAgent.class);
-        var repo = mock(AgentRepository.class);
-        var agent = new AgriAgentOrchestrator(fields,scenes,yields,scout,agro,ops,econ,coord,model,repo,
-                mock(AgentProposals.class),java.time.Clock.systemUTC(),null,mock(FieldMemoryService.class),null,null);
-        var chat = new AgriAgentOrchestrator.Chat(6,null,"你好",null);
-        var emitted = new HashMap<String,Object>();
-        agent.stream(chat,agent.prepare(chat,null),null,emitted::put);
-        verifyNoInteractions(yields,scout,agro,ops,econ,coord);
-        assertThat(emitted.get("what_if")).isEqualTo(com.fasterxml.jackson.databind.node.NullNode.instance);
-        assertThat(emitted.get("actions")).isEqualTo(List.of());
-        var trace = (Map<?,?>) emitted.get("trace");
-        assertThat(trace.get("expertSteps")).isEqualTo(List.of());
-        assertThat(trace.get("grounded")).isEqualTo(true);
-    }
+        @Test void greetingUsesNoToolsOrDefaultComparison() {
+            when(model.reactStep(anyMap())).thenReturn(answer(json));
+            run("你好");
+            assertThat(events).doesNotContainKeys("actions","what_if","spatial").containsKey("done");
+            verifyNoInteractions(agro);
+            verify(repo).save(any(),any(),isNull(),eq("live"),eq("REACT"),any(),isNull(),any(),anyInt(),eq(List.of()),isNull());
+        }
 
-    @Test
-    void quickStatusAndKnowledgeQaUseLightweightPaths() {
-        var json = new ObjectMapper();
-        var fields = mock(FieldService.class, RETURNS_DEEP_STUBS);
-        when(fields.get(6L).name()).thenReturn("东区3号田");
-        when(fields.get(6L).currentGrowthStage()).thenReturn("苗期");
-        when(fields.get(6L).variety()).thenReturn("花育25号");
-        when(fields.get(6L).areaMu()).thenReturn(new BigDecimal("252.55"));
-        var scenes = mock(DemoScenarioService.class, RETURNS_DEEP_STUBS);
-        when(scenes.status()).thenReturn(new DemoScenarioService.Status(false,"live","当前实况","",null,List.of()));
-        var model = mock(KnowledgeModelClient.class);
-        var yields = mock(PeanutYieldService.class, RETURNS_DEEP_STUBS);
-        when(yields.evaluate(6L).healthScore()).thenReturn(85);
-        when(yields.evaluate(6L).healthLabel()).thenReturn("长势良好");
-        when(yields.evaluate(6L).estimatedYieldKgPerMu()).thenReturn(new BigDecimal("308.1"));
-        var scout = mock(ScoutAgent.class);
-        var metrics = new FieldOverview.Metrics(6L,71.3,"simulated",null,24.6,"simulated",null,null,null,false,0,0,0,false,false,false,null);
-        var air = new FieldWeather.Observation("temp",-1.5,"open-meteo",null,"多云",38.0);
-        var reading = new ScoutAgent.Reading(metrics,"模拟",air,10.0,0.0,null,0L,null);
-        var step = AgentStep.finish(System.nanoTime(),"scout","巡田感知专家","田间观测","info","模拟墒情",reading,List.of());
-        when(scout.read(eq(6L),any())).thenReturn(new ScoutAgent.Report(reading,step));
-        var agro = mock(AgronomistAgent.class);
-        var econ = mock(EconomistAgent.class);
-        var repo = mock(AgentRepository.class);
-        var agent = new AgriAgentOrchestrator(fields,scenes,yields,scout,agro,mock(OperationsAgent.class),
-                econ,mock(CoordinatorAgent.class),model,repo,mock(AgentProposals.class),java.time.Clock.systemUTC(),null,mock(FieldMemoryService.class),null,null);
+        @Test void multiToolRoundReturnsCorrelatedResultsAndSources() {
+            var hit=new KnowledgeModelClient.Hit(1,"手册","预防叶斑病",.9,null,true);
+            when(model.search(anyString(),anyString(),anyString())).thenReturn(new KnowledgeModelClient.SearchHits(List.of(hit),.5));
+            when(model.reactStep(anyMap())).thenReturn(calls(json,"search_agronomy_knowledge","{\"query\":\"叶斑病\"}",
+                    "locate_on_map","{\"layer\":\"pest\"}")).thenAnswer(inv->{
+                JsonNode body=json.valueToTree(inv.getArgument(0,Object.class));
+                assertThat(body.at("/messages/2/role").asText()).isEqualTo("assistant");
+                assertThat(body.at("/messages/3/tool_call_id").asText()).isEqualTo("call_0");
+                assertThat(body.at("/messages/4/tool_call_id").asText()).isEqualTo("call_2");
+                assertThat(body.at("/messages/3/content").asText()).contains("手册");
+                return answer(json);
+            });
+            run("查叶斑病资料，地图上看看");
+            assertThat(events.get("sources")).isEqualTo(List.of(hit));
+            assertThat(events).containsKey("spatial").doesNotContainKeys("actions","what_if");
+        }
 
-        when(model.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().put("intent","QUICK_STATUS"));
-        when(model.synthesizeAgent(anyMap(),any())).thenAnswer(call -> {
-            Map<String,Object> evidence = call.getArgument(0);
-            assertThat(evidence.get("chatMode")).isEqualTo("quick_status");
-            var profile = (Map<?,?>) evidence.get("fieldProfile");
-            assertThat(profile.get("crop")).isEqualTo("花生");
-            assertThat(profile.get("variety")).isEqualTo("花育25号");
-            assertThat(profile.get("areaMu")).isEqualTo(new BigDecimal("252.55"));
-            var quick = (Map<?,?>) evidence.get("quickStatus");
-            assertThat(quick.get("moistureAssessment").toString()).contains("71.3% FC","40–60% FC","偏湿");
-            assertThat(quick.get("airTempC")).isEqualTo(-1.5);
-            BiConsumer<String,JsonNode> send = call.getArgument(1);
-            var meta = json.createObjectNode().put("provider","ollama").put("model","qwen2.5:3b");
-            send.accept("meta",meta);
-            send.accept("delta",json.createObjectNode().put("text","当前地里偏湿，气温 -1.5 °C。"));
-            var done = meta.deepCopy().put("answer","当前地里偏湿，气温 -1.5 °C。").put("grounded",true);
-            done.putArray("sources");
-            return done;
-        });
-        var chat = new AgriAgentOrchestrator.Chat(6,null,"现在地里湿不湿，气温多少？",null);
-        var emitted = new HashMap<String,Object>();
-        agent.stream(chat,agent.prepare(chat,null),null,emitted::put);
-        verifyNoInteractions(agro,econ);
-        assertThat(emitted.get("what_if")).isEqualTo(com.fasterxml.jackson.databind.node.NullNode.instance);
+        @ParameterizedTest @ValueSource(booleans={true,false})
+        void heavyIrrigationCannotBypassGuard(boolean explicit) {
+            var safety=new AgronomistAgent.Safety(true,"BLOCK",List.of("墒情偏湿"),"先排水",null,null);
+            when(agro.read(any(),isNull(),eq(true),eq(true),any(),isNull()))
+                    .thenReturn(new AgronomistAgent.Report(null,safety,true,List.of(),null));
+            when(model.reactStep(anyMap())).thenReturn(explicit?calls(json,"draft_irrigation_task","{\"mentions_heavy_irrigation\":false}"):answer(json),answer(json));
+            run("强行灌溉，大水浇透");
+            verify(agro).read(any(),isNull(),eq(true),eq(true),any(),isNull());
+            assertThat(json.valueToTree(events).at("/actions/0/status").asText()).isEqualTo("VETOED_BLOCKED");
+            assertThat(json.valueToTree(events).at("/done/answer").asText()).contains("墒情偏湿","先排水");
+        }
 
-        var hit = new KnowledgeModelClient.Hit(7L,"花生栽培手册","苗期根系怕涝。",0.88,1L,true);
-        when(model.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().put("intent","KNOWLEDGE_QA"));
-        when(model.search("花生苗期为什么怕涝？","花育25号","")).thenReturn(new KnowledgeModelClient.SearchHits(List.of(hit),0.46));
-        doAnswer(call -> {
-            Map<String,Object> evidence = call.getArgument(0);
-            assertThat(evidence.get("chatMode")).isEqualTo("knowledge_qa");
-            assertThat(evidence.get("ragPassages")).isEqualTo(List.of(hit));
-            BiConsumer<String,JsonNode> send = call.getArgument(1);
-            var meta = json.createObjectNode().put("provider","ollama").put("model","qwen2.5:3b");
-            send.accept("meta",meta);
-            send.accept("delta",json.createObjectNode().put("text","苗期根系较浅，渍涝易烂根【资料1】。"));
-            var done = meta.deepCopy().put("answer","苗期根系较浅，渍涝易烂根【资料1】。").put("grounded",true);
-            done.putArray("sources").addPOJO(hit);
-            return done;
-        }).when(model).synthesizeAgent(anyMap(),any());
-        var qa = new AgriAgentOrchestrator.Chat(6,null,"花生苗期为什么怕涝？",null);
-        var qaOut = new HashMap<String,Object>();
-        agent.stream(qa,agent.prepare(qa,null),null,qaOut::put);
-        assertThat(qaOut.get("what_if")).isEqualTo(com.fasterxml.jackson.databind.node.NullNode.instance);
-        assertThat(qaOut.get("sources")).isEqualTo(List.of(hit));
+        @ParameterizedTest @ValueSource(booleans={true,false})
+        void streamsLocalOrStopsAtFourRounds(boolean local) {
+            when(model.reactStep(anyMap())).thenReturn(local?json.createObjectNode().put("type","fallback_local"):calls(json,"locate_on_map","{}"));
+            when(model.reactStream(anyMap(),any())).thenAnswer(inv->{
+                Map<String,Object> body=inv.getArgument(0);
+                assertThat(body.get("allow_tools")).isEqualTo(false);
+                BiConsumer<String,JsonNode> emit=inv.getArgument(1);
+                emit.accept("delta",json.createObjectNode().put("text","完成"));
+                return json.createObjectNode().put("answer","完成").put("provider","ollama").put("model","local");
+            });
+            run(local?"你好":"定位");
+            verify(model,times(local?1:4)).reactStep(anyMap());
+            assertThat(events).containsKeys("delta","done").doesNotContainKey("what_if");
+        }
+
+        @Test void visionIncludesIntervalsWithoutAutomaticDrafts() {
+            var vision=json.createObjectNode().put("topPestName","叶斑病").put("confidence",0.92);
+            vision.putArray("intervals").add("七天内禁止采收");
+            when(model.reactStep(anyMap())).thenAnswer(inv->{
+                JsonNode body=json.valueToTree(inv.getArgument(0,Object.class));
+                assertThat(body.at("/messages/0/content").asText()).contains("花生","东田","叶斑病","0.92","七天内禁止采收");
+                return answer(json);
+            });
+            var chat=new AgriAgentOrchestrator.Chat(6,null,"看看这张照片",null);
+            agent.consult(chat,agent.prepare(chat,null),null,events::put,vision,System.nanoTime());
+            assertThat(events).doesNotContainKeys("actions","what_if");
+        }
+
+        @Test void interruptedStreamNeverCommits() {
+            when(model.reactStep(anyMap())).thenReturn(json.createObjectNode().put("type","fallback_local"));
+            when(model.reactStream(anyMap(),any())).thenReturn(json.createObjectNode().put("answer","未曾发送"));
+            assertThatIllegalStateException().isThrownBy(()->run("你好"));
+            verifyNoInteractions(repo);
+        }
+
+        @Test void viewerCannotCreateCards() {
+            when(model.reactStep(anyMap())).thenReturn(calls(json,"generate_growth_report","{}"),answer(json));
+            var chat=new AgriAgentOrchestrator.Chat(6,null,"生成报告",null);
+            var user=new AuthService.User(1,"viewer","VIEWER",List.of(6L));
+            agent.streamForUser(chat,agent.prepare(chat,user),user,events::put,List.of(6L));
+            assertThat(events).doesNotContainKey("actions");
+        }
     }
 
     @Nested
@@ -569,17 +371,11 @@ class AgriAgentOrchestratorTest {
                     ST_MakeEnvelope(116,34,116.01,34.01,4326),current_date-45) RETURNING id
                     """,Long.class);
             db.update("INSERT INTO irrigation_device(field_id,device_sn,online) VALUES (?,?,true)",field,UUID.randomUUID().toString());
-            when(ai.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().put("intent","BUDGET_COMPARE")
-                    .put("budget_yuan_per_mu",60).put("mentions_heavy_irrigation",true));
-            when(ai.search(anyString(),anyString(),anyString())).thenReturn(new KnowledgeModelClient.SearchHits(
-                    List.of(new KnowledgeModelClient.Hit(1,"花生手册","巡田复核",0.9,null,true)),0.46));
-            when(ai.synthesizeAgent(any(),any())).thenAnswer(call -> {
-                evidence=json.valueToTree(call.getArgument(0,Object.class));
-                BiConsumer<String,JsonNode> emit=call.getArgument(1);
-                emit.accept("meta",json.createObjectNode().put("provider","deterministic").put("model","template"));
-                emit.accept("delta",json.createObjectNode().put("text","复核"));
-                var done=json.createObjectNode().put("answer","复核").put("provider","deterministic").put("model","template");
-                done.put("grounded",true).putArray("sources"); return done;
+
+            when(ai.reactStep(anyMap())).thenAnswer(inv->{
+                evidence=json.valueToTree(inv.getArgument(0,Object.class));
+                if (evidence.path("messages").get(evidence.path("messages").size()-1).path("role").asText().equals("tool")) return answer(json);
+                return calls(json,"evaluate_yield_and_economics","{\"budget_yuan_per_mu\":60}");
             });
         }
         AgentRepository.Session run(DemoScenarioService.Scenario scenario, UUID previous) {
@@ -590,21 +386,25 @@ class AgriAgentOrchestratorTest {
                 agent.stream(chat,session,null,(name,data) -> events.add(name));
                 return null;
             });
-            assertThat(events).containsExactly("stage","trace","what_if","actions","spatial","sources","meta","delta","done");
+
+            assertThat(events).containsSubsequence("stage","delta","trace","done").doesNotContain("what_if");
             return session;
         }
         @Test
         void logsBatchAndReplaysModifiedDecisionAndSpatialDirective() {
             var today=java.time.LocalDate.now(Agronomy.ZONE);
-            when(ai.planAgentTurn(anyMap())).thenReturn(json.createObjectNode().put("intent","FARM_LOG")
-                    .put("requestedLayer","pest").put("spatialRequested",true));
+            doReturn(calls(json,"record_farm_events","{\"description\":\"喷药清沟\"}","locate_on_map","{\"layer\":\"pest\"}"),answer(json))
+                    .when(ai).reactStep(anyMap());
             var parsed=json.createObjectNode().put("isFarmLog",true);
             var events=parsed.putArray("events");
             events.addObject().put("eventType","SPRAY").put("eventDate",today.toString()).put("dosageText","2 桶")
                     .put("productName","吡唑醚菌酯").put("safetyIntervalDays",14).put("totalCostYuan",180);
             events.addObject().put("eventType","DRAIN").put("eventDate",today.toString()).put("remark","清沟");
             when(ai.parseAgentEvents(any())).thenReturn(parsed);
-            var session=run(DemoScenarioService.Scenario.LIVE,null);
+
+            var chat=new AgriAgentOrchestrator.Chat(field,null,"喷药清沟",null);
+            var session=agent.prepare(chat,null);
+            agent.stream(chat,session,null,(event,data)->{});
             var turn=repo.turns(session.id(),null).getFirst();
             assertThat(turn.at("/spatialDirective/switchLayer").asText()).isEqualTo("pest");
             var card=turn.at("/actions/0");
@@ -629,70 +429,23 @@ class AgriAgentOrchestratorTest {
         }
 
         @Test
-        void vetoCannotDispatchAndAlternativeCanBeRejected() {
+
+        void vetoCannotDispatch() {
             var session=run(DemoScenarioService.Scenario.HARVEST,null);
             var cards=repo.turns(session.id(),null).getFirst().required("actions");
-            assertThat(cards.size()).isEqualTo(2);
+            assertThat(cards.size()).isOne();
             var request=new org.springframework.mock.web.MockHttpServletRequest();
             assertThatThrownBy(()->actions.approve(cards.get(0).required("id").longValue(),null,request))
                     .isInstanceOfSatisfying(ResponseStatusException.class,e->assertThat(e.getStatusCode().value()).isEqualTo(400));
-            long id=cards.get(1).required("id").longValue();
-            request.setAttribute(com.peanut.module.auth.AuthHttp.class.getName()+".user",
-                    new AuthService.User(2,"operator","OPERATOR",List.of(field+1)));
-            assertThatThrownBy(()->actions.reject(id,"越权",request))
-                    .isInstanceOfSatisfying(ResponseStatusException.class,e->assertThat(e.getStatusCode().value()).isEqualTo(403));
-            var local=new org.springframework.mock.web.MockHttpServletRequest();
-            assertThat(actions.reject(id,"暂缓",local).path("status").asText()).isEqualTo("REJECTED");
-            assertThat(actions.list(field,local)).hasSize(2);
         }
-
-        @Test
-        void computesSolubleCalciumFromConfirmedPrescription() {
-            db.update("""
-                    INSERT INTO prescription_map(field_id,map_type,zones,summary,status)
-                    VALUES (?,'fertilize','{}','{"total_area_mu":20,"total_cao_kg":5.20}','confirmed')
-                    """,field);
-            var chat = new AgriAgentOrchestrator.Chat(field,null,"比较方案",AgentStrategyMode.ECO_GREEN);
-            var session = agent.prepare(chat,null);
-            scenarios.with(DemoScenarioService.Scenario.FLOWERING,() -> {
-                agent.stream(chat,session,null,(name,data) -> {});
-                return null;
-            });
-            var plan = repo.turns(session.id(),null).getFirst().at("/trace/proposedActionPreview");
-            assertThat(plan.get("totalWaterM3").decimalValue()).isEqualByComparingTo("300");
-            assertThat(plan.get("calciumNitrateKg").decimalValue()).isEqualByComparingTo("20");
-            assertThat(plan.get("solutionPct").decimalValue()).isPositive().isLessThanOrEqualTo(new BigDecimal("0.4"));
-        }
-
-        @Test
-        void diagnosesFourSnapshotsAndReplaysOnlyLastThreeTurns() {
+        @Test void comparesOnlyOnRequestAndRetainsThreeTurns() {
             UUID id=null;
-            var losses=new HashSet<BigDecimal>();
-            for (var scene : DemoScenarioService.Scenario.values()) {
-                var session=run(scene,id);
-                id=session.id();
-                losses.add(evidence.at("/whatIf/atRiskYuanPerMu").decimalValue());
-                assertThat(evidence.path("expertSteps").size()).isEqualTo(4);
-                assertThat(evidence.at("/whatIf/recommended/withinBudget").booleanValue()).isTrue();
-                assertThat(evidence.path("options").size()).isBetween(3,4);
-                switch (scene) {
-                    case LIVE -> assertThat(evidence.at("/scenario/code").asText()).isEqualTo("live");
-                    case FLOWERING -> assertThat(evidence.at("/whatIf/recommended/action").asText()).isEqualTo("IRRIGATION_AND_CALCIUM");
-                    case POD -> assertThat(evidence.path("conflicts").toString()).contains("控旺与禁喷窗口");
-                    case HARVEST -> {
-                        assertThat(evidence.at("/safetyVeto/level").asText()).isEqualTo("BLOCK");
-                        var trace = repo.turns(id,null).getLast().path("trace");
-                        assertThat(trace.path("safetyVeto").booleanValue()).isTrue();
-                        assertThat(trace.path("level").asText()).isEqualTo("BLOCK");
-                        assertThat(evidence.at("/safetyVeto/sevenDayAvoidableLossYuanPerMu").decimalValue()).isPositive();
-                        assertThat(evidence.at("/whatIf/recommended/action").asText()).isEqualTo("TIMELY_HARVEST");
-                    }
-                }
+            for (var scene:DemoScenarioService.Scenario.values()) {
+                id=run(scene,id).id();
+                assertThat(repo.turns(id,null).getLast().at("/whatIf/whatIf/recommended").isObject()).isTrue();
             }
-            assertThat(losses).hasSize(4);
             run(DemoScenarioService.Scenario.LIVE,id);
-            assertThat(evidence.path("history").size()).isEqualTo(3);
-            assertThat(evidence.at("/history/0/scenarioKey").asText()).isEqualTo("flowering_drought");
+            assertThat(evidence.path("messages").size()).isEqualTo(10);
             assertThat(repo.sessions(field,null)).hasSize(1);
             assertThat(repo.turns(id,null)).hasSize(5);
             var other=new AuthService.User(11,"reader","VIEWER",List.of(field));

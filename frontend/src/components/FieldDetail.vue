@@ -80,6 +80,20 @@ const sampleText = time =>
     : sampleAge(time, now.value) + (time && isStaleSample(time, now.value) ? ' · 已过期' : '')
 const sourceTag = source => (source === 'scenario' ? '演练' : source === 'simulated' ? '模拟' : '')
 const ndvi = computed(() => metrics.value?.ndviStats)
+const sourceSummary = computed(() => {
+  if (scenarios.scenario?.active) return '演练'
+  const m = metrics.value
+  if (!m) return ''
+  const samples = [
+    [m.relativeFcPct, m.moistureSource, m.moistureAt],
+    [m.soilTempC, m.soilTempSource, m.soilTempAt],
+    [ndvi.value?.mean, m.ndviSimulated ? 'simulated' : 'real', m.ndviAt]
+  ].filter(([value]) => value != null)
+  const tags = new Set(samples.map(([,source]) => sourceTag(source) || (source === 'real' ? '实测' : '')).filter(Boolean))
+  if (samples.some(([, ,time]) => time && isStaleSample(time, now.value))) tags.add('有过期读数')
+  return [...tags].join(' · ')
+})
+defineExpose({refreshAgentContext:refresh})
 const ndviRing = computed(() => {
   const { red_pct: red, yellow_pct: yellow, green_pct: green } = ndvi.value ?? {}
   if (![red, yellow, green].every(v => Number.isFinite(v) && v >= 0) || red + yellow + green <= 0) return undefined
@@ -240,6 +254,7 @@ const types = {
       </div>
       <div class="fd-head-meta">
         <div class="fd-identity">
+          <span v-if="sourceSummary" class="fd-source-chip">{{ sourceSummary }}</span>
           <span v-if="stageBadgeText" class="fd-stage-pill">{{ stageBadgeText }}</span>
           <span class="fd-sub">{{ areaText }}<template v-if="field.variety"> · {{ field.variety }}</template></span>
         </div>
@@ -309,9 +324,6 @@ const types = {
             </div>
             <div class="fd-tile-foot">
               <span v-if="moisture">适宜 {{ moisture.min }}–{{ moisture.max }}%</span>
-              <span v-if="sourceTag(metrics?.moistureSource)" class="fd-source-chip">{{ sourceTag(metrics.moistureSource) }}</span>
-              <span v-else-if="metrics?.relativeFcPct != null">{{ sampleText(metrics.moistureAt) }}</span>
-              <span v-else>等待传感上报</span>
             </div>
           </section>
 
@@ -319,16 +331,12 @@ const types = {
           <section class="fd-tile">
             <div class="fd-tile-head">
               <span>土壤温度</span>
-              <span v-if="sourceTag(metrics?.soilTempSource)" class="fd-source-chip">{{ sourceTag(metrics.soilTempSource) }}</span>
             </div>
             <div class="fd-tile-val" :title="metrics?.soilTempC != null ? sampleText(metrics.soilTempAt) : ''">
               <template v-if="metrics?.soilTempC != null">
                 <strong>{{ display(metrics.soilTempC, 1) }}</strong><small>°C</small>
               </template>
               <span v-else class="fd-muted-val">—</span>
-            </div>
-            <div class="fd-tile-foot">
-              <span>{{ metrics?.soilTempC != null ? sampleText(metrics.soilTempAt) : '等待传感上报' }}</span>
             </div>
           </section>
 
@@ -344,16 +352,12 @@ const types = {
                 :aria-label="`胁迫 ${ndvi.red_pct}% · 中等 ${ndvi.yellow_pct}% · 良好 ${ndvi.green_pct}%`"
               />
             </div>
-            <div class="fd-tile-val">
+            <div class="fd-tile-val" :title="ndvi?.mean != null ? sampleText(metrics.ndviAt) : undefined">
               <strong v-if="ndvi?.mean != null">{{ display(ndvi.mean, 2) }}</strong>
               <span v-else class="fd-muted-val">—</span>
             </div>
             <div class="fd-tile-foot">
-              <template v-if="ndvi?.mean != null">
-                <span>{{ sampleText(metrics.ndviAt) }}</span>
-                <span v-if="metrics?.ndviSimulated" class="fd-source-chip">模拟</span>
-              </template>
-              <a v-else class="fd-tile-link" :href="`#/patrol/missions?fieldId=${field.id}`">
+              <a v-if="ndvi?.mean == null" class="fd-tile-link" :href="`#/patrol/missions?fieldId=${field.id}`">
                 发起巡田采样 <ArrowRight aria-hidden="true" />
               </a>
             </div>
@@ -401,8 +405,8 @@ const types = {
             </li>
           </ul>
           <p v-else class="fd-empty-note">天气预报暂无</p>
-          <p v-if="forecast?.tips?.length" class="fd-weather-tip">
-            {{ forecast.tips[0] }}
+          <p v-if="forecast?.tips?.length" class="fd-weather-tip" :title="forecast.tips.join('；')">
+            {{ forecast.tips[0].split(/[。；]/)[0] }}
           </p>
         </section>
       </div>
@@ -838,13 +842,14 @@ const types = {
   color: var(--pine, #143326);
 }
 .fd-tile-val strong {
-  font-size: 20px;
+  font-size: 24px;
+  color: var(--command-ink, inherit);
   font-weight: 750;
   letter-spacing: -0.025em;
   line-height: 1.15;
 }
 .fd-tile-val.is-text strong {
-  font-size: 15.5px;
+  font-size: 17px;
   letter-spacing: -0.01em;
 }
 .fd-tile-val small {
@@ -986,6 +991,9 @@ const types = {
   color: var(--command-muted, #627b6e);
 }
 .fd-weather-tip {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin: 0;
   padding: 7px 10px;
   border-radius: 9px;

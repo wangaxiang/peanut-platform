@@ -127,6 +127,86 @@ def cloud_plan(config, messages, tools, timeout=12.0):
         return None
 
 
+def react_step(config, messages, tools=None, timeout=30.0):
+    """Run one OpenAI-compatible ReAct step supporting parallel tool calls."""
+    if not config.use_cloud:
+        return None
+    options = {"temperature": 0.25, "max_tokens": 900}
+    if tools:
+        options["tools"] = tools
+        options["tool_choice"] = "auto"
+    try:
+        message, _ = _cloud_message(config, messages, timeout, **options)
+        raw_calls = message.get("tool_calls")
+        if isinstance(raw_calls, list) and raw_calls:
+            parsed_calls = []
+            clean_raw_calls = []
+            for idx, call in enumerate(raw_calls):
+                fn = (call or {}).get("function") or {}
+                name = fn.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                call_id = call.get("id") or f"call_{idx}"
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, dict):
+                    args = raw_args
+                    raw_args_str = json.dumps(raw_args, ensure_ascii=False)
+                elif isinstance(raw_args, str) and raw_args.strip():
+                    try:
+                        loaded = json.loads(raw_args)
+                        args = loaded if isinstance(loaded, dict) else {}
+                    except ValueError:
+                        args = {}
+                    raw_args_str = raw_args
+                else:
+                    args = {}
+                    raw_args_str = "{}"
+                parsed_calls.append({"id": call_id, "name": name.strip(), "arguments": args})
+                clean_raw_calls.append({
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name.strip(), "arguments": raw_args_str},
+                })
+            if parsed_calls:
+                assistant_msg = {
+                    "role": "assistant",
+                    "content": message.get("content") or "",
+                    "tool_calls": clean_raw_calls,
+                }
+                return {
+                    "type": "tool_calls",
+                    "provider": "openai_compat",
+                    "model": config.model,
+                    "assistant_message": assistant_msg,
+                    "tool_calls": parsed_calls,
+                }
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return {
+                "type": "answer",
+                "provider": "openai_compat",
+                "model": config.model,
+                "content": content.strip(),
+            }
+        raise ValueError("Empty ReAct cloud response")
+    except STREAM_ERRORS as error:
+        LOG.warning("Cloud ReAct step failed: %s", type(error).__name__)
+        return None
+
+
+def quick_complete(config, messages, timeout=8.0, max_tokens=220):
+    """Short non-streaming completion for morning briefings."""
+    if not config.use_cloud:
+        return None
+    try:
+        message, _ = _cloud_message(config, messages, timeout, temperature=0.3, max_tokens=max_tokens)
+        content = message.get("content")
+        return content.strip() if isinstance(content, str) and content.strip() else None
+    except STREAM_ERRORS as error:
+        LOG.warning("Quick cloud completion failed: %s", type(error).__name__)
+        return None
+
+
 def chat(config, messages, *, stream, local_client, keep_alive, options):
     """Return provider, model and an iterator of (text, finish reason)."""
     if config.use_cloud:

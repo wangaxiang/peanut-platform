@@ -426,6 +426,18 @@ async function submitTreatment(event) {
   } catch (error) { formError.value = pestError(error, '施药记录保存失败') }
   finally { saving.value = false }
 }
+function refreshAgentContext(action) {
+  if (!['PEST_REVIEW','PRESCRIPTION_DRAFT'].includes(action?.actionType)) return
+  const id=main.value?.detection?.id
+  return Promise.all([
+    loadOverview(), loadLedger(), loadQueue(),
+    detailOpen.value && chosenId.value && loadDetail(chosenId.value),
+    id && getPestDetail(id).then(detail=>{
+      if (main.value?.detection?.id===id) main.value=detail
+    }).catch(()=>{}),
+  ])
+}
+defineExpose({refreshAgentContext})
 async function refreshRecord(record) {
   if (main.value?.detection.id === record.id) main.value = { ...main.value, detection: record }
   if (drawer.value?.detection.id === record.id) drawer.value = { ...drawer.value, detection: record }
@@ -525,7 +537,7 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
 <template>
   <main class="pest-workbench">
     <header class="bp-page-bar">
-      <div><h1>病虫害识别与智能防控</h1><p>上传田间影像，查看识别结果与防治建议。</p></div>
+      <div><h1>病虫害防控</h1><p>上传照片，看看是什么病虫、该怎么防治。</p></div>
       <div class="pest-actions">
         <el-button v-if="writable" class="bp-page-action is-primary" :icon="UploadFilled" @click="focusSection('upload')">上传图片识别</el-button>
         <el-button v-if="writable" class="bp-page-action is-simulation" :icon="Grid" @click="focusSection('samples')">体验标准样本</el-button>
@@ -549,8 +561,8 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
       <div class="bp-hero-chips" aria-label="植保态势指标">
         <span class="bp-hero-chip">近 7 日检出 <strong>{{ overview?.stats.detected_last_7_days ?? '—' }}</strong> 条
           <span v-if="structure" class="pest-structure-bar" role="img" :style="{ '--disease-share': structure.share * 100 + '%' }"
-            :aria-label="`病害 ${structure.disease} · 虫害 ${structure.insect}（单图可含多类）`"
-            :title="`病害 ${structure.disease} · 虫害 ${structure.insect}（单图可含多类）`"><span /></span>
+            :aria-label="`病害 ${structure.disease} · 虫害 ${structure.insect}`"
+            :title="`病害 ${structure.disease} · 虫害 ${structure.insect}`"><span /></span>
         </span>
         <button type="button" class="bp-hero-chip" @click="tab='queue'">待处置风险 <strong>{{ overview ? pendingRisk : '—' }}</strong>
           <small v-if="priorityCount" class="pest-queue-count">优先复核 {{ priorityCount }}</small>
@@ -673,7 +685,7 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
       <section v-else-if="tab === 'queue'" v-loading="queueBusy" class="pest-card pest-queue" key="queue">
         <header class="pest-section-head"><h2>优先复核队列</h2><el-button @click="loadQueue">刷新队列</el-button></header>
         <p v-if="queueError" class="pest-warning" role="alert">{{ queueError }}</p>
-        <p v-else-if="!queueBusy && !queue.length" class="pest-muted">所选地块暂无待复核影像。</p>
+        <p v-else-if="!queueBusy && !queue.length" class="pest-muted">这块田没有待复核的照片。</p>
         <div v-else class="pest-queue-grid">
           <article v-for="entry in queue" :key="entry.id" class="pest-queue-item">
             <PestPhoto :path="entry.imageUrl" />
@@ -737,7 +749,7 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
           </template></el-table-column>
           <el-table-column label="等级与预警" min-width="92"><template #default="{ row }">
             <span class="pest-badge" :data-severity="row.severity">{{ severity[row.severity] }}</span>
-            <small>{{ row.alertSent ? '已触发预警' : diagnoses(row).length ? '24h 静默去重' : '无预警' }}</small>
+            <span>{{ row.alertSent ? '已预警' : '已记录' }}</span>
           </template></el-table-column>
           <el-table-column label="处置与复核" min-width="104"><template #default="{ row }">
             <strong>{{ handlingStatuses[row.handlingStatus] }}</strong><small>{{ expertStatuses[row.expertStatus] }}</small>
@@ -779,7 +791,7 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
           <ul v-if="drawer.alerts.length"><li v-for="alert in drawer.alerts" :key="alert.id">
             <strong>{{ alert.message }}</strong><small>{{ pestTime(alert.created_at) }} · {{ alert.channel === 'platform' ? '平台预警' : alert.channel }}</small>
           </li></ul>
-          <p v-else>{{ diagnoses(drawer.detection).length ? '24h 内同地块同病害已静默去重。' : '本次识别无预警。' }}</p>
+          <p v-else>已记录</p>
         </section>
       </template>
     </el-drawer>

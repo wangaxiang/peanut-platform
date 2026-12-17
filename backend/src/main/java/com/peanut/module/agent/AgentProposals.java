@@ -46,13 +46,14 @@ class AgentProposals {
             case "ndvi" -> "NDVI 长势";
             case "prescription" -> "变量处方";
             case "pest" -> "病虫害";
+            case "devices" -> "在线设备";
             default -> field.name();
         };
         return new Spatial(field.id(),field.name(),intent.path("spatialRequested").asBoolean()
                 ? "按用户要求定位地块" : "本轮决策地块",layer,label,List.of());
     }
 
-    private Card card(String type,ObjectNode payload,String reason) {
+    Card card(String type,ObjectNode payload,String reason) {
         // Reserve the public SSE id. The row and its turn commit together after stream verification.
         long id=db.sql("SELECT nextval(pg_get_serial_sequence('agent_action_audit','id'))").query(Long.class).single();
         return new Card(id,payload.required("fieldId").longValue(),type,
