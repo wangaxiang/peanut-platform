@@ -34,7 +34,7 @@ export const levelNames = {
   fertilize: { skip:'免施', low:'轻施', medium:'标准', high:'重施' },
   spray: { skip:'免喷', low:'轻防', medium:'常防', high:'重点防治' },
 }
-export const palettes = { fertilize: ['#eef4f0', '#a7dfc0', '#38a169', '#145b40'], spray: ['#eef7f1', '#fde68a', '#f59e0b', '#dc2626'] }
+export const palettes = { fertilize: ['#cbd5e1', '#a7dfc0', '#38a169', '#145b40'], spray: ['#cbd5e1', '#fde68a', '#f59e0b', '#dc2626'] }
 export const statuses = { draft: '草稿', confirmed: '已确认', executing: '执行中', executed: '已完成', failed: '执行失败', cancelled: '已取消' }
 export const pestNames = { leaf_spot: '叶斑病', rust: '锈病', stem_rot: '茎腐病', southern_blight: '白绢病', aphid: '蚜虫', spider_mite: '红蜘蛛', grub: '蛴螬', bollworm: '棉铃虫' }
 export function operationsLink(fieldId, options={}) {

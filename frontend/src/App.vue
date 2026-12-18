@@ -32,10 +32,9 @@ const tabs = [
   { href: '#/knowledge/chunks', title: '知识库管理', component: defineAsyncComponent(() => import('./views/ChunkAdmin.vue')) },
 ]
 const patrolTabs = [
-  { href: '#/patrol/overview', title: '监测驾驶舱', component: defineAsyncComponent(() => import('./views/IotOverview.vue')) },
-  { href: '#/patrol/devices', title: '设备接入与模拟', component: defineAsyncComponent(() => import('./views/DeviceManagement.vue')) },
-  { href: '#/patrol/analytics', title: '曲线与告警', component: defineAsyncComponent(() => import('./views/IotAnalytics.vue')) },
+  { href: '#/patrol/overview', title: '监测与告警', component: defineAsyncComponent(() => import('./views/IotOverview.vue')) },
   { href: '#/patrol/missions', title: '无人机巡田', component: defineAsyncComponent(() => import('./views/PatrolMissions.vue')) },
+  { href: '#/patrol/devices', title: '设备管理', component: defineAsyncComponent(() => import('./views/DeviceManagement.vue')) },
 ]
 
 const hash = ref(window.location.hash || tabs[0].href)
@@ -172,7 +171,7 @@ async function loadHeader() {
   weather.value = null
   await Promise.allSettled([
     weatherField.value && getWeather(weatherField.value.id).then(value => { if (request === headerRequest) weather.value = value }),
-    alertStats(id ? { fieldId: id } : {}).then(value => { if (request === headerRequest) alertCount.value = value.open }),
+    alertStats({fieldId:id || undefined, source:'all'}).then(value => { if (request === headerRequest) alertCount.value = value.open }),
   ])
 }
 watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], (_, previous, cleanup) => {
@@ -254,12 +253,12 @@ async function chooseField(id) {
     '#/fields': ['lng','lat'],
     '#/operations': ['prescriptionId','fromPrescriptionId','flightId','create','targetPestCode','mapType'],
     '#/pest': ['detectionId','lat','lng','capture'],
-    '#/patrol/analytics': ['alertId','deviceId','serial'],
+    '#/patrol/overview': ['alertId','deviceId','serial'],
     '#/patrol/devices': ['deviceId','tab'],
     '#/patrol/missions': ['flightId','ndvi','draft'],
   }
   const changes=Object.fromEntries((stale[path] ?? []).map(key=>[key,null]))
-  if (path==='#/patrol/analytics' && new URLSearchParams(query).has('alertId')) changes.view='alerts'
+  if (path==='#/patrol/overview' && new URLSearchParams(query).has('alertId')) changes.view='alerts'
   replaceHashParams({...changes,fieldId:id || null})
 }
 function openCopilot() {
@@ -360,7 +359,7 @@ function compatibleRoute(value) {
   const params = new URLSearchParams(search)
   const device = /^#\/patrol\/devices\/(\d+)$/.exec(path)
   const ndvi = /^#\/patrol\/ndvi\/(\d+)$/.exec(path)
-  const sensor = /^#\/sensors\/([A-Za-z0-9_-]{1,64})$/.exec(path)
+  const sensor = /^#\/sensors\/([^/]+)$/.exec(path)
   let target = path || tabs[0].href
   if (path === '#/prescriptions') {
     target = '#/operations'
@@ -373,10 +372,13 @@ function compatibleRoute(value) {
   } else if (path === '#/patrol/simulator') {
     target = '#/patrol/devices'
     params.set('source', 'simulated')
-  } else if (sensor || ['#/sensors','#/patrol/sensors/legacy','#/patrol/alerts'].includes(path)) {
-    target = '#/patrol/analytics'
-    if (path.endsWith('/alerts')) params.set('view','alerts')
-    if (sensor) params.set('serial',sensor[1])
+  } else if (sensor || ['#/patrol/analytics','#/sensors','#/patrol/sensors/legacy','#/patrol/alerts'].includes(path)) {
+    target = '#/patrol/overview'
+    if (path.endsWith('/alerts') && !params.has('view')) params.set('view','alerts')
+    if (sensor && !params.has('serial')) {
+      try { params.set('serial',decodeURIComponent(sensor[1])) }
+      catch { params.set('serial',sensor[1]) }
+    }
   } else if (ndvi || ['#/patrol','#/patrol/flights','#/patrol/ndvi'].includes(path)) {
     target = '#/patrol/missions'
     if (path.includes('/flights') || path.includes('/ndvi')) params.set('view','flights')
@@ -485,7 +487,7 @@ onBeforeUnmount(() => {
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
-        <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @request-iot-access="iotAccessPanel?.show()" @copilot="openPageCopilot" />
+        <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @alerts-changed="loadHeader" @request-iot-access="iotAccessPanel?.show()" @copilot="openPageCopilot" />
         <MapView v-else-if="current.component === MapView" ref="mapView" v-bind="fieldRoute" :dark="dark"
                  @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPageCopilot" @consult="runCommand" @open-agent="openAgent" />
         <component v-else-if="current.href === '#/knowledge'" ref="activePage" :is="current.component" @copilot="openPageCopilot"

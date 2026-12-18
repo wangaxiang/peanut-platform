@@ -1,19 +1,22 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { CircleCheck, Connection, MagicStick } from '@element-plus/icons-vue'
-import { ElEmpty, ElSkeleton, ElMessage } from 'element-plus'
+import AlertCenter from './AlertCenter.vue'
+import SensorMonitoring from './SensorMonitoring.vue'
+import TelemetryChart from '../components/TelemetryChart.vue'
+import {replaceHashParams} from '../composables/hashRoute'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage } from 'element-plus'
 import { deploySimulatorKit } from '../api/iot'
 import DeviceHealthTag from '../components/common/DeviceHealthTag.vue'
 import SimulationBadge from '../components/common/SimulationBadge.vue'
-import BaseEChart from '../components/common/BaseEChart.vue'
+
 import DeviceLocationMap from '../components/DeviceLocationMap.vue'
-import { canEditIot, getDeviceDetail, getDeviceMap, getDeviceTypes, getIotOverview, getMetricDefinitions, iotFields, iotRole, iotSession, isIotAdmin } from '../api/iot'
-import { soilMoistureStatus } from '../api/agronomy'
+import { canEditIot, getDeviceDetail, getDeviceMap, actOnAlert, getAlerts, compareTelemetry, getIotOverview, getMetricDefinitions, iotFields, iotRole, iotSession, isIotAdmin } from '../api/iot'
+import { soilMoistureStatus, agronomyBand, hasFieldCapacity } from '../api/agronomy'
 import { formatTime, requestMessage } from '../api/patrol'
 
 import { useStompClient } from '../composables/useStompClient'
 import { formatMetricValue } from '../composables/telemetryDisplay'
-const props=defineProps({fieldId:Number,fieldChoices:Array})
+const props=defineProps({route:String,fieldId:Number,fieldChoices:Array})
 const readings=ref(null), definitions=ref([]), readingError=ref(''), readingLoading=ref(false)
 const expandedReadings=ref(false)
 const coreMetrics=['soil_moisture_vwc_pct','soil_temp_c','air_temp_c','air_humidity_pct']
@@ -30,48 +33,20 @@ function displayValue(value, code) {
 }
 let socket, statusSubscription, noticeTimer
 const filters=reactive({fieldId:props.fieldId,deviceType:'',hours:24})
-const summary=ref(null), spatial=ref(null), types=ref([])
-const plainMetrics={soil_moisture_vwc_pct:'土壤墒情',soil_temp_c:'地温',air_temp_c:'空气温度',air_humidity_pct:'空气湿度'}
-function copilotPrompt() {
-  if (!summary.value || loading.value) return ''
-  const metrics=summary.value?.metrics??[]
-  const detail=metrics.slice(0,5).map(metric=>[plainMetrics[metric.code]??metric.label,
-    displayValue(metric.reading.value,metric.code),metric.reading.unit,metric.reading.source==='simulated'?'模拟':'实测',
-    freshness[metric.freshness]].join(' ')).join('；')
-  const alerts=summary.value?.alerts.slice(0,3).map(row=>row.title+(row.source==='simulated'?'（模拟）':'')).join('；')
-  return '请分析当前监测驾驶舱，指出需要现场核实的指标与告警，区分真实与模拟来源。\n'
-    +'环境指标：'+(detail||'暂无')+'。\n最近告警：'+(alerts||'暂无')+'。'
-}
-const emit=defineEmits(['copilot'])
-function refreshAgentContext(action) {
-  if (['ALERT_RESOLVE','IRRIGATION_TASK','PATROL_MISSION'].includes(action?.actionType)) return refresh()
-}
-defineExpose({copilotPrompt,refreshAgentContext})
-
-const sourceName = metric => ({simulated:'模拟',scenario:'演练',real:'实测'}[metric.reading.source] || '')
-const metricHint = metric => [metric.deviceName,sourceName(metric),freshness[metric.freshness]].filter(Boolean).join(' · ')
-const sourceLabel = computed(()=>{
-  const rows=summary.value?.metrics ?? []
-  const devices=new Set(rows.map(row=>row.deviceId ?? row.deviceName))
-  const name=devices.size>1 ? '多台设备' : rows[0]?.deviceName?.split('·').at(-1).trim()
-  return [name,[...new Set(rows.map(sourceName).filter(Boolean))].join(' / ')].filter(Boolean).join(' · ')
-})
-const summaryError=ref(''), mapError=ref(''), typeError=ref('')
+const summary=ref(null), spatial=ref(null)
+const plainMetrics={soil_moisture_vwc_pct:'土壤墒情',soil_temp_c:'土壤温度',air_temp_c:'空气温度',air_humidity_pct:'空气湿度'}
+const summaryError=ref(''), mapError=ref('')
 const loading=ref(true), selected=ref(null), recentView=ref(null)
 const freshness={fresh:'数据新鲜',stale:'数据已过期',never:'从未上报'}
-const severity={info:'提示',warning:'警告',critical:'严重'}
-const integers=new Intl.NumberFormat('zh-CN')
-const percentages=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1})
 const soilCode=coreMetrics[0]
 let request=0,timer
 const selectedRow=computed(()=>spatial.value?.devices?.find(row=>row.id===selected.value))
-const soilMetric=computed(()=>summary.value?.metrics.find(metric=>metric.code===soilCode))
-const otherMetrics=computed(()=>summary.value?.metrics.filter(metric=>metric.code!==soilCode) ?? [])
+const soilMetric=computed(()=>summary.value?.metrics?.find(metric=>metric.code===soilCode))
 const soil=computed(()=>{
   const metric=soilMetric.value
-  if (!metric) return null
+  if (metric?.reading?.value==null) return null
   const field=props.fieldChoices?.find(item=>item.id===metric.fieldId)
-  return soilMoistureStatus(metric.reading.value,metric.fieldCapacityVwc,field?.currentGrowthStage)
+  return soilMoistureStatus(metric.reading.value,capacity.value,field?.currentGrowthStage)
 })
 const soilGauge=computed(()=>{
   const { min, max, percent }=soil.value
@@ -79,42 +54,111 @@ const soilGauge=computed(()=>{
   return { '--fc-start':`${min/limit*100}%`, '--fc-end':`${max/limit*100}%`,
     '--fc-marker':`${Math.min(100, Math.max(0,percent/limit*100))}%` }
 })
-const situation=computed(()=>{
-  const snapshot=summary.value
-  if (!snapshot) return {tone:'normal', title:summaryError.value ? '监测概况暂不可用' : '正在汇总监测态势…'}
-  if (snapshot.activeAlerts) return {tone:'danger', title:`检测到 ${snapshot.activeAlerts} 条活动告警，建议优先处置`}
-  if (snapshot.offline) return {tone:'warn', title:`有 ${snapshot.offline} 台设备离线，建议排查`}
-  if (!snapshot.total) return {tone:'normal', title:'当前筛选范围暂无设备'}
-  return {tone:'normal', title:props.fieldId ? '当前地块监测平稳 · 全部设备在线' : '当前基地监测平稳 · 全部设备在线'}
+const emit=defineEmits(['copilot','alerts-changed'])
+const query=computed(()=>new URLSearchParams(props.route?.split('?')[1]))
+const param=k=>query.value.get(k)
+const mode=computed(()=>{
+  const view=param('view')
+  if(view==='history')return 'history'
+  if(param('alertId'))return 'home'
+  if(view==='alerts')return param('status')&&param('status')!=='open'?'history':'home'
+  return ['table','compare'].includes(view)||param('serial')||param('deviceId')?'compare':'home'
 })
-const activityTab=computed(()=>recentView.value ?? (summary.value?.alerts.length ? 'alerts' : 'events'))
-const chartRows=computed(()=>summary.value?.types ?? [])
-const typeChartOption=computed(()=>{
-  const rows=chartRows.value
-  const names=new Map(rows.map(row=>[row.type,row.name]))
-  return colors=>({
-    color:[colors.green,colors.amber],
-    legend:{ bottom:0, itemWidth:12, itemHeight:8, textStyle:{color:colors.ink}, selectedMode:false },
-    grid:{ left:108, right:22, top:6, bottom:36 },
-    tooltip:{ trigger:'item', formatter:({dataIndex})=>{
-      const row=rows[dataIndex]
-      return `${row.name}\n在线 ${row.online} 台 · 离线 ${row.total-row.online} 台`
-    }},
-    xAxis:{ type:'value', minInterval:1, splitNumber:4, axisLabel:{color:colors.muted,hideOverlap:true},
-      splitLine:{lineStyle:{color:colors.line}} },
-    yAxis:{ type:'category', data:rows.map(row=>row.type), inverse:true, triggerEvent:true, axisTick:{show:false},
-      axisLine:{show:false}, axisLabel:{color:colors.ink, width:100, overflow:'truncate', formatter:value=>names.get(value)} },
-    series:[
-      { name:'在线', type:'bar', stack:'devices', barMaxWidth:16, cursor:'pointer', data:rows.map(row=>row.online) },
-      { name:'离线', type:'bar', stack:'devices', barMaxWidth:16, cursor:'pointer', data:rows.map(row=>row.total-row.online) },
-    ],
-  })
-})
-function openChartType(event) {
-  const type=event.componentType==='yAxis' ? event.value : chartRows.value[event.dataIndex]?.type
-  if (type) window.location.hash=link('devices',{deviceType:type})
+const center=ref(), advanced=ref(), live=ref(false)
+const alerts=ref([]), count=ref(0), alertError=ref(''), busy=ref(false)
+const tab=computed(()=>recentView.value??(count.value||param('view')==='alerts'||param('alertId')?'alerts':'map'))
+const periods={'1h':[1,'1m','1小时'],'6h':[6,'5m','6小时'],'24h':[24,'15m','24小时'],'7d':[168,'1h','7天'],'30d':[720,'6h','30天']}
+const preset=ref('24h'), choice=ref('')
+watch([query,()=>props.fieldId],([next,id],[previous,oldId]=[])=>{
+  if(previous?.has('alertId')&&!next.has('alertId')&&id===oldId&&next.get('metric')===previous.get('metric')&&next.get('preset')===previous.get('preset')) return
+  choice.value=param('metric')||''
+  preset.value=Object.hasOwn(periods,param('preset'))?param('preset'):'24h'
+  recentView.value=null
+},{immediate:true})
+const metrics=computed(()=>(summary.value?.metrics??[]).filter(m=>m.reading?.value!=null))
+const extras=computed(()=>metrics.value.filter(m=>!coreMetrics.includes(m.code)).map(m=>m.code))
+const find=code=>metrics.value.find(m=>m.code===code)
+const current=computed(()=>choice.value||[...coreMetrics,...extras.value].find(c=>find(c)?.reading?.value!=null)||soilCode)
+const name=code=>plainMetrics[code]||find(code)?.label||metricNames.value.get(code)?.displayName||code
+const profile=id=>props.fieldChoices?.find(f=>f.id===id)
+const capacity=computed(()=>soilMetric.value?.fieldCapacityVwc??profile(soilMetric.value?.fieldId)?.fieldCapacityVwc)
+const relative=computed(()=>hasFieldCapacity(capacity.value))
+const unit=c=>c===soilCode?(relative.value?'% FC':'% VWC'):find(c)?.reading.unit||''
+function value(c){
+  const n=find(c)?.reading.value
+  if(n==null) return '—'
+  return c===soilCode&&relative.value?(n*100/capacity.value).toFixed(1):displayValue(n,c)
 }
-const metricLink=metric=>'#/patrol/devices/'+metric.deviceId+'?tab=live'
+function hint(c){
+  const m=find(c)
+  return m?[m.deviceName,m.reading.source==='simulated'?'模拟':'实测',formatTime(m.reading.timestamp),freshness[m.freshness]].filter(Boolean).join(' · '):'暂无读数'
+}
+const band=computed(()=>current.value===soilCode&&relative.value?
+  agronomyBand(profile(soilMetric.value.fieldId)?.currentGrowthStage,'relative_fc_pct',capacity.value):null)
+const points=ref([]), bounds=ref([]), chartError=ref(''), fetching=ref(false)
+const series=computed(()=>[{
+  label:name(current.value)+' · '+unit(current.value),simulated:find(current.value)?.reading.source==='simulated',
+  data:points.value,thresholds:band.value?[{name:'缺水参考',value:band.value.min,agronomy:true}]:[]
+}])
+let chartRequest=0
+async function curve(){
+  const token=++chartRequest
+  const code=current.value, m=find(code)
+  chartError.value=''
+  fetching.value=false
+  if(!m||mode.value!=='home'){points.value=[];return}
+  fetching.value=true
+  const [hours,interval]=periods[preset.value]
+  const end=Date.now(),start=end-hours*3600000
+  try{
+    const data=await compareTelemetry({deviceIds:String(m.deviceId),metrics:code,interval,
+      source:m.reading.source,start:new Date(start).toISOString(),end:new Date(end).toISOString()})
+    if(token!==chartRequest)return
+    bounds.value=[start,end]
+    points.value=data.rows.map(row=>({x:Date.parse(row.time),y:code===soilCode&&relative.value&&row.value!=null?row.value*100/capacity.value:row.value}))
+  }catch(e){if(token===chartRequest)chartError.value=requestMessage(e,'曲线暂时无法读取')}
+  finally{if(token===chartRequest)fetching.value=false}
+}
+watch([current,preset,mode],()=>{points.value=[];curve()})
+function copilotPrompt(){
+  if(mode.value==='compare')return advanced.value?.copilotPrompt()
+  const c=current.value, last=points.value.filter(p=>Number.isFinite(p.y)).slice(-6)
+  const diff=last.at(-1)?.y-last[0]?.y
+  const trend=last.length<2?'样本不足':diff>0?'上升':diff<0?'下降':'平稳'
+  return '请给出田间排查建议，区分模拟和实测。'+name(c)+' '+value(c)+unit(c)+'（'+hint(c)+'），近'+periods[preset.value][2]+'末段趋势'+trend+
+    '。活动告警'+(alertError.value?'暂不可查':count.value+'条 '+alerts.value.slice(0,6).map(a=>a.title+(a.source==='simulated'?'（演示）':'')).join('、'))
+}
+function refreshAgentContext(action){
+  center.value?.refreshAgentContext(action)
+  return refresh()
+}
+defineExpose({copilotPrompt,refreshAgentContext})
+async function act(row,action){
+  if(busy.value)return
+  busy.value=true
+  try{
+    await actOnAlert(row.id,action,'')
+    ElMessage.success(action==='resolve'?'告警已解决':'告警已确认')
+    await changed()
+  }catch(e){ElMessage.error(requestMessage(e,'处置失败'))}
+  finally{busy.value=false}
+}
+function changed(){emit('alerts-changed');return refresh()}
+function navigate(view){
+  replaceHashParams({view,alertId:null,serial:null,deviceId:view==='table'?find(current.value)?.deviceId:view?param('deviceId'):null,
+    metric:current.value,preset:preset.value,status:null})
+}
+const situation=computed(()=>{
+  const s=summary.value
+  if(alertError.value||summaryError.value)return alertError.value||summaryError.value
+  if(!s)return '正在查看田间实况…'
+  const area=profile(props.fieldId)?.name||'当前基地'
+  if(count.value)return area+'有 '+count.value+' 条活动告警待处理'
+  if(!s.total)return area+'暂无接入设备'
+  if(s.online<s.total)return area+'有 '+(s.total-s.online)+' 台设备未在线'
+  return area+'运行平稳 · 全部 '+s.total+' 台设备在线'
+})
+function devices(params){location.hash=link('devices',params)}
 function parameters() {
   return {...Object.fromEntries(Object.entries(filters).filter(([,value])=>value!=null && value!=='')),
     source:'all'}
@@ -140,17 +184,19 @@ async function refresh() {
   const id=++request
   const args=parameters()
   loading.value=true
-  const [head,map]=await Promise.allSettled([getIotOverview(args),getDeviceMap(args)])
+  const [head,map,list]=await Promise.allSettled([getIotOverview(args),getDeviceMap(args),getAlerts({fieldId:args.fieldId,source:"all",status:"open",size:100,page:0})])
   if(id!==request) return
   if(head.status==='fulfilled') {summary.value=head.value;summaryError.value=''}
   else {summary.value=null;summaryError.value=requestMessage(head.reason,'读取监测总览失败')}
   if(map.status==='fulfilled') {spatial.value=map.value;mapError.value=''}
   else {spatial.value=null;mapError.value=requestMessage(map.reason,'读取设备地图失败')}
+  if(list.status==='fulfilled'){
+    alerts.value=list.value.content
+    count.value=list.value.totalElements
+    alertError.value=''
+  }else alertError.value=requestMessage(list.reason,'告警读取失败')
   loading.value=false
-}
-async function loadTypes() {
-  try {types.value=await getDeviceTypes();typeError.value=''}
-  catch(error) {typeError.value=requestMessage(error,'读取设备类型失败')}
+  curve()
 }
 async function loadMetrics() {
   try { definitions.value=await getMetricDefinitions() }
@@ -185,8 +231,9 @@ const topicKey=computed(()=>{
 })
 function receive(frame) {
   const notice=JSON.parse(frame.body)
+  if(notice.alertId)emit('alerts-changed')
   if(notice.deviceId===selected.value&&notice.metrics) {
-    readings.value=notice.metrics
+    readings.value={...readings.value,...notice.metrics}
     readingError.value=''
   }
   if(!noticeTimer) noticeTimer=setTimeout(()=>{noticeTimer=undefined;refresh()},1100)
@@ -201,6 +248,7 @@ function subscribeSelected() {
   }
 }
 function connect(key) {
+  live.value=false
   const previous=socket
   socket=undefined
   statusSubscription=undefined
@@ -208,6 +256,7 @@ function connect(key) {
   if(!key) return
   const client=useStompClient(key.split(','),receive,state=>{
     if(client!==socket) return
+    live.value=state==='live'
     if(state==='live') subscribeSelected()
     else statusSubscription=undefined
   })
@@ -217,57 +266,94 @@ function connect(key) {
 watch(()=>props.fieldId,id=>{filters.fieldId=id})
 watch(topicKey,connect)
 watch(selected,subscribeSelected)
-watch(filters,()=>{recentView.value=null;refresh()})
-watch(iotRole,()=>{loadTypes();loadMetrics();refresh()})
-onMounted(()=>{iotSession().catch(()=>{});loadTypes();loadMetrics();refresh();connect(topicKey.value);timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
-onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeout(noticeTimer);socket?.deactivate()})
+watch(filters,()=>{closeBubble();summary.value=null;alerts.value=[];count.value=0;points.value=[];refresh()})
+watch(iotRole,()=>{loadMetrics();refresh()})
+onMounted(()=>{iotSession().catch(()=>{});loadMetrics();refresh();connect(topicKey.value);timer=setInterval(()=>{if(!document.hidden&&!loading.value) refresh()},30000)})
+onBeforeUnmount(()=>{request++;chartRequest++;readingRequest++;clearInterval(timer);clearTimeout(noticeTimer);socket?.deactivate()})
 </script>
-
 <template>
-  <main class="monitor-page iot-page ops-page iot-workbench dashboard-workbench">
-    <header class="bp-page-bar">
-      <div><h1>监测驾驶舱</h1><p>地块设备、环境读数与告警动态集中查看。</p></div>
-      <div class="iot-actions">
-        <button type="button" class="bp-page-action is-quiet" :disabled="!summary || loading" @click="emit('copilot',{fieldId:filters.fieldId,prompt:copilotPrompt(),sendNow:true})">问田间管家</button>
-        <a v-if="canEditIot" class="bp-page-action is-primary" :href="link('devices',{add:'1'})"><Connection />接入实机</a>
-        <a v-if="isIotAdmin" class="bp-page-action is-simulation" :href="link('devices',{kit:'1'})"><MagicStick />开启模拟</a>
-      </div>
-    </header>
-    <section class="bp-decision-hero ops-hero" :data-tone="situation.tone" aria-labelledby="ops-situation" :aria-busy="loading">
-      <div class="ops-hero-copy">
-        <h2 id="ops-situation" aria-live="polite">{{ situation.title }}</h2>
-        <p v-if="summary" class="ops-hero-summary">
-          <span>在线率 {{ summary.onlineRate == null ? '—' : percentages.format(summary.onlineRate)+'%' }}</span>
-          <span>今日采样 {{ integers.format(summary.todayPoints) }} 点</span>
-          <span v-if="soil">{{ soilMetric.freshness==='fresh' ? soil.label : '墒情读数待复核' }}</span>
-        </p>
-        <p v-if="summaryError" class="monitor-error" role="alert">{{ summaryError }} <el-button text @click="refresh">重试</el-button></p>
-      </div>
-      <div class="ops-hero-tools">
-        <nav v-if="summary" class="bp-hero-chips" aria-label="设备指标下钻">
-          <a class="bp-hero-chip" :href="link('devices')">在线 <strong>{{ summary.online }}/{{ summary.total }}</strong></a>
-          <a class="bp-hero-chip" :data-alert="summary.activeAlerts>0" :href="link('analytics',{view:'alerts',status:'open'})">活动告警 <strong>{{ summary.activeAlerts }}</strong></a>
-          <a class="bp-hero-chip" :href="link('devices')" :title="`已过期 ${summary.stale} · 从未上报 ${summary.never}`">数据新鲜 <strong>{{ summary.fresh }}</strong></a>
-          <a class="bp-hero-chip" :href="link('devices',{status:'maintenance'})">维护工单 <strong>{{ summary.maintenance }}</strong></a>
-        </nav>
-        <div class="ops-hero-filters" aria-label="总览筛选">
-          <label>设备类型<el-select v-model="filters.deviceType" class="botanical-select" :persistent="false" :empty-values="[null, undefined]" aria-label="总览设备类型"><el-option value="" label="全部类型" /><el-option v-for="item in types" :key="item.code" :value="item.code" :label="item.name" /></el-select></label>
-          <label>动态范围<el-select v-model="filters.hours" class="botanical-select" :persistent="false" aria-label="动态时间范围"><el-option :value="6" label="6 小时" /><el-option :value="24" label="24 小时" /><el-option :value="168" label="7 天" /><el-option :value="720" label="30 天" /></el-select></label>
+  <section class="iot-workbench analytics-workbench station">
+    <button v-if="mode!=='home'" class="back" @click="navigate(null)">← 返回监测与告警</button>
+    <SensorMonitoring v-if="mode==='compare'" :key="route" ref="advanced" embedded v-bind="props" @copilot="emit('copilot',$event)" />
+    <AlertCenter v-else ref="center" :key="mode" embedded :field-id="fieldId" :drawers-only="mode==='home'"
+      @alerts-changed="changed" @copilot="emit('copilot',$event)" />
+    <template v-if="mode==='home'">
+      <header class="bp-page-bar">
+        <div><h1>监测与告警</h1><p>环境实况、趋势曲线与田间告警一屏闭环</p></div>
+        <div class="tools">
+          <button class="ask is-hero-btn" @click="emit('copilot',{fieldId,prompt:copilotPrompt(),sendNow:true})">问田间管家</button>
+          <button @click="center.openRules()">告警规则</button>
+          <ElDropdown trigger="click" placement="bottom-end">
+            <button>更多工具 ▾</button>
+            <template #dropdown><ElDropdownMenu>
+              <ElDropdownItem @click="navigate('compare')">多地块高级对比</ElDropdownItem>
+              <ElDropdownItem @click="navigate('history')">全部历史告警</ElDropdownItem>
+              <ElDropdownItem divided :disabled="!canEditIot" @click="devices({add:1})">接入真实设备</ElDropdownItem>
+              <ElDropdownItem :disabled="!isIotAdmin||deploying" @click="fieldId?deployKit():devices({kit:1})">一键开启模拟套件</ElDropdownItem>
+            </ElDropdownMenu></template>
+          </ElDropdown>
         </div>
-        <p v-if="typeError" class="monitor-error" role="alert">{{ typeError }} <el-button text @click="loadTypes">重试</el-button></p>
+      </header>
+      <div class="outlook" :class="{warning:count||alertError||summaryError||summary?.offline}">
+        <strong><i class="pulse"/>{{ situation }}</strong>
+        <nav>
+          <a :href="link('devices')">在线 {{ summary?.online??'—' }}/{{ summary?.total??'—' }}</a>
+          <button @click="recentView='alerts'">活动告警 {{ alertError?'—':count }}</button>
+          <a :href="link('devices',{status:'maintenance'})">维护工单 {{ summary?.maintenance??'—' }}</a>
+        </nav>
       </div>
-    </section>
-    <div class="ops-split">
-      <section class="monitor-panel ops-section">
-        <h2>地块设备分布</h2>
-        <div v-if="mapError" class="monitor-error" role="alert">{{ mapError }} <el-button @click="refresh">重试</el-button></div>
-        <ElSkeleton v-else-if="loading&&!spatial" :rows="5" />
-        <template v-else-if="spatial">
-          <div v-if="isIotAdmin && filters.fieldId && spatial.devices?.length===0" class="iot-kit-bar">
-            当前筛选下暂无设备
-            <el-button type="primary" :loading="deploying" :disabled="loading" @click="deployKit">一键部署演示套件</el-button>
+      <div class="layout">
+        <section class="stage">
+          <div class="tiles">
+            <button v-for="c in coreMetrics" :key="c" :title="hint(c)" :aria-pressed="current===c" @click="choice=c">
+              <span>{{ name(c) }}<small v-if="c===soilCode&&soil" :class="soil.tone">{{ {dry:'偏干',normal:'适宜',wet:'偏湿'}[soil.tone] }}</small></span>
+              <strong>{{ value(c) }} <em v-if="value(c)!=='—'">{{ unit(c) }}</em></strong>
+              <i v-if="c===soilCode&&soil" class="gauge" :style="soilGauge"/>
+            </button>
           </div>
-          <ElEmpty v-if="!spatial.devices?.length&&!spatial.fields.length" description="暂无匹配的设备和地块" />
+          <div v-if="extras.length" class="extras">
+            <button v-for="c in extras" :key="c" :title="hint(c)" :aria-pressed="current===c" @click="choice=c">{{ name(c) }} {{ value(c) }} {{ unit(c) }}</button>
+          </div>
+          <div class="toolbar">
+            <h2><i class="pulse" :class="{idle:!live}" :title="live?'实时推送中':'定时更新中'"/>{{ name(current) }} · 近 {{ periods[preset][2] }}变化</h2>
+            <nav><div class="switch">
+              <button v-for="(item,k) in periods" :key="k" :aria-pressed="preset===k" @click="preset=k">{{ item[2] }}</button>
+            </div><button @click="navigate('table')">数据表 / 导出</button></nav>
+          </div>
+          <div v-if="chartError" class="empty">{{ chartError }} <button @click="curve">重试</button></div>
+          <TelemetryChart v-else-if="points.length" compact :series="series" :bounds="bounds" :unit="unit(current).replace(' ','')" :band="band"/>
+          <div v-else class="empty">
+            {{ loading||fetching?'正在读取曲线…':'该时段暂无读数' }}
+            <button v-if="summary?.total===0&&isIotAdmin" class="ask" :disabled="deploying" @click="fieldId?deployKit():devices({kit:1})">一键部署演示套件</button>
+          </div>
+        </section>
+        <aside class="side">
+          <nav class="switch">
+            <button :aria-pressed="tab==='alerts'" @click="recentView='alerts'">实时告警 <b v-if="count">{{ count }}</b></button>
+            <button :aria-pressed="tab==='map'" @click="recentView='map'">设备分布</button>
+          </nav>
+          <template v-if="tab==='alerts'">
+            <div v-if="alertError" class="empty">{{ alertError }} <button @click="refresh">重试</button></div>
+            <TransitionGroup v-else-if="alerts.length" tag="div" class="feed" name="notice">
+              <article v-for="row in alerts" :key="row.id" :class="row.severity">
+                <div>
+                  <strong>{{ row.title }}</strong> <small v-if="row.source==='simulated'">演示</small>
+                  <p><template v-if="row.observed!=null">实测 {{ displayValue(row.observed,row.metric) }}{{ metricNames.get(row.metric)?.canonicalUnit }} · </template>{{ formatTime(row.triggeredAt) }}</p>
+                </div>
+                <nav>
+                  <button v-if="canEditIot&&row.status==='active'" :disabled="busy" @click="act(row,'acknowledge')">确认</button>
+                  <button v-if="canEditIot" class="ask" :disabled="busy" @click="act(row,'resolve')">解决</button>
+                  <button @click="center.show(row.id)">详情</button>
+                </nav>
+              </article>
+            </TransitionGroup>
+            <div v-else class="empty">{{ loading?'正在核对告警…':'✓ 田间平稳，暂无活动告警' }}</div>
+            <button class="more" @click="navigate('history')">查看全部历史告警 →</button>
+          </template>
+          <template v-else>
+            <div v-if="mapError" class="empty">{{ mapError }} <button @click="refresh">重试</button></div>
+            <template v-else-if="spatial">
+<el-empty v-if="!spatial.devices?.length&&!spatial.fields.length" description="暂无匹配的设备和地块" />
           <div v-else class="dashboard-map">
             <DeviceLocationMap :fields="spatial.fields" :devices="spatial.devices??[]" :selected-id="selected" @select="choose" />
             <div v-if="selectedRow" class="device-map-bubble" aria-live="polite">
@@ -303,143 +389,89 @@ onBeforeUnmount(()=>{request++;readingRequest++;clearInterval(timer);clearTimeou
               </div>
             </div>
           </div>
-          <footer class="ops-map-footer">
-            <span class="dashboard-map-legend" title="带虚线的图标使用地块参考位置。"><span class="real-dot" aria-hidden="true"></span>真实设备 <span class="sim-dot" aria-hidden="true"></span>模拟设备</span>
-            <small>{{ spatial.truncated ? `地图显示前 ${spatial.devices.length} 台` : `地图共 ${spatial.devices?.length ?? 0} 台设备` }}</small>
-            <a :href="link('devices')">查看完整设备台账 →</a>
-          </footer>
-        </template>
-      </section>
-      <section class="monitor-panel ops-section">
-        <div class="ops-env-heading"><h2>关键环境指标</h2><span v-if="sourceLabel" :title="sourceLabel">{{ sourceLabel }}</span></div>
-        <ElSkeleton v-if="loading&&!summary" :rows="3" />
-        <p v-else-if="!summary?.metrics.length" class="ops-muted environment-empty">{{ summary ? '当前筛选范围暂无环境指标上报。' : '环境指标暂不可用。' }}</p>
-        <a v-if="soilMetric" class="ops-reading ops-soil" :title="metricHint(soilMetric)" :href="metricLink(soilMetric)" :data-tone="soil?.tone">
-          <span class="ops-reading-name">土壤墒情<i class="ops-freshness" :data-freshness="soilMetric.freshness" role="img" :aria-label="metricHint(soilMetric)"></i></span>
-          <span class="ops-reading-value">
-            <strong v-if="soil">{{ soil.percent }}<small>% FC</small></strong>
-            <strong v-else>{{ displayValue(soilMetric.reading.value,soilCode) }}<small>{{ soilMetric.reading.unit }} VWC</small></strong>
-            <span v-if="soil" class="ops-soil-status">{{ soilMetric.freshness==='fresh' ? soil.label : '读数待复核' }}</span>
-          </span>
-          <template v-if="soil">
-            <span class="ops-fc-gauge" :style="soilGauge" aria-hidden="true"></span>
-            <small>适宜区间 {{ soil.min }}–{{ soil.max }}% FC</small>
-          </template>
-          <small v-else>暂无可用的田间持水量或生育期，无法判断适宜区间。</small>
-        </a>
-        <div v-if="otherMetrics.length" class="ops-metric-grid">
-          <a v-for="metric in otherMetrics" :key="metric.code" class="ops-reading" :title="metricHint(metric)" :href="metricLink(metric)">
-            <span class="ops-reading-name">{{ plainMetrics[metric.code]??metric.label }}<i class="ops-freshness" :data-freshness="metric.freshness" role="img" :aria-label="metricHint(metric)"></i></span>
-            <strong class="ops-reading-value">{{ displayValue(metric.reading.value,metric.code) }}<small>{{ metric.reading.unit }}</small></strong>
-          </a>
-        </div>
-      </section>
-    </div>
-    <div v-if="summary" class="ops-bottom">
-      <p v-if="!summary.alerts.length && !summary.events.length" class="ops-recent-empty"><CircleCheck aria-hidden="true" />所选时段运行平稳，暂无告警或异常事件</p>
-      <section v-else class="monitor-panel ops-section" aria-labelledby="ops-activity-title">
-        <header class="ops-section-heading">
-          <h2 id="ops-activity-title">近期动态</h2>
-          <div class="workbench-tabs" role="group" aria-label="近期动态类型">
-            <button type="button" :aria-pressed="activityTab==='alerts'" @click="recentView='alerts'">告警</button>
-            <button type="button" :aria-pressed="activityTab==='events'" @click="recentView='events'">设备事件</button>
-          </div>
-        </header>
-        <ul v-if="activityTab==='alerts' && summary.alerts.length" class="ops-activity-list">
-          <li v-for="row in summary.alerts" :key="row.id">
-            <a :href="link('analytics',{view:'alerts',alertId:row.id})">{{ row.title }}</a>
-            <small>{{ severity[row.severity] }} · {{ formatTime(row.time) }}</small>
-            <SimulationBadge v-if="row.source==='simulated'" />
-          </li>
-        </ul>
-        <ul v-else-if="activityTab==='events' && summary.events.length" class="ops-activity-list">
-          <li v-for="row in summary.events" :key="row.id">
-            <a v-if="row.deviceId" :href="'#/patrol/devices/'+row.deviceId+'?tab=events'">{{ row.title }}</a>
-            <span v-else>{{ row.title }}</span>
-            <small>{{ formatTime(row.time) }}</small>
-          </li>
-        </ul>
-        <p v-else class="ops-muted environment-empty">所选时段暂无{{ activityTab==='alerts' ? '告警' : '设备事件' }}。</p>
-      </section>
-      <section class="monitor-panel ops-section" aria-labelledby="ops-types-title">
-        <h2 id="ops-types-title">设备类型分布</h2>
-        <p v-if="!chartRows.length" class="ops-muted">当前筛选范围暂无设备。</p>
-        <template v-else>
-          <BaseEChart :option="typeChartOption" :style="{height:`${Math.max(160,chartRows.length*26+46)}px`}"
-            :label="chartRows.map(row=>`${row.name} 在线 ${row.online} 台，离线 ${row.total-row.online} 台`).join('；')"
-            @chart-click="openChartType" />
-          <nav class="ops-type-keyboard" aria-label="按设备类型查看台账">
-            <a v-for="row in chartRows" :key="row.type" :href="link('devices',{deviceType:row.type})">{{ row.name }}台账</a>
-          </nav>
-        </template>
-      </section>
-    </div>
-  </main>
-</template>
 
+            </template>
+            <footer><span class="dashboard-map-legend"><span class="real-dot"/>真实 <span class="sim-dot"/>模拟</span><a :href="link('devices')">前往设备管理 →</a></footer>
+          </template>
+        </aside>
+      </div>
+    </template>
+  </section>
+</template>
 <style scoped>
-.device-map-bubble {
-  bottom: 14px;
-  left: 14px;
-  width: min(360px, calc(100% - 28px));
-  max-height: calc(100% - 28px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--ops-line);
-  border-radius: 16px;
-  color: var(--ops-ink);
-  background: var(--ops-paper);
-  box-shadow: 0 8px 24px rgba(15, 42, 30, .12);
+.station{color:#143326;gap:14px}
+.station :deep(.alert-host){display:contents}
+.tools,.outlook,nav,.toolbar,footer,.tiles span,.extras,article{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.outlook,.toolbar,footer,.tiles span,article{justify-content:space-between}
+button,.outlook a,.side footer a,.back{font:inherit;font-size:13px;cursor:pointer;color:#28533f;background:white;border:1px solid #e2ece6;border-radius:10px;padding:9px 12px;text-decoration:none;transition:background .18s,box-shadow .18s}
+button:hover,.outlook a:hover{background:#eef7f2;box-shadow:0 2px 9px #14332612}
+button:disabled{opacity:.55;cursor:wait}
+.ask,.outlook,.normal{color:#155e42;background:#e6f4ec;border-color:transparent}
+.tools .is-hero-btn{background:#155e42;color:#fff;font-weight:650;border-color:#155e42}
+.tools .is-hero-btn:hover{background:#114e36;color:#fff;box-shadow:0 4px 12px #155e4228}
+.back{justify-self:start}
+.outlook{padding:10px 16px;border-radius:14px;font-size:14px}
+.outlook a,.outlook button,.extras button{padding:6px 11px;border-radius:999px;background:#ffffffbd;border-color:transparent}
+.outlook.warning,.dry{background:#fff3df;color:#8a4b08}
+.pulse{display:inline-block;width:8px;height:8px;background:currentColor;margin:0 10px 1px 2px;border-radius:50%;animation:beat 2.5s ease infinite}
+@keyframes beat{50%{box-shadow:0 0 0 5px color-mix(in srgb,currentColor 12%,transparent)}}
+.idle{color:#a0b4a9;animation:none}
+.layout{display:grid;grid-template-columns:minmax(0,65fr) minmax(0,35fr);gap:16px}
+.stage,.side{background:white;border:1px solid #e2ece6;border-radius:18px;padding:18px;min-width:0}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.tiles button{position:relative;text-align:left;padding:14px 11px 23px;border-radius:14px;border-color:transparent;background:#f6faf7;color:#143326}
+.tiles span{gap:2px;height:22px;white-space:nowrap}
+.tiles strong{display:block;font-size:clamp(23px,2vw,30px);margin-top:7px;letter-spacing:-.6px;white-space:nowrap}
+em{font-size:12px;font-style:normal;letter-spacing:0;color:#587265}
+small,.side b{font-size:11px;padding:3px 6px;border-radius:99px;background:#f1f5f2;color:#657a6f}
+small.normal{background:#e6f4ec;color:#155e42}
+small.dry{background:#fff3df;color:#8a4b08}
+.wet{background:#e6f1fc;color:#1e5c94}
+.gauge{position:absolute;bottom:11px;left:12px;right:12px;height:4px;border-radius:6px;background:linear-gradient(to right,#efbb78 var(--fc-start),#59ac80 var(--fc-start) var(--fc-end),#8cbfe6 var(--fc-end))}
+.gauge:after{content:'';position:absolute;left:var(--fc-marker);top:50%;transform:translate(-50%,-50%);width:8px;height:8px;border-radius:50%;background:#155e42;border:2px solid white;box-shadow:0 1px 4px #14332644}
+.extras{margin-top:10px;gap:5px}
+.extras button{background:#f6faf7;font-size:11.5px;padding:4px 9px}
+.tiles button[aria-pressed=true],.extras button[aria-pressed=true]{background:#eef7f2;border-color:#155e42;box-shadow:inset 0 0 0 .5px #155e42,0 4px 12px #155e4212}
+.toolbar{margin:18px 0 10px}
+h2{font-size:16px;margin:0}
+.switch{background:#eef4f0;padding:3px;border-radius:11px;gap:2px;flex-wrap:nowrap}
+.switch button{background:transparent;border:0;flex:1;white-space:nowrap;padding:7px 10px;color:#4a6657;border-radius:8px;box-shadow:none}
+.switch button:hover{background:#ffffff88;box-shadow:none}
+.switch button:focus:not(:focus-visible){outline:none}
+.switch button[aria-pressed=true]{background:#155e42;color:#fff;font-weight:650;box-shadow:0 2px 6px #155e4224}
+.side .switch button[aria-pressed=true] b{background:#fff;color:#b4342b}
+.toolbar button,article button{font-size:12px;padding:7px}
+.stage :deep(.telemetry-chart){padding:0;border:0;box-shadow:none}
+.stage :deep(.telemetry-chart-actions){display:flex;flex-wrap:wrap;gap:4px}
+.stage :deep(.el-button){margin:0}
+.side{display:flex;flex-direction:column;gap:14px}
+.side b{background:#fdeceb;color:#b4342b}
+.feed{overflow:auto;flex:1 1 0;min-height:260px}
+article{position:relative;padding:14px 2px 14px 12px;border-bottom:1px solid #e2ece6;font-size:14px}
+article:before{content:'';position:absolute;inset:16px auto 16px 0;width:3px;background:#a7b6af;border-radius:4px}
+article.critical:before{background:#d45648}
+article.warning:before{background:#eea744}
+article p{margin:6px 0 0;color:#60786b;font-size:12px}
+article nav{margin-left:auto;gap:4px}
+.empty{display:grid;place-content:center;justify-items:center;gap:14px;min-height:250px;color:#40735a;font-size:14px}
+.more,footer{margin-top:auto}
+.side .dashboard-map{flex:1}
+.side :deep(.iot-location-canvas){height:100%;min-height:320px;border:0;border-radius:12px}
+.side :deep(.device-location-shell){position:absolute;inset:0}
+.side .device-map-bubble{background:#fffffff0;backdrop-filter:blur(12px);max-height:90%;overflow:auto}
+.notice-enter-active,.notice-leave-active{transition:.22s}
+.notice-enter-from,.notice-leave-to{opacity:0;transform:translateY(6px)}
+@media(max-width:1240px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:980px){.layout{grid-template-columns:100%}.feed{flex:auto;max-height:420px}.side .dashboard-map{min-height:340px}}
+@media(max-width:760px){
+.stage,.side,.outlook{padding:12px}
+.tools,.outlook nav{gap:4px}
+.tools button,.outlook a,.outlook button,.toolbar button{font-size:12px;padding:7px 6px}
+.tiles button{padding-inline:7px}
+.tiles span{font-size:12px}
+.tiles strong{font-size:23px}
+.tiles{gap:6px}
+.toolbar nav{gap:5px}
 }
-.bubble-head { flex: 0 0 auto; }
-.bubble-meta {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--ops-muted-color);
-}
-.bubble-online { color: var(--ops-green); font-weight: 600; }
-.bubble-offline { color: var(--ops-amber); font-weight: 600; }
-.device-map-bubble .bubble-readings {
-  flex: 1 1 auto;
-  min-height: 0;
-  list-style: none;
-  margin: 8px 0 6px;
-  padding: 0 2px 0 0;
-  overflow-y: auto;
-}
-.bubble-empty { margin: 8px 0; font-size: 13px; color: var(--ops-muted-color); }
-.bubble-foot {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  padding-top: 7px;
-}
-.bubble-toggle { min-height: 24px; padding: 0 4px; border: 0; background: transparent; color: var(--ops-muted-color); font: inherit; font-size: 13px; cursor: pointer; }
-.bubble-toggle:hover { text-decoration: underline; }
-@media (pointer: coarse) { .bubble-toggle, .bubble-detail-link { display: inline-flex; align-items: center; min-height: 44px; } }
-.bubble-detail-link {
-  margin-left: auto;
-  color: var(--ops-green);
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
-}
-.bubble-detail-link:hover { text-decoration: underline; }
-.bubble-readings li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 5px 0; }
-.bubble-readings li + li { border-top: 1px solid var(--ops-line); }
-.bubble-metric { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
-.bubble-readings strong { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.bubble-readings small { color: var(--ops-muted-color); font-weight: 400; }
-.quality-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: #718279; }
-.quality-dot[data-quality="good"] { background: #468367; }
-.quality-dot[data-quality="suspect"] { background: #b45309; }
-.quality-dot[data-quality="bad"] { background: #b91c1c; }
+@media(prefers-reduced-motion:reduce){.pulse{animation:none}}
 </style>

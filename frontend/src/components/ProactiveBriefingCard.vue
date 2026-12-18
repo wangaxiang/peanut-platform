@@ -48,7 +48,7 @@ watch([()=>props.briefing.scenario.code,()=>props.briefing.calm,()=>props.compac
 </template>
 
 <style scoped>
-.briefing { position:absolute; top:16px; right:16px; z-index:5; font:13px/1.5 system-ui; color:#234736; font-variant-numeric:tabular-nums }
+.briefing { position:absolute; top:68px; left:16px; right:auto; z-index:5; font:13px/1.5 system-ui; color:#234736; font-variant-numeric:tabular-nums }
 .brief-pill,.brief-card { background:rgba(255,255,255,.95); backdrop-filter:blur(12px); border:1px solid #dce8e0; box-shadow:0 8px 24px rgba(15,42,30,.12),0 1px 3px rgba(15,42,30,.06) }
 .brief-card { width:min(330px,calc(100vw - 80px)); box-sizing:border-box; border-radius:18px; padding:12px 16px; max-height:min(45dvh,460px); overflow:auto }
 header,footer,button { display:flex; align-items:center; gap:7px }
@@ -69,6 +69,6 @@ footer button { background:#155e42; color:white }
 .is-dark .brief-card :is(article,small) { border-color:#365747; color:#a8ccb6 }
 .is-dark .brief-card footer b { color:#ffc780 }
 @media(max-width:760px),(pointer:coarse){button,.brief-pill { min-height:44px; min-width:44px }}
-@media(max-width:760px){.briefing { top:68px; right:12px }.brief-card { max-height:32dvh }}
+@media(max-width:760px){.briefing { top:74px; left:16px }.brief-card { max-height:32dvh }}
 @media(prefers-reduced-motion:no-preference){button { transition:transform 150ms }button:active { transform:scale(.97) }}
 </style>

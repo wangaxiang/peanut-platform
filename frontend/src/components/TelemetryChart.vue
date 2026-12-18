@@ -1,8 +1,8 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Chart, LineController, LineElement, LinearScale, PointElement, Tooltip, Legend } from 'chart.js'
+import { Chart, LineController, LineElement, LinearScale, PointElement, Filler, Tooltip, Legend } from 'chart.js'
 
-Chart.register(LineController, LineElement, LinearScale, PointElement, Tooltip, Legend)
+Chart.register(LineController, LineElement, LinearScale, PointElement, Filler, Tooltip, Legend)
 const props=defineProps({
   unit: { type:String, required:true },
   series: { type:Array, required:true },
@@ -10,6 +10,7 @@ const props=defineProps({
   title: String,
   band: Object,
   hint: String,
+  compact: Boolean,
 })
 const plot=ref()
 const zoom=ref(1)
@@ -38,8 +39,10 @@ function render() {
     || Math.abs(previousBounds[1]-props.bounds[1])>60000
   const datasets=props.series.map((series,index) => ({
     label:series.label, data:series.data, borderColor:colors[index%colors.length],
-    backgroundColor:colors[index%colors.length], borderDash:series.simulated?[6,4]:[],
-    pointRadius:series.data.length<=24 ? 2 : 0, pointHitRadius:8, borderWidth:2, spanGaps:false, cubicInterpolationMode:'monotone',
+    backgroundColor:props.compact && index===0 ? 'rgba(21, 97, 68, 0.08)' : colors[index%colors.length],
+    fill:Boolean(props.compact && index===0 && !props.band),
+    borderDash:series.simulated?[6,4]:[],
+    pointRadius:series.data.length<=24 ? 2.5 : 0, pointHitRadius:10, borderWidth:2.2, spanGaps:false, cubicInterpolationMode:'monotone',
   }))
   for (const { name, value } of props.series.flatMap(series=>series.thresholds).filter((t,index,all)=>
     all.findIndex(item=>item.name===t.name && item.value===t.value)===index)) {
@@ -114,9 +117,9 @@ onMounted(()=>{
     type:'line',data:{datasets:[]},plugins:[agronomyBackground],options:{
       animation:false, responsive:true, maintainAspectRatio:false, parsing:false,
       interaction:{mode:'nearest',intersect:false},
-      scales:{x:{type:'linear',ticks:{maxTicksLimit:7,callback:value=>tick.format(value)}},
-        y:{title:{display:!!props.unit,text:props.unit}}},
-      plugins:{legend:{position:'bottom',labels:{boxWidth:18}},
+      scales:{x:{type:'linear',grid:{color:'rgba(20,51,38,0.06)'},border:{display:false},ticks:{maxTicksLimit:7,color:'#5f786b',callback:value=>tick.format(value)}},
+        y:{grid:{color:'rgba(20,51,38,0.06)'},border:{display:false},ticks:{color:'#5f786b'},title:{display:!!props.unit,text:props.unit,color:'#5f786b'}}},
+      plugins:{legend:{position:'bottom',labels:{boxWidth:16,boxHeight:3,padding:14,color:'#426152',font:{size:12}}},
         tooltip:{filter:item=>!item.dataset.threshold,callbacks:{
           title:items=>items.length?tick.format(items[0].parsed.x):'',
           label:item=>item.dataset.label+'  '+new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6}).format(item.parsed.y)+' '+props.unit,
@@ -136,12 +139,15 @@ onBeforeUnmount(()=>chart?.destroy())
       <p v-if="band" class="chart-band"><span aria-hidden="true" />{{ band.text }}</p>
       <p v-else-if="hint">{{ hint }}</p>
     </div>
-    <div class="telemetry-chart-actions">
+    <div v-if="!compact" class="telemetry-chart-actions">
       <el-button size="small" @click="adjust(0.5)">放大</el-button>
       <el-button size="small" :disabled="zoom<=1" @click="adjust(2)">缩小</el-button>
       <el-button size="small" :disabled="zoom<=1" @click="pan(-1)">向前平移</el-button>
       <el-button size="small" :disabled="zoom<=1" @click="pan(1)">向后平移</el-button>
       <el-button size="small" :disabled="zoom<=1" @click="range(...bounds)">重置视图</el-button>
+    </div>
+    <div v-else-if="zoom>1" class="telemetry-chart-actions">
+      <el-button size="small" @click="range(...bounds)">重置缩放</el-button>
     </div>
     <div class="telemetry-canvas">
       <canvas ref="plot" role="img" :aria-label="[title ?? '传感器历史曲线',unit,band?.text].filter(Boolean).join(' · ')" @pointerdown="start" @pointerup="finish" @pointerleave="drag=undefined" />

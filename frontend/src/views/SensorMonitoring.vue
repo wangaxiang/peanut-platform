@@ -15,7 +15,8 @@ import { formatMetricValue, telemetryGap } from '../composables/telemetryDisplay
 const props=defineProps({fieldId:Number, fieldChoices:Array, embedded:Boolean, route:String})
 const droughtLine=ref(true), showRelativeFc=ref(true)
 const moistureCode='soil_moisture_vwc_pct', soilTemperatureCode='soil_temp_c'
-let serial=new URLSearchParams(location.hash.split('?')[1]).get('serial')
+const url=new URLSearchParams(location.hash.split('?')[1])
+let serial=url.get('serial'), linkedDevice=Number(url.get('deviceId'))
 const ranges=[['1h','1 小时',1,'1m'],['6h','6 小时',6,'5m'],['24h','24 小时',24,'15m'],
   ['7d','7 天',168,'1h'],['30d','30 天',720,'6h']]
 const steps={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'6h':21600000,'1d':86400000}
@@ -25,7 +26,7 @@ const qualityLabels={good:'正常',suspect:'可疑',bad:'异常'}
 const preferenceKey='peanut.telemetry.preferences'
 let initial={}
 try { initial=JSON.parse(sessionStorage.getItem(preferenceKey))??{} } catch { /* optional session preference */ }
-const mode=ref('device'), field=computed(()=>props.fieldId), source=ref(initial.source??'')
+const mode=ref('device'), field=computed(()=>props.fieldId), source=ref(url.has('source')?(url.get('source')==='all'?'':url.get('source')):serial||linkedDevice?'':initial.source??'')
 const selections=ref(initial.selections??[]), fields=ref([]), metricCodes=ref(initial.metrics??[])
 const preset=ref(initial.preset??'1h'), customStart=ref(initial.customStart??'')
 const moreFilters=ref(false)
@@ -33,7 +34,7 @@ watch([source,preset],([origin,period])=>{
   if(origin || period==='custom') moreFilters.value=true
 },{immediate:true})
 const customEnd=ref(initial.customEnd??''), interval=ref(initial.interval??'15m')
-const view=ref('chart'), page=ref(1), total=ref(0), devices=ref([]), definitions=ref([]), samples=ref([])
+const view=ref(url.get('view')==='table'?'table':'chart'), page=ref(1), total=ref(0), devices=ref([]), definitions=ref([]), samples=ref([])
 const table=ref([]), latest=ref({}), range=ref(null), loading=ref(false), directoryLoading=ref(false)
 const directoryError=ref(''), dataError=ref(''), connection=ref('idle'), initialized=ref(selections.value.length>0)
 let socket, poll, refreshTimer, request=0, directoryRequest=0
@@ -137,11 +138,12 @@ async function loadDirectory(keyword='') {
     latest.value={...latest.value,...Object.fromEntries(rows.map(row=>[row.id,row]))}
     if (mode.value==='device'&&!keyword) {
       selections.value=selections.value.filter(id=>rows.some(row=>row.id===id))
-      if((!initialized.value || !selections.value.length || serial) && rows.length) {
+      if((!initialized.value || !selections.value.length || serial || linkedDevice) && rows.length) {
         const recent=rows.filter(row=>row.lastTelemetryAt).sort((a,b)=>Date.parse(b.lastTelemetryAt)-Date.parse(a.lastTelemetryAt))
         const environmental=recent.find(row=>row.metricCodes.some(code=>/^(soil_|air_|rainfall_)/.test(code)))
-        selections.value=[(rows.find(row=>row.deviceSn===serial)??environmental??recent[0]??rows[0]).id]
+        selections.value=[(rows.find(row=>row.deviceSn===serial||row.id===linkedDevice)??environmental??recent[0]??rows[0]).id]
         serial=null
+        linkedDevice=null
         initialized.value=true
       }
     }
@@ -270,7 +272,7 @@ watch(()=>props.fieldId,(id,previous)=>{
 })
 watch(mode,value=>{ if(value==='field') addField(field.value) })
 watch([linkedMetric,()=>props.fieldId],([metric,id])=>{
-  if(metric!==moistureCode||!id) return
+  if(url.has('serial')||url.has('deviceId')||metric!==moistureCode||!id) return
   if(mode.value==='field') addField(id)
   else mode.value='field'
 },{immediate:true})

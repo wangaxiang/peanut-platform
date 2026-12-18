@@ -104,32 +104,33 @@ function onCalibrated(updated) {
     <p v-else-if="!report" class="ledger-muted" role="status">正在汇总亩均投入…</p>
     <p v-else-if="!report.byField.length" class="ledger-muted">暂无可核算的地块。</p>
     <template v-else>
+      <div class="economics-analysis">
       <section class="ledger-card economics-hero" aria-labelledby="ledger-profit-title">
-        <div class="economics-profit">
+        <div class="economics-hero-head">
           <h2 id="ledger-profit-title">预计亩均毛利</h2>
+          <div class="economics-tools">
+            <button type="button" class="ledger-link" @click="methodsOpen = true">估产与核算详情</button>
+            <button v-if="writable && fieldId && report.profile" type="button" class="ledger-link economics-edit" @click="edit"><EditPen aria-hidden="true" />调单价</button>
+          </div>
+        </div>
+        <div class="economics-profit">
           <strong>{{ yuan(netProfit) }} <small>/亩</small></strong>
           <div class="economics-tags">
             <span v-if="yieldEval" class="economics-growth" :data-tone="gradeTone">
-              长势 {{ yieldEval.healthGrade }} 级 · {{ yieldEval.healthScore }} 分 · 预计亩产 {{ num1.format(yieldEval.estimatedYieldKgPerMu) }} kg/亩
+              长势 {{ yieldEval.healthGrade }} 级 · 预计亩产 {{ num1.format(yieldEval.estimatedYieldKgPerMu) }} kg/亩
             </span>
             <span v-if="hasSimulated || report.hasSimulatedData || yieldEval?.hasSimulatedData" class="ledger-simulation">含模拟数据</span>
-            <small v-if="yieldEval?.recoveredYuanPerMu > 0">含管理挽回</small>
           </div>
         </div>
         <dl class="economics-secondary">
           <div><dt>本季亩均投入</dt><dd>{{ yuan(report.perMu.totalInputPerMu) }} <small>/亩</small></dd></div>
           <div><dt>精准作业完工</dt><dd>{{ completed == null ? '—' : num1.format(completed) }} <small v-if="completed != null">单</small></dd></div>
         </dl>
-        <button v-if="writable && fieldId && report.profile" type="button" class="ledger-link economics-edit" @click="edit"><EditPen aria-hidden="true" />调单价与基准</button>
       </section>
 
-      <div class="economics-analysis">
-        <FieldYieldEvaluationCard :key="fieldId" :evaluation="yieldEval" :field-selected="!!fieldId"
-          :target-yield-kg-per-mu="report.profile?.targetYieldKgPerMu" :writable="writable" @calibrated="onCalibrated" />
         <section class="ledger-card economics-cost" aria-labelledby="ledger-cost-title">
           <header class="ledger-heading">
             <h3 id="ledger-cost-title">亩均成本构成</h3>
-            <button type="button" class="ledger-link" @click="methodsOpen = true">核算口径</button>
           </header>
           <div v-if="costItems.length" class="economics-cost-content">
             <div class="economics-ring">
@@ -144,10 +145,12 @@ function onCalibrated(updated) {
             </dl>
           </div>
           <p v-else class="ledger-chart-empty">当前统计时段尚未发生投入成本。</p>
-          <AgentValueAuditStrip :field-id="fieldId" :revision="revision" />
         </section>
       </div>
-      <el-dialog v-model="methodsOpen" title="核算口径" width="min(92vw, 640px)" align-center class="ledger-detail-dialog">
+      <el-dialog append-to-body v-model="methodsOpen" title="估产与核算详情" width="min(92vw, 880px)" align-center class="ledger-detail-dialog">
+        <FieldYieldEvaluationCard :key="fieldId" :evaluation="yieldEval" :field-selected="!!fieldId"
+          :target-yield-kg-per-mu="report.profile?.targetYieldKgPerMu" :writable="writable" @calibrated="onCalibrated" />
+          <AgentValueAuditStrip :field-id="fieldId" :revision="revision" />
         <div class="ledger-methods">
           <table class="ps-table">
             <thead><tr><th scope="col">每亩核算</th><th v-if="yieldEval" scope="col">动态估算</th><th scope="col">静态目标预算</th></tr></thead>
@@ -175,7 +178,7 @@ function onCalibrated(updated) {
         </div>
       </el-dialog>
     </template>
-    <el-dialog v-model="open" title="调单价与基准" width="min(92vw, 600px)" align-center
+    <el-dialog append-to-body v-model="open" title="调单价与基准" width="min(92vw, 600px)" align-center
       :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" class="ledger-detail-dialog">
       <form class="economics-form" @submit.prevent="save">
         <div v-for="[key,label,unit] in fields" :key="key">

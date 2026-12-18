@@ -59,13 +59,10 @@ dialog.command-panel::backdrop { background:rgba(16, 43, 32, 0.36); backdrop-fil
   .command-panel[open],.action,.vision { animation:agent-rise .2s ease-out }
   @keyframes agent-rise { from { opacity:0; transform:translateY(5px) } }
 }
-@media(min-width:761px) {
-  .bp-grid.is-map .field-detail { max-height:calc(100% - 150px) }
-}
 @media(max-width:760px) {
   .command-panel section { padding:14px }
   .command-panel button { min-height:44px; min-width:44px }
-  .bp-grid.is-map .map-workspace :is(.field-detail,.field-sidebar) { bottom:96px }
+  .bp-grid.is-map .map-workspace .field-sidebar { bottom:96px }
 }
 @media(prefers-reduced-motion:reduce) {
   :is(.command-panel,.agent-input,.action,.vision,.spatial-note) button { transition:none; transform:none }

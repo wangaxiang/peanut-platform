@@ -61,9 +61,8 @@
 .watchdog-notice { position:absolute; z-index:18; bottom:84px; left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100% - 32px); min-height:44px; padding:9px 15px; color:#925209; background:#fff8eb; border:1px solid #eed9b7; border-radius:22px; font-size:13px; cursor:pointer }
 .watchdog-notice.agent-fade-enter-from,.watchdog-notice.agent-fade-leave-to { transform:translate(-50%,5px) }
 @media(min-width:761px) {
-  .command-map .map-workspace .field-detail { top:16px; right:16px; max-height:calc(100% - 150px) }
-  .map-workspace:has(.brief-card) .spatial-note { left:calc(50% - 110px); max-width:calc(100% - 570px) }
-  .map-workspace:has(.brief-pill) .spatial-note { left:calc(50% - 18px); max-width:calc(100% - 390px) }
+  .command-map .map-workspace .field-detail { top:16px; right:16px; max-height:calc(100% - 108px) }
+  .command-map .has-detail .maplibregl-ctrl-bottom-right { flex-direction:row-reverse; align-items:center; }
 }
 @media(prefers-reduced-motion:no-preference) {
   .watchdog-notice { transition:transform 160ms ease,opacity 160ms ease }
@@ -131,6 +130,10 @@
 .command-map .maplibregl-ctrl-bottom-right { bottom: 14px; right: 16px; display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
 @media (min-width:761px) and (max-width:1380px) {
   .command-map .maplibregl-ctrl-bottom-right { bottom:84px; }
+  .command-map .map-workspace .field-detail { max-height:calc(100% - 174px); }
+  @container map (max-width:660px) {
+    .command-map .map-workspace .field-detail { top:76px; max-height:calc(100% - 234px); }
+  }
 }
 .command-map .maplibregl-ctrl-bottom-right .maplibregl-ctrl { margin: 0; }
 .command-map .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
@@ -310,16 +313,23 @@
   .command-map-tools button { min-height: 44px; }
   .command-map .maplibregl-ctrl-bottom-right { bottom:92px;right:10px; }
   .command-map .map-workspace .field-detail {
-    inset:auto 8px 7px; width:auto;max-width:none;max-height:48%;z-index:5;border-radius:16px 16px 11px 11px;
+    inset:auto 8px 96px; width:auto;max-width:none;max-height:min(520px, calc(100% - 230px));z-index:5;border-radius:16px 16px 11px 11px;
     padding:0;overscroll-behavior:contain;
   }
-  .command-map .map-bottom-stack { inset:68px auto auto 12px;max-width:calc(100% - 24px); }
+  .command-map .map-bottom-stack { inset:76px auto auto 12px;max-width:calc(100% - 24px); }
+  .command-map .map-workspace:has(.briefing) .map-bottom-stack { inset:auto auto 96px 12px; max-width:calc(100% - 74px); }
+  .command-map .has-detail .maplibregl-ctrl-bottom-right {
+    bottom:auto; top:76px; flex-direction:row-reverse; align-items:center;
+  }
+  .command-map .has-detail .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group { display:flex; }
+  .command-map .has-detail .maplibregl-ctrl-group button + button { border-top:0; border-left:1px solid var(--command-line); }
+  .command-map .has-detail .spatial-note { top:72px; bottom:auto; left:12px; transform:none; max-width:calc(100% - 135px); }
   .command-map .map-bottom-stack .map-key { font-size:.72rem;padding:6px 8px; }
   .command-map .map-bottom-stack .map-caption { font-size:.72rem;padding:4px 9px; }
   .command-map .map-orb-panel { max-width:calc(100vw - 24px); }
   .command-map .maplibregl-ctrl-group button { width:44px;height:44px; }
   .command-map .detail-header, .command-map .detail-body { padding:10px; }
-  .command-map .detail-header { flex-wrap:wrap; }
+  .command-map .detail-header { flex-wrap:nowrap; }
   .command-map .drawing-notice { bottom:12px; flex-wrap:wrap; }
   .ops-page .ops-card { min-height: 101px; }
   .bp-grid .el-input__wrapper, .botanical-select .el-select__wrapper { min-height: 44px; }
@@ -341,4 +351,19 @@
 @media (prefers-reduced-motion: reduce) {
   .forest-tree-enter-active, .forest-tree-leave-active, .forest-branch svg { transition-duration: .001ms; }
   .bp-sidebar.mobile-open .forest-links { animation:none; }
+}
+
+/* On short screens the sheet and the bottom command bar share the same space. */
+@media (max-width:760px) and (max-height:785px) {
+  .bp-grid.is-map:has(.has-detail) .spatial-bar { display:none; }
+  .command-map .map-workspace .field-detail { bottom:8px; max-height:calc(100% - 142px); }
+}
+@media (max-width:760px) and (max-height:560px) {
+  .command-map .map-workspace .field-detail {
+    z-index:8; max-height:calc(100% - 16px); overflow:auto;
+  }
+  .command-map .field-detail .detail-body { flex:none; overflow:visible; }
+}
+@media (max-width:1000px) {
+  body:has(.agent-reports article) .command-map .briefing { visibility:hidden; }
 }

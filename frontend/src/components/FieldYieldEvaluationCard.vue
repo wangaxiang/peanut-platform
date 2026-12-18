@@ -132,7 +132,7 @@ function signedYuan(val) {
     </div>
     <button v-if="evaluation" type="button" class="ledger-link yield-model-link" @click="modelOpen = true">查看估产模型与实收校准 <ArrowRight aria-hidden="true" /></button>
 
-    <el-dialog v-if="evaluation" v-model="modelOpen" title="估产模型与实收校准" width="min(92vw, 720px)" align-center class="ledger-detail-dialog"
+    <el-dialog append-to-body v-if="evaluation" v-model="modelOpen" title="估产模型与实收校准" width="min(92vw, 720px)" align-center class="ledger-detail-dialog"
       :close-on-click-modal="!calSaving" :close-on-press-escape="!calSaving" :show-close="!calSaving" @closed="calOpen = false">
       <div class="yield-model">
         <section class="yield-diag-box">

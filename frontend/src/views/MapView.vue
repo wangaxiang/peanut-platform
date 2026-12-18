@@ -79,7 +79,7 @@ function dismissTools(event) {
   if ((toolsOpen.value || listOpen.value) && !orbDock.value?.contains(event.target)) closePanels()
 }
 function handleToolsKeydown(event) {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest?.('dialog[open], .el-overlay')) return
   if (drawing.value && adjusting.value) {
     event.preventDefault()
     cancelDrawing()
@@ -252,7 +252,7 @@ const listRows=computed(()=>isFiltered.value?filteredRows.value.slice(page.value
 const listTotal=computed(()=>isFiltered.value?filteredRows.value.length:fields.total)
 const theme = ref('standard')
 const spatial = useAgentSpatial()
-const briefing = ref(null), briefHeight = ref(0)
+const briefing = ref(null)
 const briefingPending = ref([])
 function openAutonomy(item) {
   const field = fields.mapRows.find(row=>row.id===item.fieldId)
@@ -385,7 +385,6 @@ const themes = {
 }
 const hoverField = computed(()=>hover.value && fields.mapRows.find(row=>row.id===hover.value.id))
 const hoverMetrics = computed(()=>mapMetrics.value.get(hover.value?.id))
-const hoverMoisture=computed(()=>moistureStatusFromFc(hoverMetrics.value?.relativeFcPct,hoverField.value?.currentGrowthStage))
 const numeric = (value,digits=1,unit='') => Number.isFinite(value) ? value.toFixed(digits)+unit : '暂无'
 const displayStage=stage=>stage==='未播种'?'待播种':stage
 function plotBands(field) {
@@ -417,12 +416,13 @@ async function moveHover(event) {
   if(!id) return
   const container=mapElement.value
   if (!container) return
-  const x=Math.max(8,Math.min(event.point.x+12,container.clientWidth-246))
-  const y=Math.max(8,Math.min(event.point.y+12,container.clientHeight-(hoverCard.value?.offsetHeight??150)-8))
+  const x=Math.max(8,Math.min(event.point.x+12,container.clientWidth-(hoverCard.value?.offsetWidth ?? 316)-8))
+  const y=Math.max(8,Math.min(event.point.y+12,container.clientHeight-(hoverCard.value?.offsetHeight??68)-8))
   hover.value={id,x,y}
   const current=hover.value
   await nextTick()
   if (hover.value===current && hoverCard.value) {
+    current.x=Math.max(8,Math.min(x,container.clientWidth-hoverCard.value.offsetWidth-8))
     current.y=Math.max(8,Math.min(y,container.clientHeight-hoverCard.value.offsetHeight-8))
   }
 }
@@ -1188,9 +1188,9 @@ async function saveEvent(values) {
       aria-label="地块地图" @pointerover="mapPointerOver">
         <div ref="mapElement" class="map-canvas"></div>
         <Transition name="agent-fade">
-          <ProactiveBriefingCard v-if="briefing && !selected && !drawing && !fieldForm && !toolsOpen" :briefing="briefing"
+          <ProactiveBriefingCard v-if="briefing && !selected && !drawing && !fieldForm && !toolsOpen && !listOpen" :briefing="briefing"
             :compact="!!spatial.priorityPins.length || !!note" :pending="briefingPending"
-            @consult="consult" @autonomy="openAutonomy" @height="briefHeight=$event" />
+            @consult="consult" @autonomy="openAutonomy" />
         </Transition>
         <Transition name="agent-fade">
           <div v-if="spatial.priorityPins.length && !toolsOpen && !drawing && !fieldForm" class="spatial-note" role="status">
@@ -1211,7 +1211,7 @@ async function saveEvent(values) {
               :title="listOpen ? '收起地块列表' : '查看地块列表'" @click="toggleList">
               <MapLocation aria-hidden="true" />
               <span>地块</span>
-              <em class="dock-badge" :class="{ 'has-risk': briefing && !briefing.calm && selected }">
+              <em class="dock-badge" :class="{ 'has-risk': briefing && !briefing.calm }">
                 {{ fields.stats?.totalCount ?? listTotal ?? 0 }}
               </em>
             </button>
@@ -1350,10 +1350,8 @@ async function saveEvent(values) {
           :can-write="canWrite" :can-delete="canDelete" @change-page="loadEventPage" />
         <Transition name="map-hover">
           <aside v-if="hoverField" ref="hoverCard" class="map-hover-card" :style="{left:hover.x+'px',top:hover.y+'px'}" role="tooltip">
-            <strong>{{ hoverField.name }}</strong>
-            <p>{{ numeric(Number(hoverField.areaMu),2) }} 亩 · {{ hoverField.variety || '品种未登记' }} · {{ displayStage(hoverField.currentGrowthStage) }}</p>
-            <p>墒情 {{ numeric(hoverMetrics?.relativeFcPct,1,'% FC') }}<span v-if="hoverMoisture"> · {{ hoverMoisture.label }}</span><span v-if="hoverMetrics?.moistureSource==='simulated'">（模拟）</span> · 地温 {{ numeric(hoverMetrics?.soilTempC,1,' °C') }}</p>
-            <p>NDVI {{ numeric(hoverMetrics?.ndviStats?.mean,2) }} · 活动告警 {{ hoverMetrics?.activeAlertCount ?? '暂无' }}</p>
+            <div><strong>{{ hoverField.name }}</strong><span>{{ displayStage(hoverField.currentGrowthStage) }}</span></div>
+            <p>{{ numeric(Number(hoverField.areaMu),2) }} 亩 · 墒情 {{ numeric(hoverMetrics?.relativeFcPct,1,'%') }} · NDVI {{ numeric(hoverMetrics?.ndviStats?.mean,2) }}<b v-if="hoverMetrics?.activeAlertCount > 0"> · {{ hoverMetrics.activeAlertCount }} 告警</b></p>
           </aside>
         </Transition>
     </main>
@@ -1490,12 +1488,22 @@ async function saveEvent(values) {
 .map-position-message { margin:0; padding:8px 12px; border-radius:12px; background:var(--command-frost); color:var(--command-ink); }
 .command-map .map-key { flex-wrap:wrap; border-radius:12px; gap:6px 12px; padding:6px 11px; font-size:12px; }
 .command-map .map-key i { flex:none; margin-inline-end:4px; border:1px solid var(--command-line); }
-.map-hover-card { position:absolute; z-index:4; pointer-events:none; width:234px; max-width:calc(100% - 16px);
+.map-hover-card { position:absolute; z-index:4; pointer-events:none; width:max-content; min-width:min(212px, 90%); max-width:calc(100% - 16px);
   max-height:calc(100% - 16px); overflow:hidden; padding:9px 11px; border:1px solid var(--command-line);
   border-radius:12px; background:var(--command-frost); color:var(--command-ink); box-shadow:0 5px 18px #182e2250; }
-.map-hover-card p { margin:3px 0 0; font-size:.78rem; }
+.map-hover-card > div { display:flex; align-items:center; justify-content:space-between; gap:14px; }
+.map-hover-card strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:200px; }
+.map-hover-card span { flex:none; font-size:12px; padding:2px 7px; border-radius:12px; color:var(--forest); background:#49ae7024; }
+.map-hover-card p { margin:5px 0 0; white-space:nowrap; font-size:13px; font-variant-numeric:tabular-nums; }
+.map-hover-card b { color:#b33026; }
+.is-dark .map-hover-card b { color:#ffa9a2; }
+.command-map.is-dark .dock-badge.has-risk { color:#ffda9b; background:#634225; }
 .map-hover-enter-active,.map-hover-leave-active { transition:opacity 140ms ease,transform 140ms ease; }
 .map-hover-enter-from,.map-hover-leave-to { opacity:0; transform:translateY(4px); }
+@media (max-width:360px) {
+  .map-hover-card p { font-size:11.5px; }
+  .dock-btn { padding-inline:8px; }
+}
 @media (max-width:900px) {
   .map-orb-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .map-search :deep(input) { font-size:16px; min-height:44px; }

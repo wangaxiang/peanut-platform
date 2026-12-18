@@ -1,12 +1,13 @@
 <script setup>
 import { withDecodedBlob } from '../api/blobError'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { View, Hide, ChatDotRound, EditPen, DocumentChecked } from '@element-plus/icons-vue'
+import { View, Hide } from '@element-plus/icons-vue'
+import { ElDropdown, ElDropdownMenu, ElDropdownItem } from 'element-plus'
 import PestEvidence from './PestEvidence.vue'
 import PestPhoto from './PestPhoto.vue'
-import { getPestHeatmap, pestError, severity, handlingStatuses, percent, sprayText } from '../api/pest'
+import { getPestHeatmap, pestError, severity, handlingStatuses, percent } from '../api/pest'
 
-const props = defineProps({ detail: Object, writable: Boolean, sprayLink: String })
+const props = defineProps({ detail: Object, writable: Boolean, planLink: String, sprayLink: String })
 const emit = defineEmits(['ask', 'treat', 'review', 'detail'])
 const showBoxes = ref(true)
 const active = ref(null)
@@ -35,12 +36,11 @@ const diagnosisName = computed(() => {
 const diagnosisTone = computed(() => ({ high:'danger', medium:'warn' })[record.value.severity] ?? 'normal')
 const canTreat = computed(() => props.writable && (diagnoses.value.length || record.value.expertPestName)
   && record.value.handlingStatus !== 'treated' && record.value.expertStatus !== 'rejected')
-const prioritizeTreat = computed(() => canTreat.value && props.detail.sprayWindow?.status === 'potential')
-const evidenceSummary = computed(() => {
-  const check = props.detail.agronomicCheck
-  const values = diagnoses.value.map(box => box.confidence).filter(Number.isFinite)
-  const prior = { consistent:'已通过农艺先验核验', caution:'农艺先验建议复核' }[check?.status]
-  return [prior, values.length ? '最高置信度 ' + percent(Math.max(...values)) : '', '展开查看推理与关联证据'].filter(Boolean).join(' · ')
+const advice = computed(() => {
+  const items = props.detail.advice || []
+  if (record.value.expertStatus === 'rejected') return null
+  const match = items.find(item => item.name === primaryName.value)
+  return record.value.expertPestName ? match : match || items[0]
 })
 const supportingEvidence = computed(() => {
   const {videoSummary, ...evidence} = props.detail
@@ -98,22 +98,19 @@ watch(() => record.value?.id, () => {
 
 <template>
   <div v-if="record" class="pest-inspector">
-    <header class="pest-section-head">
-      <div><h2>{{ primaryName || '影像检视' }}</h2><p>{{ record.simulated ? '演示样本 · ' : '' }}{{ boxes.length }} 个目标</p></div>
-      <div class="pest-inspector-tools pest-actions">
-        <el-button size="small" :icon="showBoxes ? Hide : View" :aria-pressed="showBoxes" :disabled="!drawable || !overlays.length || !!frame"
-          @click="showBoxes = !showBoxes">{{ showBoxes ? '隐藏画框' : '显示画框' }}</el-button>
-        <el-button size="small" :disabled="!!frame" :aria-pressed="heatVisible" @click="toggleHeat">AI 关注热力图</el-button>
-        <el-button v-if="suspects.length" size="small" :disabled="!!frame" :aria-pressed="showSuspects"
-          @click="showSuspects = !showSuspects; showBoxes = true; active = null">{{ showSuspects ? '隐藏' : '显示' }}疑似病灶（{{ suspects.length }}）</el-button>
-        <el-button v-if="expertBoxes != null" size="small" :disabled="!!frame" :aria-pressed="showAi"
-          @click="showAi = !showAi; showBoxes = true; active = null">{{ showAi ? '查看专家框' : '对照 AI 原判框' }}</el-button>
-      </div>
-    </header>
     <p v-if="heatVisible && !frame" class="pest-muted" role="status">{{ heatUrl ? '暖色代表较高关注' : '正在生成热力图' }}</p>
     <p v-if="heatError" class="pest-warning" role="alert">{{ heatError }}</p>
     <figure class="pest-viewport">
-      <div class="pest-picture" :style="drawable ? { aspectRatio: record.imageWidth + ' / ' + record.imageHeight } : undefined">
+      <div class="pest-inspector-tools pest-actions">
+        <el-button size="small" :icon="showBoxes ? Hide : View" :aria-pressed="showBoxes" :disabled="!drawable || !overlays.length || !!frame"
+          @click="showBoxes = !showBoxes">{{ showBoxes ? '隐藏画框' : '显示画框' }}</el-button>
+        <el-button size="small" :disabled="!!frame" :aria-pressed="heatVisible" @click="toggleHeat">热力图</el-button>
+        <el-button v-if="suspects.length" size="small" :disabled="!!frame" :aria-pressed="showSuspects"
+          @click="showSuspects = !showSuspects; showBoxes = true; active = null">{{ showSuspects ? '隐藏' : '显示' }}疑似</el-button>
+        <el-button v-if="expertBoxes != null" size="small" :disabled="!!frame" :aria-pressed="showAi"
+          @click="showAi = !showAi; showBoxes = true; active = null">{{ showAi ? '专家框' : 'AI 原框' }}</el-button>
+      </div>
+      <div class="pest-picture" :style="drawable ? { maxWidth: 40 * record.imageWidth / record.imageHeight + 'vh', aspectRatio: record.imageWidth + ' / ' + record.imageHeight } : undefined">
         <img v-if="frame" class="pest-keyframe-main" :src="'data:image/jpeg;base64,' + frame.thumbnailBase64" :alt="'视频关键帧 ' + frame.timestampSec + ' 秒'" />
         <PestPhoto v-else :path="record.imageUrl" alt="病虫害识别原图" />
         <Transition name="pest-fade"><img v-if="heatVisible && heatUrl && !frame" :src="heatUrl"
@@ -133,30 +130,41 @@ watch(() => record.value?.id, () => {
         </Transition>
       </div>
     </figure>
-    <section class="bp-decision-hero pest-diagnosis-hero" :data-tone="diagnosisTone" aria-label="诊断结论">
+    <section class="pest-diagnosis-hero" :data-tone="diagnosisTone" aria-label="诊断结论">
       <div class="pest-diagnosis-copy">
         <h2>{{ diagnosisName }}</h2>
         <div class="pest-actions">
           <span v-if="severity[record.severity]" class="pest-badge" :data-severity="record.severity">{{ severity[record.severity] }}</span>
           <span class="pest-badge">{{ handlingStatuses[record.handlingStatus] || '处置状态待核实' }}</span>
-          <span class="pest-badge" :data-weather="detail.sprayWindow?.status">{{ sprayText(detail.sprayWindow) }}</span>
-          <span v-if="record.simulated" class="pest-badge is-simulated">演示数据</span>
-          <span v-if="record.expertStatus==='revised'" class="pest-badge is-revised">专家改判</span>
+          <small v-if="record.simulated">演示</small>
         </div>
-        <p v-if="detail.sprayWindow?.reasons?.length" class="pest-diagnosis-weather">{{ detail.sprayWindow.reasons.join(' · ') }}</p>
       </div>
       <div class="pest-diagnosis-controls">
-        <el-button v-if="writable && sprayLink" tag="a" :href="sprayLink" class="pest-spray-link" type="primary">一键生成施药处方</el-button>
-        <el-button v-if="prioritizeTreat" type="primary" :icon="DocumentChecked" @click="emit('treat', detail)">记入打药农事并结案</el-button>
-        <el-button v-else type="primary" :plain="!!sprayLink" :icon="ChatDotRound" @click="emit('ask', record, detail.sprayWindow)">AI 深度问诊配药</el-button>
-        <div class="pest-actions">
-          <el-button v-if="prioritizeTreat" size="small" link :icon="ChatDotRound" @click="emit('ask', record, detail.sprayWindow)">AI 深度问诊配药</el-button>
-          <el-button v-else-if="canTreat" size="small" link :icon="DocumentChecked" @click="emit('treat', detail)">记入打药农事并结案</el-button>
-          <el-button v-if="writable" size="small" link :icon="EditPen" @click="emit('review', record)">专家复核</el-button>
-          <el-button v-if="writable && drawable" size="small" link :icon="EditPen" @click="emit('review', record, true)">精修检测框</el-button>
-        </div>
+        <el-button v-if="planLink || (writable && sprayLink)" tag="a" :href="planLink || sprayLink" type="primary">
+          {{ planLink ? '查看施药处方 →' : '生成施药处方' }}
+        </el-button>
+        <el-button v-else type="primary" @click="emit('ask', record, detail.sprayWindow)">AI 问诊配药</el-button>
+        <el-button v-if="canTreat" @click="emit('treat', detail)">标记已防治</el-button>
+        <el-button v-else @click="emit('ask', record, detail.sprayWindow)">AI 问诊</el-button>
+        <ElDropdown placement="bottom-end" trigger="click">
+          <el-button aria-label="更多诊断操作">···</el-button>
+          <template #dropdown><ElDropdownMenu>
+            <ElDropdownItem @click="emit('ask', record, detail.sprayWindow)">AI 深度问诊配药</ElDropdownItem>
+            <ElDropdownItem v-if="writable && !canTreat" disabled>标记已防治</ElDropdownItem>
+            <ElDropdownItem v-if="writable" @click="emit('review', record)">专家复核</ElDropdownItem>
+            <ElDropdownItem v-if="writable && drawable" @click="emit('review', record, true)">精修检测框</ElDropdownItem>
+          </ElDropdownMenu></template>
+        </ElDropdown>
       </div>
     </section>
+    <div v-if="advice" class="pest-brief">
+      <strong v-if="advice.pesticideReference">推荐药剂</strong>
+      <span v-if="advice.pesticideReference">{{ advice.pesticideReference }}</span>
+      <strong v-if="advice.safety" class="safety">安全红线</strong>
+      <span v-if="advice.safety" class="safety" :title="advice.safety">{{ advice.safety }}</span>
+    </div>
+    <details class="pest-evidence-details" :open="evidenceOpen" @toggle="evidenceOpen=$event.currentTarget.open">
+      <summary>查看完整防治细则与识别依据</summary>
     <PestEvidence v-if="detail.videoSummary" :detail="{ videoSummary: detail.videoSummary }" :frame="frame" @frame="frame = $event" />
     <section v-if="detail.advice?.length || record.expertReviewer" class="pest-prescription" aria-label="防治建议">
       <p v-if="record.expertReviewer" class="pest-review-note">
@@ -173,8 +181,6 @@ watch(() => record.value?.id, () => {
         </dl>
       </article>
     </section>
-    <details class="pest-evidence-details" :open="evidenceOpen" @toggle="evidenceOpen=$event.currentTarget.open">
-      <summary>{{ evidenceSummary }}</summary>
       <div v-if="detail.agronomicCheck" class="pest-agronomic" :data-prior="detail.agronomicCheck.status">
         <div><strong>农艺时空先验核验</strong><span class="pest-badge">{{ detail.agronomicCheck.stage }}</span></div>
         <p>{{ detail.agronomicCheck.summary }}</p>

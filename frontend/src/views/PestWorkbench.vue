@@ -1,6 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Aim, ArrowDown, ArrowRight, Clock, Cpu, DataAnalysis, Delete, FirstAidKit, Grid, Picture, Position, RefreshLeft, UploadFilled } from '@element-plus/icons-vue'
+import { Aim, ArrowDown, Clock, Cpu, Delete, FirstAidKit, Picture, Position, RefreshLeft, UploadFilled } from '@element-plus/icons-vue'
 import { ElCheckbox, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElForm, ElFormItem, ElLoading, ElMessage, ElMessageBox, ElTable, ElTableColumn, ElUpload } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
 
@@ -71,7 +71,7 @@ async function quickReview(entry, status) {
     const updated = await reviewPest(entry.id, {
       status, severity: status === 'agreed' ? entry.severity : 'none', pestName: null, advice: '',
     })
-    toast('success', status === 'agreed' ? '已同意 AI 结论' : '已标记为误报')
+    toast('success', status === 'agreed' ? '已同意' : '已标记为误报')
     await refreshRecord(updated)
   } catch (error) {
     toast('error', pestError(error, '复核保存失败'))
@@ -199,13 +199,6 @@ const quickSamples = computed(() => {
   return [...new Set([...preferred, ...samples])].slice(0, 4)
 })
 const risk = computed(() => overview.value?.risk)
-const structure = computed(() => {
-  if (!overview.value) return null
-  const { distribution } = overview.value
-  const disease = distribution.find(item => item.pest_type === 'disease')?.count ?? 0
-  const insect = distribution.find(item => item.pest_type === 'insect')?.count ?? 0
-  return disease + insect ? { disease, insect, share: disease / (disease + insect) } : null
-})
 const fileSize = computed(() => {
   const bytes = file.value.size
   return bytes >= 1024 ** 2 ? (bytes / 1024 ** 2).toFixed(1) + ' MB' : (bytes / 1024).toFixed(1) + ' KB'
@@ -226,13 +219,14 @@ const planLink = computed(() => {
   const rx = overview.value?.stats?.latest_auto_prescription_id
   return props.fieldId && rx ? '#/operations?tab=studio&fieldId=' + props.fieldId + '&prescriptionId=' + rx : null
 })
+function planFor(row) {
+  return Number(row.fieldId) === Number(props.fieldId) ? planLink.value : null
+}
 const pestSituation = computed(() => {
   if (!overview.value) return overviewError.value ? '植保态势暂不可用' : '正在汇总植保态势…'
   const name = overview.value.stats?.latest_pending_name
   if (pendingRisk.value && name) {
-    const advice = sprayWindow.value?.status === 'avoid' ? '当前暂缓施药'
-      : planLink.value ? '管家已备好防控方案' : '建议优先复核'
-    return '检出「' + name + '」（' + pendingRisk.value + ' 处）· ' + advice
+    return '检出「' + name + '」' + (sprayWindow.value?.status === 'avoid' ? ' · 暂缓施药' : planLink.value ? '' : ' · 建议优先复核')
   }
   if (sprayWindow.value?.status === 'avoid') return pendingRisk.value
     ? `有 ${pendingRisk.value} 处病虫风险待处置 · 当前暂缓施药`
@@ -243,8 +237,10 @@ const pestSituation = computed(() => {
     : '当前暂无待处置风险 · 适药窗口待核实'
 })
 const situationNotes = computed(() => [
-  risk.value?.tips?.[0] || riskReadings.value,
-  sprayWindow.value?.reasons?.[0],
+  Number.isFinite(sprayWindow.value?.windKmh) && '风速 ' + sprayWindow.value.windKmh + ' km/h',
+  Number.isFinite(sprayWindow.value?.rainProbabilityPct) && '降水概率 ' + sprayWindow.value.rainProbabilityPct + '%',
+  Number.isFinite(sprayWindow.value?.forecastRainMm) && '预计降水 ' + sprayWindow.value.forecastRainMm + ' mm',
+  riskReadings.value, risk.value?.tips?.[0], ...(sprayWindow.value?.reasons || []),
 ].filter(Boolean).join(' · '))
 
 async function loadCatalog() {
@@ -602,12 +598,14 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
 <template>
   <main class="pest-workbench">
     <header class="bp-page-bar">
-      <div><h1>病虫害防控</h1><p>上传照片，看看是什么病虫、该怎么防治。</p></div>
+      <h1>病虫害防控</h1>
       <div class="pest-actions">
-        <el-button v-if="writable" class="bp-page-action is-primary" :icon="UploadFilled" @click="focusSection('upload')">上传图片识别</el-button>
-        <el-button v-if="writable" class="bp-page-action is-simulation" :icon="Grid" @click="focusSection('samples')">体验标准样本</el-button>
-        <ElDropdown trigger="click" @command="heroAction">
-          <el-button class="bp-page-action">更多操作 <ArrowDown aria-hidden="true" /></el-button>
+              <el-button class="pest-model-badge" :data-ready="catalog?.ready" @click="showModel"
+                :title="catalog?.ready ? [catalog.metrics?.modelArch, Number.isFinite(catalog.metrics?.mAP50) ? 'mAP50 '+percent(catalog.metrics.mAP50) : null].filter(Boolean).join(' · ') : '查看模型状态与训练配置'">
+                <span class="pest-model-dot" aria-hidden="true"></span>{{ catalog?.ready ? 'AI 识别就绪' : '模型待配置' }}
+              </el-button>
+        <ElDropdown placement="bottom-end" trigger="click" @command="heroAction">
+          <el-button class="bp-page-action">更多 <ArrowDown aria-hidden="true" /></el-button>
           <template #dropdown><ElDropdownMenu>
             <ElDropdownItem command="model" :icon="Cpu">模型与训练中心</ElDropdownItem>
             <ElDropdownItem command="map" :icon="Position">地图查看落点</ElDropdownItem>
@@ -617,33 +615,28 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
       </div>
     </header>
 
-    <section class="bp-decision-hero pest-situation" :data-tone="pendingRisk || sprayWindow?.status==='avoid' ? 'warn' : 'normal'"
+    <section class="pest-situation" :data-tone="pendingRisk || sprayWindow?.status==='avoid' ? 'warn' : 'normal'"
       aria-labelledby="pest-situation-title">
       <div>
         <h2 id="pest-situation-title">{{ pestSituation }}</h2>
         <a v-if="planLink" class="pest-plan-link" :href="planLink">
-          <span aria-hidden="true">🤖</span> 管家已自动生成变量施药预案 · 查看处方 →
+          <span aria-hidden="true">🤖</span> 管家已备好施药方案 · 查看处方 →
         </a>
-        <p v-if="situationNotes">{{ situationNotes }}</p>
       </div>
       <div class="bp-hero-chips" aria-label="植保态势指标">
-        <span class="bp-hero-chip">近 7 日检出 <strong>{{ overview?.stats.detected_last_7_days ?? '—' }}</strong> 条
-          <span v-if="structure" class="pest-structure-bar" role="img" :style="{ '--disease-share': structure.share * 100 + '%' }"
-            :aria-label="`病害 ${structure.disease} · 虫害 ${structure.insect}`"
-            :title="`病害 ${structure.disease} · 虫害 ${structure.insect}`"><span /></span>
-        </span>
-        <button type="button" class="bp-hero-chip" @click="tab='queue'">待处置风险 <strong>{{ overview ? pendingRisk : '—' }}</strong>
-          <small v-if="priorityCount" class="pest-queue-count">优先复核 {{ priorityCount }}</small>
-        </button>
-        <span class="bp-hero-chip" :data-weather="sprayWindow?.status">适药窗口 · {{ sprayText(sprayWindow) }}</span>
+        <button type="button" class="bp-hero-chip" @click="tab='queue'">待处置 <strong>{{ overview ? pendingRisk : '—' }}</strong></button>
+        <span class="bp-hero-chip" :title="situationNotes" :data-weather="sprayWindow?.status">{{ sprayText(sprayWindow) }}</span>
       </div>
     </section>
     <p v-if="overviewError" class="pest-warning" role="alert">{{ overviewError }} <el-button link @click="loadOverview">重试</el-button></p>
 
     <div class="pest-tabs" role="group" aria-label="植保工作台视图">
-      <button type="button" :aria-pressed="tab === 'diagnose'" @click="tab = 'diagnose'"><FirstAidKit />AI 智能问诊台</button>
-      <button type="button" :aria-pressed="tab === 'queue'" @click="tab = 'queue'"><Clock />优先复核队列 <span v-if="overview?.stats.unreviewed_high_priority_count" class="pest-queue-count">{{ overview.stats.unreviewed_high_priority_count }}</span></button>
-      <button type="button" :aria-pressed="tab === 'ledger'" @click="tab = 'ledger'"><DataAnalysis />监测趋势与台账</button>
+      <button type="button" :aria-pressed="tab === 'diagnose'" @click="tab = 'diagnose'"><FirstAidKit />影像诊断</button>
+      <button type="button" :aria-pressed="tab !== 'diagnose'" @click="tab = 'ledger'"><Clock />历史与复核</button>
+    </div>
+    <div v-if="tab !== 'diagnose'" class="pest-tabs pest-segments" role="group" aria-label="记录范围">
+      <button :aria-pressed="tab === 'ledger'" @click="tab='ledger'">全部记录</button>
+      <button :aria-pressed="tab === 'queue'" @click="tab='queue'">待优先复核 ({{ priorityCount }})</button>
     </div>
 
     <Transition name="pest-fade" mode="out-in" @after-enter="focusSampling">
@@ -651,12 +644,8 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
         <aside class="pest-card pest-sampling" aria-label="智能采样">
           <section ref="uploadArea" tabindex="-1">
             <div class="pest-sampling-title"><h2>智能采样</h2>
-              <el-button v-if="catalog" class="pest-model-badge" :data-ready="catalog.ready" @click="showModel"
-                :title="catalog.ready ? [catalog.metrics?.modelArch, Number.isFinite(catalog.metrics?.mAP50) ? 'mAP50 '+percent(catalog.metrics.mAP50) : null].filter(Boolean).join(' · ') : '查看模型状态与训练配置'">
-                <span class="pest-model-dot" aria-hidden="true"></span>{{ catalog.ready ? 'AI 识别就绪' : '模型待配置' }}
-              </el-button>
             </div>
-            <p class="pest-muted">{{ scanField ? '采样地块 · '+fieldName(scanField) : '请先在顶栏选择采样地块' }}</p>
+            <p v-if="!scanField" class="pest-muted">请先选择采样地块</p>
             <div v-if="writable" class="pest-actions pest-capture-modes">
               <el-button :aria-pressed="mode === 'image'" :disabled="!!busy" @click="mode = 'image'">单图识别</el-button>
               <el-button :aria-pressed="mode === 'video'" :disabled="!!busy" @click="mode = 'video'">短视频巡田</el-button>
@@ -684,7 +673,6 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
             <p v-else class="pest-muted">当前账户可查看识别记录。</p>
             <details v-if="writable" class="pest-advanced-details" :open="advancedOpen" @toggle="advancedOpen=$event.currentTarget.open">
               <summary>高级采样设置 · 精检策略与定位
-                <small v-if="devices.length" class="pest-badge">{{ devices.length }} 台设备可抓拍</small>
               </summary>
               <div class="pest-advanced-content">
                 <label v-if="mode === 'image'" class="pest-strategy">
@@ -716,18 +704,18 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
             </details>
           </section>
           <section ref="sampleArea" class="pest-samples" tabindex="-1">
+            <div class="pest-sample-head">
             <h2><button type="button" class="pest-sample-toggle" :aria-expanded="samplesOpen"
               aria-controls="pest-sample-content" @click="samplesOpen=!samplesOpen">花生 8 大病虫害标准样本 <ArrowDown aria-hidden="true" /></button></h2>
+                <el-checkbox v-if="writable" v-model="placingSample" :disabled="!!busy"><span title="在地块内添加模拟落点">模拟落点</span></el-checkbox>
+            </div>
             <Transition name="pest-fade">
               <div v-if="samplesOpen" id="pest-sample-content">
                 <p v-if="catalogError" class="pest-warning" role="alert">{{ catalogError }} <el-button link @click="loadCatalog">重试</el-button></p>
-                <el-checkbox v-if="writable" v-model="placingSample" :disabled="!!busy">在地块内添加模拟落点</el-checkbox>
                 <div class="pest-sample-grid">
                   <button v-for="sample in sampleCards" :key="sample.key" type="button" :data-kind="sample.label?.type"
                     :disabled="!writable || !scanField || !!busy" @click="runScan(sample.key)">
-                    <component :is="sample.label?.type === 'insect' ? Aim : FirstAidKit" aria-hidden="true" />
-                    <span><strong>{{ sample.name }}</strong><small>{{ pestTypes[sample.label?.type] }}</small></span>
-                    <ArrowRight aria-hidden="true" />
+                    {{ sample.name }}
                   </button>
                 </div>
               </div>
@@ -737,7 +725,7 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
         <section class="pest-card pest-diagnosis">
           <p v-if="scanError" class="pest-warning" role="alert">{{ scanError }}</p>
           <p v-if="busy" class="pest-muted" role="status">正在识别影像并生成诊断…</p>
-          <PestInspector v-if="main" :detail="main" :writable="writable" :spray-link="sprayLinkFor(main.detection)"
+          <PestInspector v-if="main" :detail="main" :writable="writable" :spray-link="sprayLinkFor(main.detection)" :plan-link="planFor(main.detection)"
             @ask="ask" @review="startReview" @treat="startTreat" @detail="showDetails" />
           <p v-else-if="imageLoading || (!overview && !overviewError && !busy)" class="pest-muted" role="status">正在读取病斑影像…</p>
           <p v-else-if="imageError" class="pest-warning" role="alert">
@@ -767,10 +755,10 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
                 <span v-if="entry.similarCount" class="pest-badge is-simulated">已折叠 {{ entry.similarCount }} 张相似连拍</span></div>
               <div class="pest-actions pest-closure">
                 <template v-if="writable">
-                  <el-button v-for="[status,label] in [['agreed','同意 AI 结论'],['rejected','误报忽略']]" :key="status"
+                  <el-button v-for="[status,label] in [['agreed','同意'],['rejected','误报']]" :key="status"
                     :type="status==='agreed'?'primary':'danger'" :plain="status==='rejected'" :disabled="!!quickReviewing"
                     :loading="quickReviewing?.id===entry.id && quickReviewing.status===status" @click="quickReview(entry,status)">{{ label }}</el-button>
-                  <el-button :disabled="!!quickReviewing" @click="reviewFromQueue(entry)">精修框并复核</el-button>
+                  <el-button :disabled="!!quickReviewing" @click="reviewFromQueue(entry)">精修框</el-button>
                 </template>
                 <el-button @click="showDetails(entry.id)">诊断详情</el-button>
               </div>
@@ -833,15 +821,12 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
           </div></template></el-table-column>
         </el-table>
         </div>
-        <el-pagination v-if="total > 10" v-model:current-page="page" :page-size="10" :total="total" layout="prev, pager, next" />
+        <el-pagination v-if="total > 10" v-model:current-page="page" :pager-count="5" :page-size="10" :total="total" layout="prev, pager, next" />
       </section>
     </Transition>
 
     <el-drawer :model-value="detailOpen" @update:model-value="value => { if (!value) closeDetail() }"
       title="诊断详情与专家复核" size="min(760px, 100vw)" append-to-body class="pest-drawer">
-      <template v-if="sprayPrescription" #footer>
-        <el-button tag="a" :href="sprayPrescription" type="primary" :icon="Aim">一键生成施药处方</el-button>
-      </template>
       <template #header="{ titleId }">
         <div class="pest-detail-heading">
           <h2 :id="titleId">诊断详情与专家复核</h2>
@@ -857,7 +842,7 @@ onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); rele
       <p v-if="detailLoading" role="status">正在读取诊断详情…</p>
       <p v-else-if="detailError" class="pest-warning" role="alert">{{ detailError }} <el-button link @click="loadDetail(chosenId)">重试</el-button></p>
       <template v-else-if="drawer">
-        <PestInspector :detail="drawer" :writable="writable" @ask="ask" @review="startReview" @treat="startTreat" @detail="showDetails" />
+        <PestInspector :detail="drawer" :plan-link="planFor(drawer.detection)" :spray-link="sprayPrescription" :writable="writable" @ask="ask" @review="startReview" @treat="startTreat" @detail="showDetails" />
         <section class="pest-alert-log">
           <h2>预警去重流水</h2>
           <ul v-if="drawer.alerts.length"><li v-for="alert in drawer.alerts" :key="alert.id">

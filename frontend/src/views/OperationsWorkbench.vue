@@ -45,7 +45,7 @@ const createOpen=ref(false), printOpen=ref(false), completeOpen=ref(false)
 const createInitial=ref(null), context=shallowRef(null), record=shallowRef(null), zones=shallowRef(null)
 const list=shallowRef([]), listPage=ref(0), listTotal=ref(0), listBusy=ref(false), loading=ref(false), error=ref(''), contextError=ref('')
 const revision=ref(0), busy=ref(''), progress=ref(0)
-const decision=ref('formula'), highlighted=ref(), selected=ref(), undoStack=shallowRef([])
+const highlighted=ref(), selected=ref(), undoStack=shallowRef([])
 const executionMode=ref('mqtt_device'), deviceId=ref(), acknowledged=ref(false), overrideOpen=ref(false), override=ref('')
 const completion=ref({ actualAmount:undefined, operator:'', remark:'', writeFarmEvent:true })
 const fieldName = computed(()=>context.value?.field?.id===record.value?.fieldId ? context.value?.field?.name :
@@ -85,15 +85,11 @@ const safety=computed(()=>hasBlock.value?['block','存在阻断']:hasWarn.value?
 const capability=computed(()=>spray.value?'prescription_spray':'prescription_fertilize')
 const devices=computed(()=>(context.value?.devices || []).filter(d=>d.capabilities?.[capability.value]))
 const eligibleDevice=computed(()=>devices.value.some(d=>d.id===deviceId.value && d.online))
-watch(decision, view => {
-  if(view==='execute' && editable.value && !hasOnlineDevice.value) executionMode.value='offline_export'
-})
 const readyToConfirm=computed(()=>editable.value && (!hasWarn.value || acknowledged.value)
   && (!hasBlock.value || (admin.value && overrideOpen.value && override.value.trim())) && (executionMode.value!=='mqtt_device' || eligibleDevice.value))
 const showExecutionProgress=computed(()=>['confirmed','executing','executed'].includes(record.value?.status))
 const canCompleteManually=computed(()=>writable.value && record.value?.status==='confirmed' && ['manual_record','offline_export'].includes(record.value.executionMode))
-const modes=[['mqtt_device','在线农机下发','接收设备进度回执',Connection],
-  ['offline_export','导出给农机','下载导入农机',Download],['manual_record','打印人工执行','打印纸质施工单',Printer]]
+const modes = [['mqtt_device','在线农机'], ['offline_export','离线导出'], ['manual_record','施工单']]
 const reviewLink=computed(()=>record.value?'#/pest?fieldId='+record.value.fieldId:'#/pest')
 const farmlandLink=computed(()=>record.value?'#/fields?fieldId='+record.value.fieldId:'#/fields')
 
@@ -156,7 +152,7 @@ function applyRecord(row) {
   zones.value=row.zones
   progress.value=row.executionProgress || 0
   undoStack.value=[]
-  if(changed){ selected.value=undefined;highlighted.value=undefined;decision.value='formula';acknowledged.value=false;overrideOpen.value=false;override.value='';deviceId.value=undefined }
+  if(changed){ selected.value=undefined;highlighted.value=undefined;acknowledged.value=false;overrideOpen.value=false;override.value='';deviceId.value=undefined }
   if(changed || row.status!=='draft') executionMode.value=row.executionMode || 'mqtt_device'
 }
 
@@ -187,7 +183,13 @@ watch([fieldId,revision,()=>scenarios.revision,agentListRevision],async ([field,
   ])
 },{immediate:true})
 watch([currentId,revision],async ([id],_,cleanup)=>{
-  if(!id){record.value=null;zones.value=null;loading.value=false;return}
+  if(!id){
+    if(activeTab.value==='studio' && list.value.length && fieldId.value){
+      updateRoute({fieldId:fieldId.value,prescriptionId:list.value[0].id})
+      return
+    }
+    record.value=null;zones.value=null;loading.value=false;return
+  }
   const ctl=new AbortController();cleanup(()=>ctl.abort())
   loading.value=true;error.value=''
   try {
@@ -445,11 +447,24 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
     <header class="bp-page-bar">
       <h1>精准作业</h1>
       <div class="iot-actions">
-        <button v-if="record && fieldId && activeTab==='studio'" type="button" class="bp-page-action is-quiet" @click="reviewCopilot"><MagicStick aria-hidden="true" />AI 审处方</button>
-        <button v-if="writable && record && fieldId && activeTab==='studio'" type="button" class="bp-page-action" :disabled="!!busy" @click="duplicate"><CopyDocument />复制为新草稿</button>
         <button v-if="writable && fieldId && activeTab==='studio'" type="button" class="bp-page-action is-primary" :disabled="!fieldChoices.length" @click="openCreator()"><Plus />新建处方图</button>
+        <button v-if="record && fieldId && activeTab==='studio'" type="button" class="bp-page-action is-quiet" @click="reviewCopilot"><MagicStick aria-hidden="true" />AI 审处方</button>
+        <ElDropdown v-if="activeTab==='studio' && writable && record && fieldId" placement="bottom-end" trigger="click">
+          <button type="button" class="bp-page-action" aria-label="更多处方操作" :disabled="!!busy">···</button>
+          <template #dropdown><ElDropdownMenu>
+            <ElDropdownItem :icon="CopyDocument" @click="duplicate">复制为新草稿</ElDropdownItem>
+            <ElDropdownItem v-if="['draft','confirmed'].includes(record.status)" :icon="Close" @click="cancelWork">取消处方</ElDropdownItem>
+            <ElDropdownItem v-if="record.status==='draft' || (record.status==='cancelled' && !record.confirmedAt)" divided :icon="Delete" class="ps-danger-item" @click="remove">删除草稿</ElDropdownItem>
+          </ElDropdownMenu></template>
+        </ElDropdown>
         <button v-if="activeTab==='irrigation' && fieldId" type="button" class="bp-page-action is-quiet" @click="irrigationCopilot"><MagicStick aria-hidden="true" />AI 水肥建议</button>
-        <button v-if="writable && activeTab==='irrigation' && fieldId" type="button" class="bp-page-action is-quiet" @click="irrigationPanel?.openRegister()"><Plus aria-hidden="true" />登记水肥控制器</button>
+        <ElDropdown v-if="writable && activeTab==='irrigation' && fieldId" placement="bottom-end" trigger="click">
+          <button type="button" class="bp-page-action">设置 <ArrowDown /></button>
+          <template #dropdown><ElDropdownMenu>
+            <ElDropdownItem @click="irrigationPanel?.openRegister()">登记水肥控制器</ElDropdownItem>
+            <ElDropdownItem @click="irrigationPanel?.openPolicyDialog()">避灌保护设置</ElDropdownItem>
+          </ElDropdownMenu></template>
+        </ElDropdown>
       </div>
     </header>
     <div class="ps-workbench-nav">
@@ -486,7 +501,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
               <span class="ps-status" :data-status="record.status">{{ statuses[record.status] || record.status }}</span>
               <small class="ps-safety" :data-level="safety[0]">{{ safety[1] }}</small>
             </div>
-            <el-select v-if="historyOptions.length" class="botanical-select ps-history-picker" :model-value="currentId" aria-label="历史处方" placeholder="历史处方" filterable :loading="listBusy" @change="selectRecord">
+            <el-select v-if="historyOptions.length" class="botanical-select ps-history-picker" :model-value="currentId" aria-label="历史处方" placeholder="历史处方" placement="bottom-end" :persistent="false" filterable :loading="listBusy" @change="selectRecord">
               <el-option v-for="row in historyOptions" :key="row.id" :value="row.id" :label="historyLabel(row)">
                 <span class="ps-history-option"><span class="ps-status-dot" :data-status="row.status"></span><span>{{ historyLabel(row) }}</span>
                   <small class="ps-type-tag">{{ row.mapType==='spray'?'施药':'施肥' }}</small><small>{{ statuses[row.status] }}</small></span>
@@ -521,21 +536,14 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                   <el-button v-if="editable" :disabled="!!busy || selectedZone.rate_level==='skip'" @click="batch">应用到全部同档位网格</el-button>
                 </section>
               </Transition>
-              <div class="ps-decision-tabs" role="group" aria-label="决策视图">
-                <button v-for="[id,label] in [['formula','配料与护栏'],['execute','确认与执行']]" :key="id"
-                        type="button" :aria-pressed="decision===id" @click="decision=id">{{ label }}</button>
-              </div>
-              <Transition name="ps-fade" mode="out-in">
-                <section v-if="decision==='formula'" key="formula" class="ps-decision-body">
-                  <section class="ps-effect-hero" :class="{ 'is-blocked': hasBlock }" aria-labelledby="ps-effect-title">
-                    <h3 id="ps-effect-title">成效与安全结论</h3>
+              <section class="ps-decision-body">
+                  <section class="ps-effect-hero" :class="{ 'is-blocked': hasBlock }" aria-label="成效与安全结论">
                     <div v-if="hasSavings" class="ps-effect-savings">
                       <strong>{{ spray ? '减药' : '节肥' }} <b>{{ number(summary.saving_pct) }}%</b></strong>
                       <span v-if="summary.estimated_saving_yuan>0">约省 ¥{{ number(summary.estimated_saving_yuan,0) }}</span>
                     </div>
                     <template v-else>
                       <strong class="ps-effect-uniform">{{ activeGroups.length<=1 ? '均匀处方' : '暂无变量节本' }} · 覆盖 {{ number(summary.total_area_mu ?? zonedArea,2) }} 亩</strong>
-                      <p v-if="activeGroups.length<=1 && !record.flightId" class="ps-muted">关联无人机巡田 NDVI 后可自动变量节本</p>
                     </template>
                     <div v-if="hasBlock" class="ps-guard" data-level="block" role="alert">
                       <Warning aria-hidden="true" />
@@ -544,7 +552,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                         <small v-if="guard.rotationAlternatives?.length">备选轮换药剂：{{ guard.rotationAlternatives.map(a=>a.name).join('、') }}</small>
                       </li></ul></div>
                     </div>
-                    <p v-else-if="!hasWarn" class="ps-safety" data-level="ok">安全通过</p>
+                    <p v-else class="ps-safety" data-level="ok">{{ hasWarn ? '无阻断，请核对提醒' : '安全通过' }}</p>
                     <details v-if="reminders.length" class="ps-details ps-reminders" :data-level="hasWarn ? 'warn' : undefined">
                       <summary>{{ reminders.length }} 条农艺提醒{{ hasRotation ? '（含轮换建议）' : '' }}</summary>
                       <ul><li v-for="(guard,i) in reminders" :key="i">
@@ -561,9 +569,9 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                         :style="{ flexBasis:g.share+'%', '--zone-color':g.color }" @click="toggleLevel(g.level)"></button>
                     </div>
                     <div class="ps-area-legend" role="group" aria-label="按档位高亮地图">
-                      <button v-for="g in areaMix" :key="g.level" type="button" :aria-pressed="highlighted===g.level" @click="toggleLevel(g.level)">
+                      <button v-for="g in areaMix" :key="g.level" :title="number(g.area,2) + ' 亩'" type="button" :aria-pressed="highlighted===g.level" @click="toggleLevel(g.level)">
                         <i :style="{background:g.color}" aria-hidden="true"></i>
-                        {{ g.label }} <strong>{{ number(g.share,1) }}%</strong><small>{{ number(g.area,2) }} 亩</small>
+                        {{ g.label }} <strong>{{ number(g.share,1) }}%</strong>
                       </button>
                     </div>
                   </section>
@@ -573,7 +581,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                       <p v-if="record.chemicalName"><strong>{{ record.chemicalName }}</strong></p>
                       <dl><div><dt>总药量</dt><dd>{{ doseText(summary.total_dose) }}</dd></div>
                         <div><dt>总兑水</dt><dd>{{ number(summary.total_water_l,2) }} L</dd></div>
-                        <div><dt>每 {{ number(summary.tank_capacity_l,0) }} L 箱平均加药</dt><dd>{{ number(summary.dose_per_tank,2) }} {{ doseUnit }}</dd></div>
+                        <div><dt>每箱加药 · {{ number(summary.tank_capacity_l,0) }} L</dt><dd>{{ number(summary.dose_per_tank,2) }} {{ doseUnit }}</dd></div>
                         <div><dt>估算架次／箱数</dt><dd>{{ number(summary.tank_count,0) }}</dd></div></dl>
                     </template>
                     <dl v-else><div v-for="p in (summary.commercial_fertilizers ?? []).filter(item => item.total_kg > 0)" :key="p.name"><dt>{{ p.name }}</dt>
@@ -607,25 +615,15 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                     </details>
                     <details v-if="summary.dataQualityNotes?.length" class="ps-details"><summary>数据质量</summary><p v-for="n in summary.dataQualityNotes" :key="n">{{ n }}</p></details>
                   </section>
-                </section>
-                <section v-else key="execute" class="ps-decision-body">
                   <div v-if="showExecutionProgress" class="ps-execution-progress">
                     <span>{{ statuses[record.status] }} · {{ record.status==='executed' ? 100 : progress }}%</span>
                     <el-progress :percentage="record.status==='executed' ? 100 : progress" :status="record.status==='executed'?'success':undefined" :show-text="false" />
                   </div>
                   <div v-if="record.status==='failed'" class="ps-guard" data-level="block" role="status">{{ record.failureReason || '设备报告执行失败' }}</div>
-                  <div v-if="blockers.length" class="ps-guard" data-level="block" role="alert">
-                    <Warning aria-hidden="true" />
-                    <div><strong>存在阻断</strong><ul><li v-for="(guard,i) in blockers" :key="i">
-                      {{ guard.message }}
-                      <small v-if="guard.rotationAlternatives?.length">备选轮换药剂：{{ guard.rotationAlternatives.map(a=>a.name).join('、') }}</small>
-                    </li></ul></div>
-                  </div>
                   <div class="ps-execution-modes" role="group" aria-label="执行方式">
-                    <button v-for="[id,label,hint,icon] in modes" :key="id" type="button" :disabled="!!busy" :aria-pressed="executionMode===id"
-                            @click="executionMode=id"><component :is="icon" /><span><strong>{{ label }}</strong><small>{{ hint }}</small></span></button>
+                    <button v-for="[id,label] in modes" :key="id" type="button" :disabled="!!busy" :aria-pressed="executionMode===id"
+                            @click="executionMode=id">{{ label }}</button>
                   </div>
-                  <p v-if="editable && !hasOnlineDevice && !spray" class="ps-muted">暂无在线撒施机，建议转入水肥一体机执行，也可离线导出。</p>
                   <template v-if="executionMode==='mqtt_device'">
                     <label v-if="editable && hasOnlineDevice" class="ps-control-label">地块执行设备
                       <el-select v-model="deviceId" aria-label="地块执行设备" placeholder="选择在线设备">
@@ -658,12 +656,12 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                   </div>
                   <div class="ps-output-actions">
                     <el-button v-if="editable" type="primary" :loading="busy==='confirm'" :disabled="!readyToConfirm || !!busy" @click="confirm">
-                      {{ executionMode==='mqtt_device' ? (dirty ? '保存修改并审核下发' : '审核并下发') : (dirty ? '保存并确认锁定' : '确认并锁定处方') }}
+                      {{ executionMode==='mqtt_device' ? (dirty ? '保存修改并审核下发' : '审核并下发') : (dirty ? '保存并确认锁定' : '确认并锁定') }}
                     </el-button>
                     <template v-if="executionMode!=='manual_record'">
                       <el-button v-if="writable && !spray && ['draft','confirmed','executed'].includes(record.status)" plain :icon="Connection" :disabled="!!busy" @click="sendToIrrigation">转入水肥一体机执行</el-button>
                     </template>
-                    <el-dropdown v-if="executionMode==='offline_export'" trigger="click" :disabled="!!busy || dirty || (editable && hasBlock)" @command="download">
+                    <el-dropdown v-if="executionMode==='offline_export'" placement="bottom-end" trigger="click" :disabled="!!busy || dirty || (editable && hasBlock)" @command="download">
                       <el-button :icon="Download" :disabled="!!busy || dirty || (editable && hasBlock)">下载农机处方文件 <ArrowDown aria-hidden="true" /></el-button>
                       <template #dropdown>
                         <el-dropdown-menu><el-dropdown-item command="shapefile">Shapefile ZIP</el-dropdown-item><el-dropdown-item command="geojson">GeoJSON</el-dropdown-item></el-dropdown-menu>
@@ -683,12 +681,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
                       <span v-if="log.payload?.simulated" class="ps-sim">模拟执行</span><small v-if="log.payload?.overrideBlockReason">特批：{{ log.payload.overrideBlockReason }}</small>
                       <small v-if="Number.isFinite(log.payload?.progress)">进度 {{ log.payload.progress }}%</small></li></ol>
                   </details>
-                  <div v-if="writable" class="ps-inline ps-retire-actions">
-                    <el-button v-if="['draft','confirmed'].includes(record.status)" text :disabled="!!busy" @click="cancelWork">取消处方</el-button>
-                    <el-button v-if="record.status==='draft' || (record.status==='cancelled' && !record.confirmedAt)" text type="danger" :icon="Delete" :disabled="!!busy" @click="remove">删除草稿</el-button>
-                  </div>
                 </section>
-              </Transition>
             </aside>
           </div>
         </template>
@@ -696,7 +689,7 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',preventLoss))
     </Transition>
     <PrescriptionCreateDrawer v-if="writable" v-model="createOpen" :fields="fieldChoices" :initial="createInitial" @created="created" />
     <PrescriptionPrintSheet v-model="printOpen" :record="record" :context="context" :groups="printGroups" :field-name="fieldName" />
-    <el-dialog v-model="completeOpen" title="完工与农事回写" width="min(92vw, 580px)" align-center class="ps-dialog">
+    <el-dialog append-to-body v-model="completeOpen" title="完工与农事回写" width="min(92vw, 580px)" align-center class="ps-dialog">
       <form class="ps-drawer-body" @submit.prevent="complete">
         <label class="ps-control-label">实际总用量（{{ spray?doseUnit:'kg' }}）<el-input-number v-model="completion.actualAmount" :min="0" :max="99999999.99" :precision="2" aria-label="实际总用量" /></label>
         <label class="ps-control-label">作业人<el-input v-model="completion.operator" :maxlength="50" aria-label="作业人" /></label>

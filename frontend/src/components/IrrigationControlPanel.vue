@@ -155,7 +155,7 @@ const heroTitle = computed(() => {
   if (fieldBlock.value?.code === 'harvest') return '地块处于收获或休耕阶段，暂停灌溉'
   if (!Number.isFinite(moisture.value.relativeFcPct)) return '暂无实时墒情，请先在田间确认是否缺水'
   if (!moisture.value.fresh) return '墒情读数需要复核，请先确认田间是否缺水'
-  if (fcStateClass.value === 'is-wet') return '当前墒情偏湿，暂无需补灌'
+  if (fcStateClass.value === 'is-wet') return '当前墒情偏湿，暂缓灌溉'
   if (fcStateClass.value === 'is-dry') return '当前墒情偏干，建议核对天气后滴灌补水'
   return '当前墒情适宜，设备在线待命'
 })
@@ -437,6 +437,8 @@ async function importPrescription(prescriptionId, clearRoute = false) {
       if (scope.signal.aborted) return
     }
     conversionInfo.value = conv
+    taskForm.triggerType = 'manual'
+    taskForm.scheduledAt = ''
     taskForm.prescriptionId = conv.prescriptionId
     taskForm.mode = 'fertigation'
     taskForm.zoneIds = Array.isArray(conv.zoneIds) && conv.zoneIds.length ? [...conv.zoneIds] : taskForm.zoneIds
@@ -449,6 +451,7 @@ async function importPrescription(prescriptionId, clearRoute = false) {
     taskForm.caKg = Number(conv.fertilizer?.caKg) || 0
     taskForm.acknowledgeWarnings = false
     closeOverride()
+    appliedPlan.value = 'import'
     taskDrawerOpen.value = true
     ElMessage.success(`已导入施肥处方 #${conv.prescriptionId}（已自动折算安全配比）`)
   } catch (cause) {
@@ -462,6 +465,16 @@ async function importPrescription(prescriptionId, clearRoute = false) {
 watch([() => props.fromPrescriptionId, () => context.value?.field.id], ([id, field]) => {
   if (id && field === props.fieldId) importPrescription(id, true)
 }, { immediate: true })
+
+const appliedPlan = ref('water')
+watch(() => [selectedDeviceId.value, taskForm.mode, taskForm.zoneIds.join(','), taskForm.durationMin,
+  taskForm.nKg, taskForm.pKg, taskForm.kKg, taskForm.caKg, taskForm.prescriptionId],
+  () => { appliedPlan.value = '' }, { flush: 'sync' })
+watch(taskDrawerOpen, open => {
+  if (open && !appliedPlan.value && taskForm.mode === 'water_only' && !taskForm.prescriptionId && taskForm.durationMin === 30) {
+    appliedPlan.value = 'water'
+  }
+})
 
 function quickPlan(fertilize) {
   const device = activeDevice.value
@@ -489,9 +502,11 @@ function quickPlan(fertilize) {
   Object.assign(taskForm, {
     zoneIds: Array.from({ length: device.zoneCount }, (_, i) => i + 1),
     mode: fertilize ? 'fertigation' : 'water_only', durationMin: 30,
+    triggerType: 'manual', scheduledAt: '',
     nKg: doses[0], pKg: doses[1], kKg: doses[2], caKg: doses[3],
     acknowledgeWarnings: false, overrideBlockReason: '',
   })
+  appliedPlan.value = fertilize ? 'light' : 'water'
 }
 
 function clearPrescriptionImport() {
@@ -756,7 +771,7 @@ function copilotPrompt() {
   return `花生「${f.name}」生育期为${f.growthStage || '未记录'}，适宜墒情 ${fcRange.value.min}–${fcRange.value.max}% FC。当前墒情：${fc}；气温：${temp}；${rain}；近 30 天累计用水 ${number(recent.value.totalWaterM3, 2)} m³。请结合当前生育期、墒情与天气判断是否需要灌溉或水肥同施；如需作业请直接起草一份可执行的水肥任务卡供我确认，注明时长与安全护栏。`
 }
 
-defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fieldId, undefined, true) })
+defineExpose({ openRegister, openPolicyDialog, copilotPrompt, refreshTasks: () => loadAll(props.fieldId, undefined, true) })
 </script>
 
 <template>
@@ -800,19 +815,17 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
               <div class="irr-hero-gauge">
                 <div class="irr-fc-scale">
                   <span>适宜 {{ fcRange.min }}–{{ fcRange.max }}% FC</span>
-                  <span class="irr-hero-status">{{ isFault ? '设备故障' : fieldBlock ? '作业受限' : fcStatusLabel }}</span>
+                  <span class="irr-hero-status" :class="!isFault && !fieldBlock ? fcStateClass : ''">{{ isFault ? '设备故障' : fieldBlock ? '作业受限' : fcStatusLabel }}</span>
                 </div>
-                <div class="irr-fc-gauge" aria-hidden="true">
+                <div class="irr-fc-gauge" :style="{ '--fc-min': fcRange.min + '%', '--fc-max': fcRange.max + '%' }" aria-hidden="true">
                   <div class="irr-fc-band" :style="{ left: `${fcRange.min}%`, width: `${fcRange.max - fcRange.min}%` }"></div>
                   <div v-if="fcPinLeft !== null" class="irr-fc-pin" :class="fcStateClass" :style="{ left: `${fcPinLeft}%` }"></div>
                 </div>
               </div>
             </div>
             <div class="irr-hero-summary">
-              <span>{{ onlineCount }}/{{ devices.length }} 台在线 · {{ deviceState }}</span>
-              <span v-if="weather.temperatureC != null">气温 {{ number(weather.temperatureC, 1) }} °C</span>
-              <span>近 30 天用水 {{ number(recent.totalWaterM3 ?? 0, 2) }} m³ · 完工 {{ recent.irrigationExecutedCount ?? 0 }} 次</span>
-              <span v-if="recent.rainSkipCount > 0">避灌 {{ recent.rainSkipCount }} 次 · 节水 {{ number(recent.rainSkipSavedWaterM3 ?? 0, 2) }} m³</span>
+              <span>在线 {{ onlineCount }}/{{ devices.length }}</span>
+              <span v-if="weather.temperatureC != null">当前气温 {{ number(weather.temperatureC, 1) }} °C</span>
             </div>
           </div>
           <div v-if="writable" class="irr-hero-actions">
@@ -823,7 +836,6 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
               发起水肥作业
             </el-button>
             <div class="irr-hero-aux">
-              <button type="button" class="ps-text-button" @click="openPolicyDialog">避灌保护设置</button>
               <button v-if="scheduledTasks.length" type="button" class="ps-text-button" @click="taskDrawerOpen = true">待执行（{{ scheduledTasks.length }}）</button>
             </div>
           </div>
@@ -846,7 +858,6 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
         <section v-else class="ps-card irr-console" aria-labelledby="irr-valves-title">
           <header class="irr-console-head">
             <h3 id="irr-valves-title">{{ activeDevice?.zoneCount === 4 ? '四分区电磁阀直控' : '分区电磁阀直控' }}</h3>
-            <div class="irr-device-bar">
               <div class="irr-device-pick">
                 <el-select
                   v-model="selectedDeviceId"
@@ -876,30 +887,23 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                 <span v-if="activeDevice?.accessMode === 'simulated'" class="ps-sim">模拟设备</span>
               </div>
 
-              <div class="ps-inline irr-device-actions">
-                <el-button
-                  v-if="writable && activeDevice"
-                  size="small"
-                  :icon="EditPen"
-                  @click="openEdit(activeDevice)"
-                >
-                  配置
-                </el-button>
-                <el-button size="small" :icon="Refresh" aria-label="刷新控制器状态" :loading="loading" @click="loadAll(fieldId, undefined, true)" />
-              </div>
-            </div>
-
-            <div v-if="activeDevice" class="irr-device-meta">
-              <span>单区 {{ number(Number(activeDevice.maxFlowLmin), 0) }} L/min<template v-if="wsState === 'live'"> · 实时同步</template></span>
               <div class="irr-manual-dur">
-                <span>单次手开</span>
+                <span>手开定时</span>
                 <div class="irr-dur-pills" role="group" aria-label="手动开阀自动定时">
                   <button v-for="m in [15, 30, 45]" :key="m" type="button" :aria-pressed="manualDuration === m" @click="manualDuration = m">
                     {{ m }} 分
                   </button>
                 </div>
               </div>
-            </div>
+              <div class="ps-inline irr-device-actions">
+                <el-button
+                  v-if="writable && activeDevice"
+                  size="small"
+                  :icon="EditPen"
+                  @click="openEdit(activeDevice)"
+                aria-label="配置控制器" :title="'配置 · 单区 ' + number(Number(activeDevice.maxFlowLmin), 0) + ' L/min'" />
+                <el-button size="small" :icon="Refresh" aria-label="刷新控制器状态" :loading="loading" @click="loadAll(fieldId, undefined, true)" />
+              </div>
           </header>
 
           <div v-if="activeDevice && showRunDetails" class="irr-run-banner" :class="{'is-fault':isFault}" role="status" aria-live="polite">
@@ -1005,6 +1009,12 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
         <ElDrawer v-model="taskDrawerOpen" title="发起水肥作业" direction="rtl" size="min(520px, 94vw)" append-to-body
           class="ps-drawer irr-task-drawer" :close-on-click-modal="busy !== 'submit'" :close-on-press-escape="busy !== 'submit'">
           <section class="irr-panel-body">
+            <div v-if="writable && activeDevice" class="irr-quick-plans" role="group" aria-label="快捷方案">
+              <button type="button" :aria-pressed="appliedPlan === 'water'" :disabled="!!busy" @click="quickPlan(false)">纯水补灌</button>
+              <button type="button" :aria-pressed="appliedPlan === 'light'" :disabled="!!busy" @click="quickPlan(true)">生育期轻施水肥</button>
+              <button type="button" :aria-pressed="appliedPlan === 'import'" :disabled="!!busy || !context.latestPrescription"
+                :title="context.latestPrescription?.title || '暂无施肥处方'" @click="importPrescription(context.latestPrescription?.id)">导入最新施肥处方</button>
+            </div>
             <details v-if="scheduledTasks.length" class="ps-details irr-scheduled">
               <summary>待执行水肥任务（{{ scheduledTasks.length }}）</summary>
               <ul>
@@ -1014,13 +1024,6 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                 </li>
               </ul>
             </details>
-            <div v-if="writable && activeDevice" class="irr-quick-plans">
-              <strong>一键快捷方案</strong>
-              <button type="button" :disabled="!!busy" @click="quickPlan(false)">按墒情纯水补灌</button>
-              <button type="button" :disabled="!!busy" @click="quickPlan(true)">当前生育期轻施水肥</button>
-              <button v-if="context.latestPrescription" type="button" :disabled="!!busy" :title="context.latestPrescription.title"
-                      @click="importPrescription(context.latestPrescription.id)">导入最新施肥处方</button>
-            </div>
             <!-- Prescription Import Banner -->
             <div v-if="conversionInfo" class="irr-rx-banner">
               <div class="irr-rx-banner-head">
@@ -1036,10 +1039,10 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
               </details>
             </div>
 
-            <!-- Zone Multi-select -->
+            <details class="ps-details irr-custom"><summary>自定义分区与模式 · {{ taskForm.triggerType === 'scheduled' && taskForm.scheduledAt ? tableTime(taskForm.scheduledAt) : '定时预约' }}</summary>
             <div v-if="activeDevice" class="ps-control-label irr-form-step">
               <div class="irr-conc-row">
-                <h4>1. 选择作业分区</h4>
+                <h4>选择作业分区</h4>
                 <button type="button" class="ps-text-button" style="min-height: 22px; font-size: 0.76rem" @click="selectAllZones">
                   {{ taskForm.zoneIds.length === activeDevice.zoneCount ? '仅留首区' : '全选' }}
                 </button>
@@ -1059,7 +1062,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
             </div>
 
             <section class="irr-form-step" aria-labelledby="irr-mode-step">
-              <h4 id="irr-mode-step">2. 选择模式与时机</h4>
+              <h4 id="irr-mode-step">选择模式与时机</h4>
               <div class="irr-time-mode">
                 <!-- Mode Switch -->
                 <div class="ps-control-label">
@@ -1097,8 +1100,9 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
                 </div>
               </div>
             </section>
+            </details>
             <section class="irr-form-step" aria-labelledby="irr-volume-step">
-              <h4 id="irr-volume-step">3. 设置时长与用水</h4>
+              <h4 id="irr-volume-step">{{ taskForm.mode === 'fertigation' ? '水肥同施' : '纯水灌溉' }} · 时长与用水</h4>
               <div class="irr-volume-time">
                 <div class="ps-control-label">
                   <span>计划时长（分钟）</span>
@@ -1229,7 +1233,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
             <div class="ps-drawer-actions">
               <el-button :disabled="busy === 'submit'" @click="taskDrawerOpen = false">关闭</el-button>
               <el-button v-if="writable" type="primary" :loading="busy === 'submit'" :disabled="!canSubmitTask" @click="submitTask">
-                {{ taskForm.triggerType === 'scheduled' ? '创建定时水肥任务' : '下发水肥任务' }}
+                {{ taskForm.triggerType === 'scheduled' ? '创建定时水肥任务' : '立即启动' }}
               </el-button>
             </div>
           </template>
@@ -1249,7 +1253,7 @@ defineExpose({ openRegister, copilotPrompt, refreshTasks: () => loadAll(props.fi
     />
 
     <!-- Auto-Irrigation Policy Dialog -->
-    <el-dialog v-if="writable" v-model="policyOpen" title="避灌保护设置" width="min(92vw, 600px)" align-center class="ps-dialog irr-policy-dialog">
+    <el-dialog append-to-body v-if="writable" v-model="policyOpen" title="避灌保护设置" width="min(92vw, 600px)" align-center class="ps-dialog irr-policy-dialog">
       <form class="ps-drawer-body" @submit.prevent="savePolicy">
         <p class="irr-policy-intro">设置低温、降雨避灌和设备保护。自动巡检和滴灌请到管家的「托管设置」。</p>
         <label class="ps-check" style="justify-content: space-between">

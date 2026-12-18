@@ -1,9 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElButton, ElPagination } from 'element-plus'
+import { ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElPagination } from 'element-plus'
 import {
   Aim, ArrowRight, Box, CircleCheck, Close, Collection, Crop, DataAnalysis,
-  DataBoard, Delete, Document, EditPen, FirstAidKit, MagicStick, PartlyCloudy,
+  DataBoard, MoreFilled, Document, FirstAidKit, MagicStick, PartlyCloudy,
   Sunny, Umbrella, WarningFilled,
 } from '@element-plus/icons-vue'
 import { getFieldSummary } from '../api/fields'
@@ -35,6 +35,20 @@ const activeTab = ref('live')
 const bodyEl = ref(null)
 const snapshot = ref(null)
 const storyboardOpen = ref(false)
+const memory = ref(null)
+const moreMenu = ref(null)
+const menuOpen = ref(false)
+function closeMenu(event) {
+  if (!menuOpen.value) return
+  event.stopPropagation()
+  moreMenu.value?.handleClose()
+}
+function moreAction(action) {
+  if (action === 'memory') memory.value?.open()
+  if (action === 'story') storyboardOpen.value = true
+  if (action === 'edit' && props.canWrite) emit('edit')
+  if (action === 'delete' && props.canDelete) emit('delete')
+}
 const unavailable = ref(false)
 const pestCount = ref(null)
 const latestPest = ref(null)
@@ -86,18 +100,22 @@ const sampleText = time =>
 const sourceTag = source => (source === 'scenario' ? '演练' : source === 'simulated' ? '模拟' : '')
 const ndvi = computed(() => metrics.value?.ndviStats)
 const sourceSummary = computed(() => {
-  if (scenarios.scenario?.active) return '演练'
   const m = metrics.value
-  if (!m) return ''
-  const samples = [
-    [m.relativeFcPct, m.moistureSource, m.moistureAt],
-    [m.soilTempC, m.soilTempSource, m.soilTempAt],
-    [ndvi.value?.mean, m.ndviSimulated ? 'simulated' : 'real', m.ndviAt]
-  ].filter(([value]) => value != null)
-  const tags = new Set(samples.map(([,source]) => sourceTag(source) || (source === 'real' ? '实测' : '')).filter(Boolean))
-  if (samples.some(([, ,time]) => time && isStaleSample(time, now.value))) tags.add('有过期读数')
-  return [...tags].join(' · ')
+  if (scenarios.scenario?.active) return '演练'
+  return m?.moistureSource === 'simulated' || m?.soilTempSource === 'simulated' || m?.ndviSimulated ? '模拟' : ''
 })
+const moistureHint = computed(() => {
+  const status = moisture.value
+  const m = metrics.value
+  return [status ? '适宜 ' + status.min + '–' + status.max + '% FC' : '相对含水量 % FC',
+    sourceTag(m?.moistureSource), sampleText(m?.moistureAt)].filter(Boolean).join(' · ')
+})
+const temperatureHint = computed(() => metrics.value?.soilTempC == null ? '暂无地温数据'
+  : [sourceTag(metrics.value.soilTempSource) || '地温实测', sampleText(metrics.value.soilTempAt)].join(' · '))
+const dayLabel = date => {
+  const offset = (Date.parse(date) - Date.parse(today.value)) / 86400000
+  return ['今日','明日','后日'][offset] ?? date.slice(5)
+}
 defineExpose({refreshAgentContext:refresh})
 const ndviRing = computed(() => {
   const { red_pct: red, yellow_pct: yellow, green_pct: green } = ndvi.value ?? {}
@@ -112,21 +130,19 @@ const display = (value, digits = 0) => {
   const rounded = Number(value.toFixed(digits))
   return (Object.is(rounded, -0) ? 0 : rounded).toFixed(digits)
 }
-const weatherIcon = day => (day.condition.includes('雨') ? Umbrella : day.condition === '晴' ? Sunny : PartlyCloudy)
+const weatherIcon = day => (day.condition?.includes('雨') ? Umbrella : day.condition === '晴' ? Sunny : PartlyCloudy)
 
 const hasRisk = computed(() => (pestCount.value ?? 0) > 0 || (iotCount.value ?? 0) > 0)
-const moistureCaution = computed(() => moisture.value && (moisture.value.tone === 'dry' || moisture.value.tone === 'wet'))
-const bannerTone = computed(() => {
-  if (hasRisk.value) return 'warn'
-  if (moistureCaution.value) return 'notice'
-  return 'calm'
-})
+const rxLink = computed(() => operationsLink(props.field.id, props.prescription?.id
+  ? { tab:'studio', prescriptionId:props.prescription.id }
+  : { tab:'studio', create:1 }))
+const alertLink = computed(() => '#/patrol/analytics?view=alerts&fieldId=' + props.field.id + '&status=open')
 
 const quickTools = computed(() => {
   const id = props.field?.id
   if (!id) return []
   return [
-    { label: '处方工作室', href: operationsLink(id), icon: DataBoard },
+    { label: '处方工作室', href: operationsLink(id, { tab:'studio' }), icon: DataBoard },
     { label: '病虫害防控', href: pestLink.value, icon: FirstAidKit, badge: pestCount.value || 0 },
     { label: '无人机巡田', href: `#/patrol/missions?fieldId=${id}`, icon: Aim },
     { label: '设备台账', href: `#/patrol/devices?fieldId=${id}`, icon: Box },
@@ -200,6 +216,8 @@ watch(
   [() => props.field?.id, () => props.field?.updatedAt, () => props.field?.currentGrowthStage, () => scenarios.revision],
   ([id], [previous]) => {
     if (id !== previous) {
+      moreMenu.value?.handleClose()
+      storyboardOpen.value = false
       snapshot.value = null
       pestCount.value = null
       latestPest.value = null
@@ -245,29 +263,34 @@ const types = {
 
 <template>
   <aside v-if="field" class="field-detail" aria-label="地块详情">
-    <!-- 顶部身份栏：地块名绝对主角 + 副标题身份证 + 记忆入口 -->
     <header class="detail-header fd-header">
       <div class="fd-head-top">
         <h2 :title="field.name">{{ field.name }}</h2>
-        <div class="detail-actions">
-          <button v-if="canWrite" class="icon-button" type="button" title="编辑档案" aria-label="编辑档案" @click="$emit('edit')">
-            <EditPen aria-hidden="true" />
-          </button>
-          <button v-if="canDelete" class="icon-button detail-delete" type="button" title="删除地块" aria-label="删除地块" @click="$emit('delete')">
-            <Delete aria-hidden="true" />
-          </button>
-          <button class="icon-button" type="button" title="关闭地块详情" aria-label="关闭地块详情" @click="$emit('close')">
+        <div class="fd-actions" @keydown.esc="closeMenu">
+          <el-dropdown ref="moreMenu" trigger="click" :teleported="false" placement="bottom-end"
+            @visible-change="menuOpen = $event" @command="moreAction">
+            <button type="button" class="fd-icon" title="更多操作" aria-label="更多操作">
+              <MoreFilled aria-hidden="true" /><i v-if="memory?.count" />
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="memory">地块记忆 ({{ memory?.count ?? 0 }})</el-dropdown-item>
+                <el-dropdown-item command="story">一季故事线</el-dropdown-item>
+                <el-dropdown-item v-if="canWrite" command="edit">编辑地块档案</el-dropdown-item>
+                <el-dropdown-item v-if="canDelete" command="delete" divided><span class="fd-danger">删除地块</span></el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <button type="button" class="fd-icon" title="关闭地块详情" aria-label="关闭地块详情" @click="$emit('close')">
             <Close aria-hidden="true" />
           </button>
         </div>
       </div>
       <div class="fd-head-meta">
-        <div class="fd-identity">
-          <span v-if="sourceSummary" class="fd-source-chip">{{ sourceSummary }}</span>
-          <span v-if="stageBadgeText" class="fd-stage-pill">{{ stageBadgeText }}</span>
-          <span class="fd-sub">{{ areaText }}<template v-if="field.variety"> · {{ field.variety }}</template></span>
-        </div>
-        <FieldMemoryPopover :field-id="field.id" :field-name="field.name" />
+        <span v-if="field.variety" :title="field.variety">{{ field.variety }}</span>
+        <span v-if="areaText">{{ areaText }}</span>
+        <strong v-if="stageBadgeText">{{ stageBadgeText }}</strong>
+        <small v-if="sourceSummary">{{ sourceSummary }}</small>
       </div>
       <nav class="fd-tabs" role="tablist" aria-label="地块信息分区">
         <button type="button" role="tab" :aria-selected="activeTab === 'live'" :class="{ active: activeTab === 'live' }" @click="activeTab = 'live'">
@@ -277,7 +300,7 @@ const types = {
           农艺
         </button>
         <button type="button" role="tab" :aria-selected="activeTab === 'records'" :class="{ active: activeTab === 'records' }" @click="activeTab = 'records'">
-          档案<small v-if="total" class="fd-tab-count">{{ total }}</small>
+          档案 <small class="fd-tab-count">{{ total ?? 0 }}</small>
         </button>
       </nav>
     </header>
@@ -286,139 +309,63 @@ const types = {
     <div ref="bodyEl" class="detail-body fd-body">
       <!-- ==================== 页签 1：实况 ==================== -->
       <div v-if="activeTab === 'live'" class="fd-pane" role="tabpanel">
-        <!-- 重点前置：田间警报/状态横幅 -->
-        <div class="fd-banner" :data-tone="bannerTone">
-          <template v-if="hasRisk">
-            <WarningFilled class="fd-banner-icon" aria-hidden="true" />
-            <div class="fd-banner-links">
-              <a v-if="pestCount > 0" :href="pestLink">
-                <strong v-if="latestPest?.name">检出「{{ latestPest.name }}」（{{ pestCount }} 处）</strong>
-                <strong v-else>{{ pestCount }} 条待处置病虫害</strong>
-                <span v-if="latestPest?.rxId" class="fd-pest-plan">管家已备好方案</span>
-              </a>
-              <span v-if="pestCount > 0 && iotCount > 0" class="fd-dot-sep">·</span>
-              <a v-if="iotCount > 0" :href="`#/patrol/analytics?view=alerts&fieldId=${field.id}&status=open`">
-                <strong>{{ iotCount }}</strong> 条 IoT 告警
-              </a>
-            </div>
-            <a class="fd-banner-cta" :href="pestCount > 0 ? pestLink : `#/patrol/analytics?view=alerts&fieldId=${field.id}&status=open`">
-              {{ pestCount > 0 ? '看病斑与方案' : '去核查' }} <ArrowRight aria-hidden="true" />
+        <div v-if="hasRisk" class="fd-banner">
+          <WarningFilled aria-hidden="true" />
+          <div>
+            <a v-if="pestCount > 0" :href="pestLink">
+              {{ latestPest?.name ? '检出「' + latestPest.name + '」（' + pestCount + ' 处）' : pestCount + ' 条待处置病虫害' }}<strong v-if="latestPest?.rxId"> · 已备方案</strong>
             </a>
-          </template>
-          <template v-else-if="moistureCaution">
-            <span class="fd-status-dot" :data-tone="moisture.tone" aria-hidden="true" />
-            <span class="fd-banner-text">当前墒情{{ moisture.label }}（{{ display(metrics.relativeFcPct, 1) }}% FC），建议关注水肥调节</span>
-          </template>
-          <template v-else>
-            <span class="fd-status-dot calm" aria-hidden="true" />
-            <span class="fd-banner-text">田间实况平稳 · 暂无未处置病虫害与设备告警</span>
-          </template>
+            <a v-if="iotCount > 0" :href="alertLink">{{ iotCount }} 条设备告警</a>
+          </div>
+          <a class="fd-view" :href="pestCount > 0 ? pestLink : alertLink">查看 →</a>
         </div>
-
         <p v-if="unavailable" class="fd-retry" role="status">
           暂时无法读取田间读数 <button type="button" class="text-button" @click="refresh">重试</button>
         </p>
-
-        <!-- 去套娃：2×2 等高体征瓷砖 -->
         <div class="fd-metric-grid" aria-label="核心体征">
-          <!-- 1. 实时墒情 -->
-          <section class="fd-tile">
-            <div class="fd-tile-head">
-              <span>实时墒情</span>
-              <span v-if="moisture" class="soil-status" :data-tone="moisture.tone">{{ moisture.label }}</span>
-            </div>
-            <div class="fd-tile-val" :title="metrics?.relativeFcPct != null ? sampleText(metrics.moistureAt) : ''">
-              <template v-if="metrics?.relativeFcPct != null">
-                <strong>{{ display(metrics.relativeFcPct, 1) }}</strong><small>% FC</small>
-              </template>
-              <span v-else class="fd-muted-val">—</span>
-            </div>
-            <div class="fd-tile-foot">
-              <span v-if="moisture">适宜 {{ moisture.min }}–{{ moisture.max }}%</span>
-            </div>
-          </section>
-
-          <!-- 2. 土壤温度 -->
-          <section class="fd-tile">
-            <div class="fd-tile-head">
-              <span>土壤温度</span>
-            </div>
-            <div class="fd-tile-val" :title="metrics?.soilTempC != null ? sampleText(metrics.soilTempAt) : ''">
-              <template v-if="metrics?.soilTempC != null">
-                <strong>{{ display(metrics.soilTempC, 1) }}</strong><small>°C</small>
-              </template>
-              <span v-else class="fd-muted-val">—</span>
-            </div>
-          </section>
-
-          <!-- 3. 冠层 NDVI -->
-          <section class="fd-tile">
-            <div class="fd-tile-head">
-              <span>冠层 NDVI</span>
-              <span
-                v-if="ndviRing"
-                class="field-ndvi-ring"
-                :style="{ background: ndviRing }"
-                role="img"
-                :aria-label="`胁迫 ${ndvi.red_pct}% · 中等 ${ndvi.yellow_pct}% · 良好 ${ndvi.green_pct}%`"
-              />
-            </div>
-            <div class="fd-tile-val" :title="ndvi?.mean != null ? sampleText(metrics.ndviAt) : undefined">
-              <strong v-if="ndvi?.mean != null">{{ display(ndvi.mean, 2) }}</strong>
-              <span v-else class="fd-muted-val">—</span>
-            </div>
-            <div class="fd-tile-foot">
-              <a v-if="ndvi?.mean == null" class="fd-tile-link" :href="`#/patrol/missions?fieldId=${field.id}`">
-                发起巡田采样 <ArrowRight aria-hidden="true" />
-              </a>
-            </div>
-          </section>
-
-          <!-- 4. 最新精准处方 -->
-          <section class="fd-tile">
-            <div class="fd-tile-head">
-              <span>精准处方</span>
-              <span v-if="prescription" class="fd-rx-badge">{{ statuses[prescription.status] }}</span>
-            </div>
-            <div class="fd-tile-val is-text">
-              <strong v-if="prescription">{{ prescription.mapType === 'spray' ? '变量施药' : '变量施肥' }}</strong>
-              <span v-else class="fd-muted-val">—</span>
-            </div>
-            <div class="fd-tile-foot">
-              <a class="fd-tile-link" :href="operationsLink(field.id)">
-                {{ prescription ? '进入处方工作室' : '去生成变量处方' }} <ArrowRight aria-hidden="true" />
-              </a>
-            </div>
-          </section>
+          <div class="fd-tile" :title="moistureHint">
+            <div>墒情<span v-if="moisture" :data-tone="moisture.tone">{{ {dry:'偏干',wet:'偏湿',normal:'适宜'}[moisture.tone] }}</span></div>
+            <strong>{{ display(metrics?.relativeFcPct, 1) }}<small v-if="metrics?.relativeFcPct != null">%</small></strong>
+          </div>
+          <div class="fd-tile" :title="temperatureHint">
+            <div>地温</div>
+            <strong>{{ display(metrics?.soilTempC, 1) }}{{ metrics?.soilTempC != null ? '°' : '' }}</strong>
+          </div>
+          <a class="fd-tile" :href="'#/patrol/missions?fieldId=' + field.id + '&view=flights'"
+            :title="ndvi?.mean != null ? sampleText(metrics.ndviAt) : '暂无长势数据，前往无人机巡田'">
+            <div>NDVI<i v-if="ndviRing" :style="{background:ndviRing}" aria-hidden="true"></i></div>
+            <strong>{{ display(ndvi?.mean, 2) }}</strong>
+          </a>
         </div>
-
-        <!-- 无套娃分隔线：未来 3 日作业窗 -->
+        <a class="fd-rx" :href="rxLink">
+          <strong>精准处方</strong>
+          <span>{{ prescription ? (prescription.mapType === 'spray' ? '变量施药' : '变量施肥') : '暂无处方' }}</span>
+          <b>{{ prescription ? statuses[prescription.status] : '新建' }}</b>
+          <ArrowRight aria-hidden="true" />
+        </a>
         <section class="fd-weather" aria-label="未来三日作业窗">
           <div class="fd-section-head">
-            <h3>未来 3 日作业窗<small v-if="forecast?.cached"> · 缓存</small></h3>
+            <h3 :title="forecast?.cached ? '缓存预报' : ''">未来 3 日</h3>
             <div v-if="forecast" class="field-operation-tags">
-              <span :data-ready="forecast.flight?.available && !forecast.flight?.risky" :title="forecast.flight?.reasons.join('；')">
-                {{ forecast.flight?.risky ? '暂缓飞防' : forecast.flight?.available ? '适飞' : '适飞待核' }}
+              <span :data-ready="forecast.flight?.available && !forecast.flight?.risky"
+                :title="forecast.flight?.reasons?.join('；') || forecast.tips?.join('；')">
+                {{ forecast.flight?.risky ? '暂缓飞行' : forecast.flight?.available ? '适飞' : '适飞待核' }}
               </span>
-              <span :data-ready="forecast.spray?.status === 'potential'" :title="forecast.spray?.reasons.join('；')">
+              <span :data-ready="forecast.spray?.status === 'potential'"
+                :title="forecast.spray?.reasons?.join('；') || forecast.tips?.join('；')">
                 {{ forecast.spray?.status === 'avoid' ? '暂缓施药' : forecast.spray?.status === 'potential' ? '适药' : '适药待核' }}
               </span>
             </div>
           </div>
           <ul v-if="days.length" class="fd-weather-list">
-            <li v-for="day in days" :key="day.date">
-              <time :datetime="day.date">{{ day.date === today ? '今日' : day.date.slice(5) }}</time>
-              <span class="fd-w-cond"><component :is="weatherIcon(day)" aria-hidden="true" />{{ day.condition }}</span>
-              <span class="fd-w-temp">{{ display(day.lowC) }} / {{ display(day.highC) }}°C</span>
-              <small class="fd-w-rain" :title="`降水量 ${display(day.precipitationMm, 1)} mm · 最大风速 ${display(day.maxWindKmh)} km/h`">
-                降水 {{ day.precipitationProbabilityPct == null ? '—' : `${display(day.precipitationProbabilityPct)}%` }}
-              </small>
+            <li v-for="day in days" :key="day.date" :title="day.date + ' · ' + day.condition + ' · 最大风速 ' + display(day.maxWindKmh) + ' km/h'">
+              <time :datetime="day.date">{{ dayLabel(day.date) }}</time>
+              <component :is="weatherIcon(day)" role="img" :aria-label="day.condition" />
+              <strong>{{ display(day.lowC) }}~{{ display(day.highC) }}°</strong>
+              <small>降水 {{ day.precipitationProbabilityPct == null ? '—' : display(day.precipitationProbabilityPct) + '%' }}</small>
             </li>
           </ul>
-          <p v-else class="fd-empty-note">天气预报暂无</p>
-          <p v-if="forecast?.tips?.length" class="fd-weather-tip" :title="forecast.tips.join('；')">
-            {{ forecast.tips[0].split(/[。；]/)[0] }}
-          </p>
+          <p v-else class="fd-empty-note">暂无天气预报</p>
         </section>
       </div>
 
@@ -475,6 +422,7 @@ const types = {
 
         <div class="timeline-heading fd-timeline-head">
           <h3>农事记录</h3>
+          <button type="button" class="text-button fd-story" @click="storyboardOpen = true">一季故事线</button>
           <button v-if="canWrite" class="text-button" type="button" @click="$emit('add-event')">＋ 记录农事</button>
         </div>
         <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
@@ -525,120 +473,64 @@ const types = {
       </div>
     </div>
 
-    <!-- 吸底主操作栏：突出 Agri-Agent 核心主行动 + 一季故事线 -->
     <footer class="fd-footer">
       <button type="button" class="fd-cta-primary" @click="diagnose">
         <MagicStick aria-hidden="true" />
         <span>Agri-Agent 会诊</span>
       </button>
-      <button type="button" class="fd-cta-secondary" @click="storyboardOpen = true">
-        一季故事线
-      </button>
     </footer>
 
+    <FieldMemoryPopover ref="memory" headless :field-id="field.id" :field-name="field.name" />
     <SeasonStoryboardDrawer v-model="storyboardOpen" :field-id="field.id" />
   </aside>
 </template>
 
 <style scoped>
-/* ===== Header ===== */
-.fd-header {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px 10px !important;
-  border-bottom: 1px solid var(--command-line, #e3ede7);
-  background: transparent;
-}
-.fd-head-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.fd-head-top h2 {
-  margin: 0;
-  font-size: 1.125rem;
-  font-weight: 750;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
-  color: var(--pine, #143326);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.detail-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-}
-.detail-actions .icon-button {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--command-muted, #526d60);
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
-}
-.detail-actions .icon-button:hover {
-  background: #edf5f0;
-  color: #155e42;
-}
-.detail-actions .icon-button svg {
-  width: 15px;
-  height: 15px;
-}
-.detail-actions .detail-delete {
-  color: #a44a42;
-}
-.detail-actions .detail-delete:hover {
-  background: #fdf0ee;
-  color: #9e2f26;
-}
-.fd-head-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
-}
-.fd-head-meta :deep(.memory-pill) {
-  flex: none;
-  white-space: nowrap;
-}
-.fd-identity {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.fd-stage-pill {
-  flex: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 650;
-  background: #e8f4ed;
-  color: #155e42;
-}
-.fd-sub {
-  font-size: 12.5px;
-  color: var(--command-muted, #567063);
+.field-detail {
+  --tile: #f6faf7;
+  --leaf: #196445;
+  --soft: #e2f3e9;
+  --amber: #844407;
+  --warm: #fff2df;
+  --danger: #bb352b;
+  color: var(--command-ink, #183d2b);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
+.fd-header {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:7px;
+  padding:12px 16px 10px !important;
+}
+.fd-head-top,.fd-actions,.fd-head-meta,.fd-section-head,.field-operation-tags,.fd-banner,.fd-rx {
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.fd-head-top,.fd-section-head { justify-content:space-between }
+.fd-head-top h2 {
+  margin:0; color:inherit; font-size:18px; font-weight:750;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.fd-actions { flex:none; gap:4px }
+.fd-icon {
+  display:grid; place-items:center; position:relative; padding:0;
+  width:32px; height:32px; border-radius:10px; border:0;
+  color:var(--command-ink); background:var(--tile); cursor:pointer;
+}
+.fd-icon:hover,.fd-rx:hover,a.fd-tile:hover { background:var(--soft) }
+.fd-icon svg { width:18px; height:18px }
+.fd-icon i { position:absolute; top:3px; right:3px; width:6px; height:6px; border-radius:50%; background:#25aa66 }
+.fd-danger { color:var(--danger) }
+.fd-head-meta { gap:0; font-size:13px; white-space:nowrap; color:var(--command-muted) }
+.fd-head-meta span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.fd-head-meta > :not(:first-child)::before { content:'·'; margin:0 6px; color:var(--command-muted); font-weight:400 }
+.fd-head-meta strong { color:var(--leaf) }
+.fd-head-meta small { font-size:11px }
 
-/* ===== Segmented Tabs ===== */
 .fd-tabs {
+  width:100%; box-sizing:border-box;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 3px;
@@ -683,8 +575,7 @@ const types = {
 
 /* ===== Body & Pane ===== */
 .fd-body {
-  padding: 12px 16px calc(28px + env(safe-area-inset-bottom, 0px)) !important;
-  scroll-padding-bottom: 28px;
+  padding: 12px 16px !important;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -696,338 +587,59 @@ const types = {
   gap: 10px;
 }
 
-/* ===== Priority Status Banner ===== */
 .fd-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 11px;
-  border-radius: 12px;
-  font-size: 12.5px;
-  line-height: 1.4;
-  border: 1px solid transparent;
+  background:var(--warm); color:var(--amber); padding:9px 10px;
+  font-size:13px; line-height:1.45; border-radius:11px;
 }
-.fd-banner[data-tone='warn'] {
-  background: #fff7eb;
-  border-color: #f1dcc0;
-  color: #7c4910;
-}
-.fd-banner[data-tone='notice'] {
-  background: #f2f8ff;
-  border-color: #d6e6f7;
-  color: #264d73;
-}
-.fd-banner[data-tone='calm'] {
-  background: #f2f9f4;
-  border-color: #dcebe1;
-  color: #215940;
-}
-.fd-banner-icon {
-  width: 15px;
-  height: 15px;
-  flex: none;
-  color: #c27012;
-}
-.fd-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: none;
-  background: #1a7a53;
-}
-.fd-status-dot[data-tone='dry'] { background: #c27012; }
-.fd-status-dot[data-tone='wet'] { background: #2c6da8; }
-.fd-banner-links {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-}
-.fd-banner-links a {
-  color: inherit;
-  text-decoration: none;
-  font-variant-numeric: tabular-nums;
-}
-.fd-banner-links a:hover {
-  text-decoration: underline;
-}
-.fd-banner-links strong {
-  font-weight: 750;
-}
-.fd-pest-plan {
-  display: inline-block;
-  padding: 2px 7px;
-  border-radius: 12px;
-  background: #ddf3e5;
-  color: #18573b;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.fd-dot-sep {
-  opacity: 0.5;
-}
-.fd-banner-cta {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: #9e560a;
-  font-weight: 700;
-  font-size: 12px;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.fd-banner-cta svg {
-  width: 12px;
-  height: 12px;
-}
-.fd-banner-cta:hover {
-  text-decoration: underline;
-}
-.fd-banner-text {
-  flex: 1;
-  min-width: 0;
-}
-.fd-retry {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--command-muted, #556f62);
-}
-
-/* ===== 2×2 Metric Tiles (No nested boxes!) ===== */
-.fd-metric-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+.fd-banner svg,.fd-rx svg { width:15px; height:15px; flex:none }
+.fd-banner div { display:flex; flex-wrap:wrap; gap:2px 10px; overflow-wrap:anywhere }
+.fd-banner a,a.fd-tile,.fd-rx { color:inherit !important; text-decoration:none }
+.fd-banner strong { white-space:nowrap }
+.fd-banner a:first-child { text-wrap:balance }
+.fd-banner a:hover { text-decoration:underline }
+.fd-banner a { font-weight:550 }
+.fd-view { margin-left:auto; font-weight:700; white-space:nowrap }
+.fd-retry,.fd-empty-note { margin:0; font-size:13px }
+.fd-metric-grid,.fd-weather-list {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:7px;
 }
 .fd-tile {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 92px;
-  padding: 10px 12px;
-  border-radius: 13px;
-  background: #f6faf7;
-  border: 1px solid #e4eee8;
-  min-width: 0;
+  display:grid; grid-template-rows:20px 26px; gap:6px;
+  padding:10px; background:var(--tile); border-radius:12px;
 }
-.fd-tile-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--command-muted, #587265);
+.fd-tile > div {
+  display:flex; align-items:center; justify-content:space-between;
+  font-weight:550; font-size:13px; color:var(--command-muted);
 }
-.fd-tile-head > span:first-child {
-  white-space: nowrap;
+.fd-tile strong { font-size:22px; letter-spacing:-.035em; line-height:26px; white-space:nowrap }
+.fd-tile small { font-size:15px; margin-left:1px }
+.fd-tile i { width:16px; height:16px; border-radius:50%; mask:radial-gradient(transparent 42%,black 47%) }
+.fd-tile span,.fd-rx b,.field-operation-tags span {
+  border-radius:20px; font-size:12px; font-weight:600; line-height:18px;
+  padding:1px 7px; color:var(--leaf); background:var(--soft); white-space:nowrap;
 }
-.fd-tile-head .soil-status {
-  flex: none;
-  white-space: nowrap;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.4;
+.fd-tile span { padding:0 5px; font-size:11.5px }
+.fd-tile span[data-tone="dry"],.field-operation-tags span:not([data-ready="true"]) { color:var(--amber); background:var(--warm) }
+.fd-tile span[data-tone="wet"] { color:#225e96; background:#dfedff }
+.fd-rx {
+  min-height:44px; padding:0 11px; font-size:14px;
+  border-radius:12px; border:1px solid var(--command-line);
 }
-.fd-rx-badge {
-  flex: none;
-  white-space: nowrap;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: #e7f4ec;
-  color: #155e42;
-}
-.fd-source-chip {
-  flex: none;
-  white-space: nowrap;
-  padding: 1px 5px;
-  border-radius: 6px;
-  font-size: 10.5px;
-  background: #e9f1ec;
-  color: #4f6b5d;
-}
-.fd-tile-val {
-  display: flex;
-  align-items: baseline;
-  gap: 3px;
-  min-height: 28px;
-  font-variant-numeric: tabular-nums;
-  color: var(--pine, #143326);
-}
-.fd-tile-val strong {
-  font-size: 24px;
-  color: var(--command-ink, inherit);
-  font-weight: 750;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-}
-.fd-tile-val.is-text strong {
-  font-size: 17px;
-  letter-spacing: -0.01em;
-}
-.fd-tile-val small {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--command-muted, #567063);
-}
-.fd-muted-val {
-  font-size: 20px;
-  font-weight: 600;
-  color: #9ab0a4;
-  line-height: 1.15;
-}
-.fd-tile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 11.5px;
-  color: var(--command-muted, #627c6e);
-  min-width: 0;
-}
-.fd-tile-foot > span:first-child {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.fd-tile-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: #155e42;
-  font-weight: 650;
-  font-size: 11.5px;
-  text-decoration: none;
-}
-.fd-tile-link svg {
-  width: 11px;
-  height: 11px;
-}
-.fd-tile-link:hover {
-  text-decoration: underline;
-}
-.field-ndvi-ring {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  flex: none;
-  mask: radial-gradient(transparent 46%, #000 50%);
-}
-
-/* ===== 3-Day Weather Section (Clean Divider, Zero Nested Box) ===== */
-.fd-weather {
-  padding-top: 12px;
-  border-top: 1px solid var(--command-line, #e6efe9);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.fd-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.fd-section-head h3 {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--command-ink, #234736);
-}
-.fd-section-head h3 small {
-  font-weight: 400;
-  color: var(--command-muted, #688073);
-}
-.field-operation-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  font-size: 11px;
-}
-.field-operation-tags span {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: #fbf0dc;
-  color: #7c4d12;
-  font-weight: 600;
-}
-.field-operation-tags [data-ready='true'] {
-  background: #e6f4ec;
-  color: #155e42;
-}
-.fd-weather-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
+.fd-rx span { color:var(--command-muted); font-size:13px }
+.fd-rx b { margin-left:auto }
+.fd-section-head h3 { margin:0; font-size:14px; line-height:20px; color:inherit }
+.field-operation-tags { gap:5px }
+.fd-weather-list { margin:6px 0 0; padding:0; list-style:none }
 .fd-weather-list li {
-  display: grid;
-  grid-template-columns: 3.4em minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 2px;
-  border-bottom: 1px solid #edf4ef;
-  white-space: nowrap;
+  display:grid; place-items:center; gap:2px; padding:6px 2px;
+  background:var(--tile); border-radius:12px; line-height:1.2; font-size:13px;
 }
-.fd-weather-list li:last-child {
-  border-bottom: 0;
-}
-.fd-weather-list time {
-  color: var(--command-muted, #597265);
-  font-weight: 500;
-}
-.fd-w-cond {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--command-ink, #234736);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.fd-w-cond svg {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  color: #4f7865;
-}
-.fd-w-temp {
-  font-weight: 650;
-  color: var(--pine, #143326);
-}
-.fd-w-rain {
-  font-size: 11.5px;
-  color: var(--command-muted, #627b6e);
-}
-.fd-weather-tip {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin: 0;
-  padding: 7px 10px;
-  border-radius: 9px;
-  background: #f7faf8;
-  color: var(--command-muted, #526c5f);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-.fd-empty-note {
-  margin: 0;
-  font-size: 12px;
-  color: var(--command-muted, #6a8276);
-}
+.fd-weather-list time,.fd-weather-list small { font-size:11.5px; color:var(--command-muted) }
+.fd-weather-list svg { width:16px; height:16px; color:var(--leaf) }
+.fd-timeline-head { flex-wrap:wrap; gap:4px 8px }
+.fd-story { margin-right:auto; font-size:13px }
 
 /* ===== Agronomy Tab ===== */
 .field-stage {
@@ -1296,88 +908,39 @@ const types = {
 .fd-cta-primary:active {
   transform: scale(0.98);
 }
-.fd-cta-secondary {
-  flex: none;
-  min-height: 38px;
-  padding: 6px 12px;
-  border: 1px solid #d5e5dc;
-  border-radius: 11px;
-  background: #f6faf7;
-  color: #155e42;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 650;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+:global(.command-map.is-dark .field-detail) {
+  --tile:#203f32; --leaf:#b6edc8; --soft:#28513e;
+  --amber:#ffd89f; --warm:#493721; --danger:#ff9d92;
+  --el-bg-color-overlay:#183529;
+  --el-border-color-light:#365747;
+  --el-border-color-lighter:#365747;
+  --el-dropdown-menuItem-hover-fill:#28513e;
+  --el-dropdown-menuItem-hover-color:#dcfae5;
 }
-.fd-cta-secondary:hover {
-  background: #eaf4ee;
-  border-color: #b7d5c3;
+:global(.command-map.is-dark .fd-tile span[data-tone="wet"]) { background:#224761; color:#cdeaff }
+:global(.command-map.is-dark .fd-profile-grid),
+:global(.command-map.is-dark .fd-tool-item) {
+  background:var(--tile); color:var(--command-ink); border-color:var(--command-line)
 }
-.fd-cta-secondary:active {
-  transform: scale(0.98);
+:global(.command-map.is-dark .fd-tool-icon) { background:var(--soft); color:var(--leaf) }
+:global(.command-map.is-dark .fd-tabs) { background:#102a1f; border-color:var(--command-line); --botanical-switch-ink:#ccead6 }
+@media (max-width:760px) {
+  .fd-header,.fd-body { padding:9px 12px !important }
+  .fd-header { gap:4px }
+  .fd-tile { padding:8px 6px }
+  .fd-tile strong { font-size:20px }
+  .fd-metric-grid,.fd-weather-list { gap:5px }
+  .fd-footer { padding:8px 12px max(8px, env(safe-area-inset-bottom)) }
+  .fd-pane { gap:8px }
+  .fd-head-meta { font-size:12px }
+  .fd-banner { font-size:12px; gap:5px; padding:7px 8px }
 }
-
-/* ===== Dark Map Theme Support ===== */
-:global(.command-map.is-dark .fd-tabs) {
-  color-scheme: dark;
+@media (pointer:coarse) {
+  .fd-icon { width:40px; height:40px }
+  .fd-tabs button,.fd-cta-primary { min-height:40px }
+  .fd-actions :deep(.el-dropdown-menu__item) { min-height:40px }
 }
-:global(.command-map.is-dark) .fd-stage-pill,
-:global(.command-map.is-dark) .fd-rx-badge {
-  background: #1f4836;
-  color: #b5f0c9;
-}
-:global(.command-map.is-dark) .fd-tile,
-:global(.command-map.is-dark) .fd-tool-item,
-:global(.command-map.is-dark) .fd-profile-grid,
-:global(.command-map.is-dark) .fd-weather-tip {
-  background: #163327;
-  border-color: rgba(110, 231, 183, 0.16);
-}
-:global(.command-map.is-dark) .fd-source-chip {
-  background: #214937;
-  color: #b9dec6;
-}
-:global(.command-map.is-dark) .fd-tile-link,
-:global(.command-map.is-dark) .fd-tool-item {
-  color: #b7f0ca;
-}
-:global(.command-map.is-dark) .fd-tool-icon {
-  background: #224d3a;
-  color: #a4ebbd;
-}
-:global(.command-map.is-dark) .fd-weather-list li {
-  border-color: rgba(110, 231, 183, 0.12);
-}
-:global(.command-map.is-dark) .fd-banner[data-tone='warn'] {
-  background: #3d2c19;
-  border-color: #6b4e27;
-  color: #ffe0b2;
-}
-:global(.command-map.is-dark) .fd-banner[data-tone='calm'] {
-  background: #173829;
-  border-color: rgba(110, 231, 183, 0.22);
-  color: #c2f0d2;
-}
-:global(.command-map.is-dark) .fd-banner-cta {
-  color: #ffd38e;
-}
-:global(.command-map.is-dark) .fd-cta-secondary {
-  background: #1a3d2e;
-  border-color: rgba(110, 231, 183, 0.24);
-  color: #ccf4da;
-}
-:global(.command-map.is-dark) .detail-actions .icon-button:hover {
-  background: #214a37;
-  color: #ebfbef;
-}
-
-@media (pointer: coarse) {
-  .detail-actions .icon-button { width: 40px; height: 40px; }
-  .fd-tabs button, .fd-cta-primary, .fd-cta-secondary, .field-story-button { min-height: 44px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .fd-tabs button, .fd-tool-item, .fd-cta-primary, .fd-cta-secondary, .detail-actions .icon-button { transition: none; }
+@media (prefers-reduced-motion:reduce) {
+  .fd-tabs button,.fd-tool-item,.fd-cta-primary { transition:none }
 }
 </style>

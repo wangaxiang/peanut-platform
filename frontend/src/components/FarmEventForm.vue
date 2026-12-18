@@ -79,7 +79,8 @@ function submit() {
 <template>
   <el-dialog :model-value="modelValue" :title="fixedType === 'spray' ? '记录打药农事' : event ? '编辑农事' : '记录农事'" width="min(600px, calc(100vw - 32px))" align-center
     :class="{ 'pest-spray-dialog': fixedType === 'spray' }"
-    :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" :append-to="appendTo"
+    :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving"
+    :append-to-body="!appendTo || appendTo === 'body'" :append-to="appendTo && appendTo !== 'body' ? appendTo : undefined"
     @update:model-value="emit('update:modelValue', $event)">
     <form class="dialog-form" @submit.prevent="submit">
       <label for="event-type">事件类型 <span class="required">*</span></label>

@@ -1,8 +1,7 @@
 <script setup>
-import BaseEChart from '../components/common/BaseEChart.vue'
 import { iotSession, deploySimulatorKit } from '../api/iot'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Aim, MoreFilled, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Aim, MoreFilled, MapLocation, Plus, VideoPlay } from '@element-plus/icons-vue'
 import { ElDropdown, ElDropdownMenu, ElDropdownItem, ElDrawer, ElMessageBox, ElSwitch, ElTag, ElTimePicker, ElTooltip } from 'element-plus'
 import PatrolMissionMap from '../components/PatrolMissionMap.vue'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
@@ -12,7 +11,7 @@ import QuickFarmEvent from '../components/QuickFarmEvent.vue'
 import { getDevices } from '../api/devices'
 import { getField, getFieldSummary } from '../api/fields'
 import { pestError, scanPestFlight } from '../api/pest'
-import { operationsLink } from '../api/prescriptions'
+import { operationsLink, listPrescriptions } from '../api/prescriptions'
 import { useAuthStore } from '../stores/auth'
 import { canEditIot, isIotAdmin } from '../api/iot'
 import { createTask, deleteTask, formatTime, getFlight, getFlights, getTasks, newFlight, requestMessage,
@@ -23,8 +22,8 @@ import { replaceHashParams } from '../composables/hashRoute'
 const props=defineProps({fieldId:Number,fieldChoices:Array,route:String})
 const emit=defineEmits(['copilot'])
 function fertilizerLink(flight) {
-  return flight?.fieldId && flight.status==='done' && flight.ndviImagePath && (!auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
-    ? operationsLink(flight.fieldId,{flightId:flight.id,mapType:'fertilize',create:1}) : undefined
+  return flight?.fieldId && flight.status==='done' && (flight.ndviImagePath||flight.ndviTileUrl) && (!auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role))
+    ? operationsLink(flight.fieldId,{tab:'studio',flightId:flight.id,mapType:'fertilize',create:1}) : undefined
 }
 const stressEventOpen=ref(false),stressEventDefaults=ref(null)
 const auth=useAuthStore()
@@ -49,9 +48,9 @@ async function scanFlight(flight) {
 }
 const params=computed(()=>new URLSearchParams(props.route?.split('?')[1]))
 const view=computed({
-  get:()=>(params.value.get('view')==='flights'||/^\d{1,15}$/.test(params.value.get('flightId')))?'flights':'tasks',
+  get:()=>params.value.get('draft')==='1'||(params.value.get('view')==='tasks'&&!params.value.has('flightId'))?'tasks':'flights',
   set:value=>{
-    if(value!==view.value) replaceHashParams({view:value==='flights'?'flights':null,flightId:null,ndvi:null})
+    if(value!==view.value) replaceHashParams({view:value,draft:null,flightId:null,ndvi:null})
   },
 })
 const ndviOnly=computed({
@@ -113,15 +112,26 @@ function delta(key) {
 }
 const stats=computed(()=>chosenFlight.value?.ndviStats)
 const ndviValue=(value,digits,suffix='')=>Number.isFinite(value)?value.toFixed(digits)+suffix:'—'
-const gradeChart=computed(()=>{
-  const values=stats.value
-  return ()=>({
-    animation:false,grid:{top:0,left:0,right:0,bottom:0},
-    xAxis:{type:'value',show:false,max:100},yAxis:{type:'category',data:['覆盖面积'],show:false},
-    series:grades.map(([key,name,color])=>({name,type:'bar',stack:'area',barWidth:12,
-      itemStyle:{color},data:[values?.[key]??0]}))
-  })
-})
+const prescription=ref(null)
+let rxRequest=0
+async function loadPlan(){
+  const token=++rxRequest
+  const flight=chosenFlight.value
+  prescription.value=null
+  if(!flight?.ndviStats || !flight.fieldId)return
+  try{
+    const page=await listPrescriptions({fieldId:flight.fieldId,mapType:'fertilize',size:10})
+    if(token===rxRequest)prescription.value=page.content.find(row=>Number(row.flightId??row.flight_id)===flight.id&&
+      (row.mapType??row.map_type)==='fertilize'&&!['cancelled','failed'].includes(row.status))
+  }catch{ /* A missing plan must not prevent viewing the flight. */ }
+}
+watch(chosenFlight,loadPlan,{flush:'sync'})
+function compareFlight(){
+  if(comparison.value.length===2) compareOpen.value=true
+  else if(chosenFlight.value&&canCompare(chosenFlight.value)&&!comparison.value.some(row=>row.id===chosenFlight.value.id))
+    toggleComparison(chosenFlight.value)
+  else error.value='请从同一地块的长势记录中点击「···」加入对比'
+}
 const simulated=computed(()=>chosenFlight.value?.droneAccessMode==='simulated')
 const selectedField=computed(()=>filter.value??props.fieldChoices?.[0]?.id)
 const flightWeather=ref(null)
@@ -129,6 +139,7 @@ const weatherField=computed(()=>draft.value?form.fieldId:field.value?.id??select
 let request=0,mapRequest=0,weatherRequest=0,droneRequest=0,timer
 const path=task=>task?.routeGeojson?.features?.map(item=>item.geometry.coordinates.slice(0,2))??[]
 function refreshAgentContext(action) {
+  if (action?.actionType==='PRESCRIPTION_DRAFT') return loadPlan()
   if (action?.actionType==='PATROL_MISSION') return refresh(true)
 }
 defineExpose({ refreshAgentContext })
@@ -145,6 +156,14 @@ async function refresh(both=false) {
     if(taskPage) tasks.value=taskPage.content
     if(flightPage) flights.value=flightPage.content
     total.value=(tasksVisible?taskPage:flightPage).totalElements
+    if(tasksVisible||draft.value||params.value.has('flightId')||chosenFlight.value||!flights.value.length)return
+    let latest=flights.value.find(row=>row.status==='done'&&row.ndviTileUrl)
+    if(!latest&&!ndviOnly.value&&page.value===1&&total.value>flights.value.length){
+      const ready=await getFlights({...query,size:1,ndviOnly:true}).catch(()=>null)
+      latest=ready?.content[0]
+    }
+    if(current===request&&!draft.value&&!chosenFlight.value&&!params.value.has('flightId'))
+      await chooseFlight(latest??flights.value[0])
   } catch(cause) { if(current===request) error.value=requestMessage(cause,'读取巡田工作台失败') }
 }
 async function setMapField(id) {
@@ -167,11 +186,12 @@ async function chooseTask(task) {
 async function chooseFlight(flight,showNdvi=Boolean(flight?.ndviTileUrl)) {
   draft.value=false;chosenTask.value=null;chosenFlight.value=flight;ndvi.value=showNdvi
   points.value=[]
+  const mapReady=setMapField(flight.fieldId)
   const result=await getTasks({fieldId:flight.fieldId,size:200})
     .catch(()=>null)
   if(chosenFlight.value?.id!==flight.id) return
   points.value=path(result?.content.find(task=>task.id===flight.taskId))
-  await setMapField(flight.fieldId)
+  await mapReady
 }
 function autoRoute() {
   error.value=''
@@ -283,6 +303,13 @@ async function quickLaunch() {
   } catch(cause){error.value=requestMessage(cause,'快速巡田失败');refresh()}
   finally{busy.value=false}
 }
+function cancelDraft(){
+  draft.value=false
+  editingPoints.value=false
+  points.value=[]
+  setMapField(selectedField.value)
+  if(view.value==='flights')refresh()
+}
 function startDraft(task=null, copy=false) {
   chosenTask.value=null;chosenFlight.value=null;ndvi.value=false;editingPoints.value=false;error.value=''
   editingId.value=copy?null:task?.id??null
@@ -296,7 +323,7 @@ function startDraft(task=null, copy=false) {
 watch([()=>params.value.get('draft'),canEditIot],([requested,allowed])=>{
   if(requested!=='1'||!allowed) return
   startDraft()
-  replaceHashParams({draft:null,flightId:null})
+  replaceHashParams({draft:null,flightId:null,view:'tasks'})
 },{immediate:true,flush:'post'})
 
 function stressContext() {
@@ -321,7 +348,7 @@ async function removeTask(task) {
     await deleteTask(task.id)
     if (chosenTask.value?.id===task.id) {chosenTask.value=null;points.value=[]}
     if (tasks.value.length===1&&page.value>1) page.value--
-    else await refresh()
+    else {view.value='tasks';await refresh()}
   } catch(cause) {error.value=requestMessage(cause,'删除巡田任务失败')}
   finally {busy.value=false}
 }
@@ -424,10 +451,13 @@ async function updateFlight() {
 }
 watch(()=>props.fieldId,id=>{
   filter.value=id
+  comparison.value=[]
   if (draft.value) return
+  flights.value=[];tasks.value=[]
   chosenTask.value=null;chosenFlight.value=null;ndvi.value=false;points.value=[]
   setMapField(selectedField.value)
 })
+watch(view,next=>{if(next==='tasks'&&!draft.value){chosenFlight.value=null;ndvi.value=false;points.value=[]}})
 watch([view,filter,ndviOnly],()=>{if(page.value!==1)page.value=1;else refresh()})
 watch(page,refresh)
 watch(weatherField,refreshWeather,{immediate:true})
@@ -444,7 +474,7 @@ watch(()=>params.value.get('flightId'),async(id,previous,cleanup)=>{
   cleanup(()=>{current=false})
   try {
     const flight=await getFlight(id)
-    if(current) await chooseFlight(flight,true)
+    if(current&&!draft.value) await chooseFlight(flight)
   } catch(cause) { if(current) error.value=requestMessage(cause,'读取飞行记录失败') }
 },{immediate:true})
 onMounted(()=>{
@@ -459,16 +489,20 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
 <template>
   <main class="iot-workbench missions-workbench">
     <header class="bp-page-bar">
-      <div><h1>无人机巡田</h1><p>从地块边界规划航线，在同一张地图上追踪飞行与长势。</p></div>
-      <div class="iot-actions">
+      <div class="mission-heading"><h1>无人机巡田</h1>
         <el-tooltip v-if="weatherField" :content="flightWeather?.reasons?.join('、') || '依据当前观测及今日风雨预报，请以现场条件为准'">
-          <el-tag :type="flightWeather?.risky?'warning':flightWeather?.available?'success':'info'" effect="light" round>
-            {{ flightWeather?.risky?'大风或降水预警 · 谨慎起飞':flightWeather?.available?'适航良好':'天气暂未核实' }}
-          </el-tag>
+          <el-tag :type="flightWeather?.risky?'warning':flightWeather?.available?'success':'info'" effect="light" round>{{ flightWeather?.risky?'● 风雨预警，谨慎起飞':flightWeather?.available?'● 适航良好':'● 天气暂未核实' }}</el-tag>
         </el-tooltip>
-        <el-button v-if="isIotAdmin" class="bp-page-action" @click="reviewing=true" :icon="Search">核对历史任务</el-button>
-        <el-button v-if="canEditIot" class="bp-page-action" :disabled="busy" :icon="Plus" @click="startDraft()">新建巡田任务</el-button>
+      </div>
+      <div class="iot-actions">
+        <el-button v-if="canEditIot" class="bp-page-action" :disabled="busy" :icon="Plus" @click="startDraft()">新建航线</el-button>
         <el-button v-if="canEditIot" class="bp-page-action is-primary" :disabled="busy||draft||!selectedField||deploying" :icon="VideoPlay" @click="quickLaunch">一键立即巡田</el-button>
+        <ElDropdown v-if="isIotAdmin" trigger="click" placement="bottom-end">
+          <el-button class="bp-page-action" :icon="MoreFilled" aria-label="巡田管理" />
+          <template #dropdown><ElDropdownMenu>
+            <ElDropdownItem @click="reviewing=true">核对历史任务</ElDropdownItem>
+          </ElDropdownMenu></template>
+        </ElDropdown>
       </div>
     </header>
     <p v-if="error" class="monitor-error" role="alert">{{ error }}</p>
@@ -479,7 +513,7 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
     <div class="mission-layout">
       <aside class="monitor-panel mission-sidebar">
         <form v-if="draft" class="dialog-form" @submit.prevent="save(false)">
-          <div class="workbench-section-head"><h2>{{ editingId?'编辑巡田航线':'规划巡田航线' }}</h2><el-button link @click="draft=false">取消</el-button></div>
+          <div class="workbench-section-head"><h2>{{ editingId?'编辑巡田航线':'规划巡田航线' }}</h2><el-button link @click="cancelDraft">取消</el-button></div>
           <label for="mission-name">任务名称</label><el-input id="mission-name" v-model="form.name" maxlength="100" />
           <PatrolFieldSelect v-if="!editingId" v-model="form.fieldId" label="任务地块" :clearable="false" @update:model-value="prepare" />
           <p v-else>任务地块 · {{ field?.name }}</p>
@@ -522,15 +556,15 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
         </form>
         <template v-else>
           <nav class="workbench-tabs" aria-label="巡田记录">
+            <button type="button" :aria-pressed="view==='flights'" @click="view='flights'">长势记录</button>
             <button type="button" :aria-pressed="view==='tasks'" @click="view='tasks'">巡田任务</button>
-            <button type="button" :aria-pressed="view==='flights'" @click="view='flights'">飞行记录</button>
           </nav>
           <ElSwitch v-if="view==='flights'" v-model="ndviOnly" aria-label="仅看已生成 NDVI" active-text="仅看已生成 NDVI" />
           <ol v-if="view==='tasks'" class="mission-timeline">
             <li v-for="task in tasks" :key="task.id" :class="{'is-selected':chosenTask?.id===task.id}">
               <div class="mission-card-head">
                 <button type="button" class="mission-title" @click="chooseTask(task)">{{ task.taskName }}</button>
-              <span class="flight-tag" :class="{done:task.status==='active'}">{{ statuses[task.status] }}</span>
+                <span class="flight-tag" :class="{done:task.status==='active'}">{{ statuses[task.status] }}</span>
                 <el-dropdown v-if="canEditIot" trigger="click" :disabled="busy">
                   <el-button text circle :icon="MoreFilled" aria-label="更多任务操作" />
                   <template #dropdown><el-dropdown-menu>
@@ -549,12 +583,13 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
             </li>
           </ol>
           <ol v-else class="mission-timeline">
-            <li v-for="flight in flights" :key="flight.id" :class="{'is-selected':chosenFlight?.id===flight.id}">
+            <li v-for="flight in flights" :key="flight.id" class="flight-item" @click="chooseFlight(flight)" :class="{'is-selected':chosenFlight?.id===flight.id}">
               <div class="mission-card-head">
-                <button type="button" class="mission-title" @click="chooseFlight(flight)">{{ flight.taskName }}</button>
-              <span class="flight-tag" :class="{done:flight.status==='done'}">{{ statuses[flight.status] }}</span>
+                <button class="mission-title" :title="flight.taskName+' · '+formatTime(flight.startTime??flight.createdAt)" @click.stop="chooseFlight(flight)">{{ formatTime(flight.startTime??flight.createdAt).slice(0,-3) }}</button>
+                <b v-if="Number.isFinite(flight.ndviStats?.mean)">{{ flight.ndviStats.mean.toFixed(2) }}</b>
+                <span v-else class="flight-tag">{{ statuses[flight.status] }}</span>
                 <el-dropdown v-if="fertilizerLink(flight)||canCompare(flight)||(canScan&&flight.status==='done')" trigger="click">
-                  <el-button text circle :icon="MoreFilled" aria-label="更多航次操作" />
+                  <el-button text circle :icon="MoreFilled" @click.stop aria-label="更多航次操作" />
                   <template #dropdown><el-dropdown-menu>
                     <el-dropdown-item v-if="fertilizerLink(flight)"><a :href="fertilizerLink(flight)">按此长势生成施肥处方</a></el-dropdown-item>
                     <el-dropdown-item v-if="canCompare(flight)" @click="toggleComparison(flight)">{{ comparison.some(row=>row.id===flight.id)?'移出对比':'加入对比' }}</el-dropdown-item>
@@ -562,16 +597,10 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
                   </el-dropdown-menu></template>
                 </el-dropdown>
               </div>
-              <p>{{ formatTime(flight.startTime??flight.createdAt) }} · {{ flight.fieldName }}</p>
-              <p v-if="flight.droneName || flight.droneSn">执飞 · {{ flight.droneName || flight.droneSn }}</p>
-              <div class="flight-meta-tags">
-                <el-tag v-if="Number.isFinite(flight.ndviStats?.mean)" size="small" type="success" round>NDVI 均值 {{ flight.ndviStats.mean.toFixed(2) }}</el-tag>
-                <SimulationBadge v-if="flight.droneAccessMode==='simulated'" />
-              </div>
-              <el-tag v-if="comparison.some(row=>row.id===flight.id)" type="warning" round size="small">已加入对比</el-tag>
-              <div v-if="flight.ndviTileUrl" class="flight-card-actions">
-                <button type="button" class="flight-pill is-primary" @click="chooseFlight(flight)">查看长势</button>
-              </div>
+              <p :title="flight.droneName||flight.droneSn">{{ flight.fieldName }} · {{ statuses[flight.status] }}
+                <small v-if="flight.droneAccessMode==='simulated'">模拟</small>
+                <small v-if="comparison.some(row=>row.id===flight.id)">已选对比</small>
+              </p>
               <p v-if="scanError && failedScanId === flight.id" class="monitor-error" role="alert">{{ scanError }}</p>
             </li>
           </ol>
@@ -588,14 +617,11 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
       <section class="mission-main">
         <PatrolMissionMap :geometry="field?.geometry" :points="points" :flight="chosenFlight" :ndvi="ndvi" @waypoint="addWaypoint" />
         <div class="mission-map-toolbar"><MapLocation />{{ field?.name??'卫星底图' }}
-          <span v-if="points.length"><Aim />{{ points.length }} 个航点</span>
+          <span v-if="points.length" class="way-count"><Aim />{{ points.length }} 个航点</span>
+          <span class="toolbar-spacer" aria-hidden="true" />
           <el-button v-if="chosenFlight?.ndviTileUrl" size="small" @click="ndvi=!ndvi">{{ ndvi?'隐藏 NDVI':'显示 NDVI' }}</el-button>
-          <div v-if="comparison.length" class="compare-float">
-            <span>已选 {{ comparison.length }}/2</span>
-            <el-button v-if="comparison.length===2" type="primary" size="small" @click="compareOpen=true">查看前后对比</el-button>
-            <span v-else>再选同地块航次</span>
-            <button type="button" @click="comparison=[]">清空</button>
-          </div>
+          <el-button size="small" @click="compareFlight">两期对比 {{ comparison.length }}/2</el-button>
+          <el-button v-if="comparison.length" size="small" link @click="comparison=[]">清空</el-button>
         </div>
         <el-drawer v-model="compareOpen" append-to-body title="NDVI 前后对比" size="min(450px,94vw)">
           <template v-if="comparison.length===2">
@@ -608,26 +634,25 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
             <el-button @click="comparison=[]">清空对比</el-button>
           </template>
         </el-drawer>
-        <div v-if="chosenFlight" class="bp-decision-hero mission-flight-summary" :data-tone="stats?.red_pct>=15?'warn':'normal'">
-          <div class="workbench-section-head"><h2>{{ !Number.isFinite(stats?.red_pct)?chosenFlight.taskName:stats.red_pct>=15?'局部长势偏弱 · 胁迫区 '+ndviValue(stats.red_pct,1,'%'):'长势总体良好 · NDVI 均值 '+ndviValue(stats.mean,2) }}</h2><span class="flight-tag">{{ statuses[chosenFlight.status] }}</span></div>
-          <SimulationBadge v-if="simulated" />
+        <div v-if="chosenFlight" class="mission-flight-summary" :data-tone="stats?.red_pct>=15?'warn':'normal'">
+          <div class="workbench-section-head"><h2>{{ !Number.isFinite(stats?.red_pct)?chosenFlight.taskName:stats.red_pct>=15?'局部长势偏弱 · 胁迫区 '+ndviValue(stats.red_pct,1,'%'):'长势总体良好 · NDVI '+ndviValue(stats.mean,2) }}</h2><span class="flight-tag">{{ statuses[chosenFlight.status] }}</span></div>
+
           <p v-if="chosenFlight.errorMessage" class="monitor-muted">{{ chosenFlight.errorMessage }}</p>
           <template v-if="Number.isFinite(stats?.red_pct)">
-            <BaseEChart :option="gradeChart" class="grade-chart" label="长势面积占比" />
+            <div class="grade-bar"><i v-for="[key,,color] in grades" :key="key" :style="{background:color,width:stats[key]+'%'}"/></div>
             <div class="grade-labels">
               <span v-for="[key,label,color] in grades" :key="key"><i :style="{background:color}"></i>{{ label }} {{ ndviValue(stats[key],1,'%') }}</span>
             </div>
-            <div class="grade-actions">
-              <el-button v-if="fertilizerLink(chosenFlight)" tag="a" type="primary" :href="fertilizerLink(chosenFlight)">生成变量施肥处方</el-button>
-              <el-button type="primary" plain @click="analyzeStress">AI 分析并起草方案</el-button>
-            </div>
           </template>
           <div class="grade-links">
+            <a v-if="prescription" class="flight-primary" :href="operationsLink(chosenFlight.fieldId,{tab:'studio',prescriptionId:prescription.id})">🤖 管家已备好补肥预案 · 查看处方 →</a>
+            <a v-else-if="stats?.red_pct>=15&&fertilizerLink(chosenFlight)" class="flight-primary" :href="fertilizerLink(chosenFlight)">生成变量施肥处方 →</a>
+            <el-button v-else-if="Number.isFinite(stats?.red_pct)" class="flight-primary" @click="analyzeStress">AI 解读长势</el-button>
             <a :href="'#/fields?fieldId='+chosenFlight.fieldId">农田一张图</a>
-            <a :href="'#/patrol/analytics?fieldId='+chosenFlight.fieldId+'&preset=7d&metric=soil_moisture_vwc_pct'">近 7 天墒情</a>
+            <a :href="'#/patrol/overview?fieldId='+chosenFlight.fieldId+'&preset=7d&metric=soil_moisture_vwc_pct'">近 7 天墒情</a>
             <el-button v-if="canEditIot&&Number.isFinite(stats?.red_pct)" link @click="recordStress">记入农事</el-button>
-          <input ref="file" hidden type="file" accept=".tif,.tiff" aria-label="选择多光谱影像" @change="upload">
-          <el-button v-if="canEditIot&&!simulated&&['flying','processing','failed'].includes(chosenFlight.status)" :loading="uploadingImage" @click="file.click()" link>上传多光谱</el-button>
+            <input ref="file" hidden type="file" accept=".tif,.tiff" aria-label="选择多光谱影像" @change="upload">
+            <el-button v-if="canEditIot&&!simulated&&['flying','processing','failed'].includes(chosenFlight.status)" :loading="uploadingImage" @click="file.click()" link>上传多光谱</el-button>
           </div>
         </div>
       </section>
@@ -639,3 +664,58 @@ onBeforeUnmount(()=>{disposed=true;clearInterval(timer);request++;mapRequest++;w
       :field-name="field?.name" :area-mu="field?.areaMu==null?undefined:Number(field.areaMu)" :defaults="stressEventDefaults" />
   </main>
 </template>
+<style scoped>
+.mission-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.mission-layout{grid-template-columns:288px minmax(0,1fr);gap:14px;min-height:max(620px,calc(100dvh - 196px))}
+.mission-stage,.mission-sidebar{border-radius:18px}
+.mission-main{border:1px solid #e2ece6;border-radius:18px}
+.mission-sidebar{min-width:0;max-height:max(620px,calc(100dvh - 196px));padding:12px;scrollbar-width:thin}
+.mission-sidebar .workbench-tabs{width:100%}
+.workbench-tabs button{flex:1;justify-content:center}
+.mission-timeline{grid-template-columns:minmax(0,1fr);gap:7px;margin-top:8px}
+.mission-timeline .flight-item{cursor:pointer;border:0;padding:9px 11px;transition:background .18s,box-shadow .18s}
+.flight-item:hover{background:#eef6f1}
+.flight-item.is-selected{box-shadow:inset 4px 0 #155e42;background:#e6f4ec}
+.flight-item b,.flight-item small{border-radius:999px;background:#d8efdf;color:#155e42;padding:3px 7px;font-size:13px}
+.flight-item small{font-size:11px;color:#55695f;background:#ffffffaa}
+.flight-item p,.flight-item .mission-title{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin:0;font-size:13px}
+.flight-item .mission-title{font-size:14px;min-height:30px}
+.mission-main .mission-map-toolbar,.mission-main .mission-flight-summary{
+  background:rgba(255,255,255,.92);backdrop-filter:blur(10px);border:1px solid #ffffffa8;
+  color:#143326;box-shadow:0 6px 24px #102b2226;z-index:2
+}
+.mission-map-toolbar{width:auto;font-size:14px;font-weight:650;gap:7px}
+.mission-map-toolbar .el-button{margin:0;border-radius:9px}
+.way-count{font-weight:400;color:#547061}
+.toolbar-spacer{flex:1}
+.mission-flight-summary{width:auto;left:14px;right:14px;bottom:42px;padding:13px 16px;border-radius:16px}
+.mission-flight-summary .workbench-section-head{display:flex;justify-content:space-between}
+.grade-bar{display:flex;height:8px;overflow:hidden;border-radius:8px;margin:10px 0 6px}
+.grade-labels{justify-content:start;gap:14px;color:#465e52}
+.grade-links{justify-content:flex-start;gap:8px 16px}
+.grade-links :is(a,.el-button){font-size:13px;text-decoration:none;color:#255b44}
+.grade-links .flight-primary{display:inline-flex;align-items:center;padding:9px 14px;border:0;border-radius:999px;background:#155e42;color:white;font-weight:650;margin-right:auto}
+.grade-links a:hover{text-decoration:underline}
+.mission-main :deep(.mini-map-tools){right:8px;top:82px}
+.mission-main :deep(.mission-ndvi-key){bottom:auto;top:78px;max-width:calc(100% - 74px)}
+.mission-main :deep(.mission-map-error){bottom:auto;top:42%;z-index:3}
+@media(max-width:1150px){
+  .mission-main :deep(.mission-ndvi-key){top:112px}
+}
+@media(max-width:960px){
+  .mission-layout{grid-template-columns:minmax(0,1fr);min-height:0}
+  .mission-sidebar:not(:has(.dialog-form)){max-height:255px}
+  .mission-stage{min-height:600px}
+  .mission-map-toolbar{font-size:13px;gap:5px;padding:7px}
+  .mission-flight-summary{padding:12px;left:9px;right:9px}
+  .grade-labels,.grade-links{gap:8px}
+  .grade-labels{font-size:11px}
+  .mission-main :deep(.mission-ndvi-key){top:130px}
+  .mission-main :deep(.mission-ndvi-grades){font-size:10px}
+  .mission-map-toolbar{right:58px}
+  .mission-map-toolbar .el-button{padding-inline:6px}
+  .mission-stage{min-height:620px}
+  .iot-actions{gap:6px;flex-wrap:wrap}
+  .iot-actions .el-button{margin:0;padding-inline:9px}
+}
+</style>

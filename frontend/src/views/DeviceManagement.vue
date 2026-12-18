@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElCheckbox, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElMessageBox } from 'element-plus'
 import PatrolFieldSelect from '../components/PatrolFieldSelect.vue'
 import { useAuthStore } from '../stores/auth'
-import { ArrowDown, Box, Connection, MagicStick } from '@element-plus/icons-vue'
+import { Box, Connection } from '@element-plus/icons-vue'
 import DeviceConnectionDrawer from '../components/DeviceConnectionDrawer.vue'
 import SimulatorDrawer from '../components/SimulatorDrawer.vue'
 import PatrolDeviceDetail from './PatrolDeviceDetail.vue'
@@ -25,14 +25,16 @@ const auth=useAuthStore()
 const emit=defineEmits(['request-iot-access'])
 const guide=ref(null), simulator=ref(null), detail=ref(null)
 const kitOpen=ref(false), kitField=ref(), kitError=ref(''), batchOpen=ref(false)
-const modes=[['','在用设备'],['real','实机接入'],['simulated','模拟演示'],['retired','已退役归档']]
+const modes=[['','全部在用'],['real','真实设备'],['simulated','模拟演示'],['maintenance','维护中'],['retired','已退役']]
 const archived=ref(false), clearingKit=ref(false)
 const selectedAreSimulated=computed(()=>chosen.value.length>0&&chosen.value.every(id=>devices.value.some(row=>row.id===id&&row.accessMode==='simulated')))
-const mode=computed(()=>archived.value?'retired':filters.source)
+const mode=computed(()=>archived.value?'retired':filters.status==='maintenance'?'maintenance':filters.source)
 function selectMode(value) {
   archived.value=value==='retired'
-  filters.source=archived.value?'':value
-  filters.status=archived.value?'retired':'in_use'
+  filters.source=['real','simulated'].includes(value)?value:''
+  filters.status=archived.value||value==='maintenance'?value:'in_use'
+  filters.online=''
+  filters.groupId=undefined
 }
 function installationPoint({fieldName,installLocation}) {
   const point=installLocation?.trim()
@@ -41,15 +43,6 @@ function installationPoint({fieldName,installLocation}) {
   return /^[\s·•，,：:—–/-]|^$/.test(suffix) ? suffix.replace(/^[\s·•，,：:—–/-]+/,'') : point
 }
 const filters=reactive({ keyword:'',deviceType:'',fieldId:props.fieldId,online:'',status:'in_use',source:'',groupId:undefined,sort:'createdAt,desc' })
-const summaryOptions=[
-  ['total','全部','in_use',''],['online','在线','in_use',true],
-  ['offline','离线','in_use',false],['maintenance','维护中','maintenance',''],
-]
-function filterSummary(status,online) {
-  archived.value=false
-  filters.status=status
-  filters.online=online
-}
 const devices=ref([])
 const types=ref([])
 const groups=ref([])
@@ -201,6 +194,7 @@ async function deployKit() {
   finally { busy.value=false }
 }
 function manage(key) {
+  if(key==='deploy'||key==='clear') openKit(key==='clear')
   if(key==='catalog') catalogOpen.value=true
   if(key==='groups') groupOpen.value=true
   if(key==='import') csvOpen.value=true
@@ -229,7 +223,8 @@ watch(listQuery,()=>{
   archived.value=filters.status==='retired'
   const online=params.get('online')
   filters.online=online==='true'||online==='false'?online==='true':''
-  advanced.value=!!((filters.status!=='in_use'&&!archived.value)||filters.source||filters.online!=='')
+  if(archived.value||filters.status==='maintenance')filters.source=''
+  advanced.value=['active','inactive'].includes(filters.status)||filters.online!==''
 },{immediate:true})
 watch([iotRole,()=>routeParams.value.get('add'),()=>routeParams.value.get('kit')],([role,add,kit])=>{
   if(!role) return
@@ -247,59 +242,48 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
 <template>
   <main class="monitor-page iot-page iot-workbench device-workbench">
     <header class="bp-page-bar">
-      <div><h1>设备接入与模拟</h1><p>统一管理实机连接、田间设备与模拟演示。</p></div>
+      <div><h1>设备管理</h1><p>统一管理田间传感器、无人机与模拟演示设备</p></div>
       <div class="iot-actions">
         <el-button v-if="canEditIot" class="bp-page-action is-primary" :icon="Connection" @click="open()">接入真实设备</el-button>
-        <ElDropdown v-if="isIotAdmin" trigger="click" @command="action=>openKit(action==='clear')">
-          <el-button class="bp-page-action is-simulation" :icon="MagicStick">演示沙盒</el-button>
+        <ElDropdown v-if="canEditIot||!auth.enabled" trigger="click" placement="bottom-end" @command="manage">
+          <el-button class="bp-page-action">工具与沙盒 ▾</el-button>
           <template #dropdown><ElDropdownMenu>
-            <ElDropdownItem command="deploy">一键部署模拟套件</ElDropdownItem>
-            <ElDropdownItem command="clear" divided>一键清理模拟套件</ElDropdownItem>
-          </ElDropdownMenu></template>
-        </ElDropdown>
-        <ElDropdown v-if="canEditIot" trigger="click" @command="manage">
-          <el-button class="bp-page-action" :icon="ArrowDown">更多管理</el-button>
-          <template #dropdown><ElDropdownMenu>
-            <ElDropdownItem v-if="isIotAdmin" command="catalog">类型与指标字典</ElDropdownItem>
+            <ElDropdownItem v-if="isIotAdmin" command="deploy">一键部署模拟套件</ElDropdownItem>
+            <ElDropdownItem v-if="isIotAdmin" command="clear">一键清理模拟套件</ElDropdownItem>
+            <ElDropdownItem v-if="isIotAdmin" command="catalog" divided>类型与指标字典</ElDropdownItem>
             <ElDropdownItem v-if="isIotAdmin" command="groups">分组管理</ElDropdownItem>
-            <ElDropdownItem command="import">CSV 导入</ElDropdownItem>
-            <ElDropdownItem command="export">导出 CSV</ElDropdownItem>
-            <ElDropdownItem command="batch" :disabled="!chosen.length">批量标签与分组</ElDropdownItem>
+            <ElDropdownItem v-if="canEditIot" :divided="isIotAdmin" command="import">CSV 导入</ElDropdownItem>
+            <ElDropdownItem v-if="canEditIot" command="export">导出 CSV</ElDropdownItem>
+            <ElDropdownItem v-if="canEditIot" command="batch" :disabled="!chosen.length">批量标签与分组</ElDropdownItem>
             <ElDropdownItem v-if="!auth.enabled" command="access" divided>切换设备访问权限</ElDropdownItem>
           </ElDropdownMenu></template>
         </ElDropdown>
       </div>
     </header>
-    <p v-if="iotRole==='VIEWER'" class="device-readonly" role="status">你当前可以查看设备，编辑和退役需要管理权限。<el-button v-if="!auth.enabled" link type="primary" @click="emit('request-iot-access')">切换权限</el-button></p>
-    <section class="bp-decision-hero device-summary-strip" data-tone="normal">
-      <h2>当前管理 {{ stats?.total ?? '—' }} 台设备 · 在线 {{ stats?.online ?? '—' }} 台</h2>
-      <div class="bp-hero-chips" role="group" aria-label="设备状态快捷筛选">
-        <button v-for="[key,label,status,online] in summaryOptions" :key="key" type="button" class="bp-hero-chip"
-          :aria-pressed="filters.status===status && filters.online===online" @click="filterSummary(status,online)">
-          {{ label }} <strong>{{ stats?.[key] ?? '—' }}</strong>
-        </button>
-      </div>
-    </section>
+    <div class="asset-summary" role="status">
+      <strong>共管理 {{ stats?.total??'—' }} 台设备</strong>
+      <span>在线 {{ stats?.online??'—' }}</span>
+      <span>离线 {{ stats?.offline??'—' }}</span>
+      <span>维护中 {{ stats?.maintenance??'—' }}</span>
+      <span v-if="iotRole==='VIEWER'">只读</span>
+    </div>
     <section class="monitor-panel iot-registry">
       <div class="workbench-section-head iot-registry-head">
-        <nav class="workbench-tabs" aria-label="设备来源">
-          <button v-for="[value,label] in modes" :key="value" type="button" :aria-pressed="mode===value" @click="selectMode(value)">{{ label }} <span v-if="value==='retired'&&stats" class="archive-count">{{ stats.retired }}</span></button>
+        <nav class="workbench-tabs" aria-label="设备范围">
+          <button v-for="[value,label] in modes" :key="value" type="button" :aria-pressed="mode===value" @click="selectMode(value)">{{ label }}<span v-if="value==='retired'&&stats" class="archive-count">{{ stats.retired }}</span></button>
         </nav>
-        <div class="iot-registry-meta">
-          <span class="monitor-muted">{{ count }} 台设备</span>
+        <div class="asset-search">
+          <el-input v-model="filters.keyword" aria-label="搜索设备" placeholder="按名称或序列号搜索" clearable />
+          <el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="设备类型" placeholder="全部类型">
+            <el-option value="" label="全部类型" /><el-option v-for="type in types" :key="type.code" :value="type.code" :label="type.name" />
+          </el-select>
+          <button class="iot-filter-button" type="button" :aria-expanded="advanced" @click="advanced=!advanced">更多筛选</button>
         </div>
-      </div>
-      <div class="iot-filters">
-        <el-input v-model="filters.keyword" aria-label="搜索设备" placeholder="按名称或序列号搜索" clearable />
-        <el-select class="botanical-select" :persistent="false" v-model="filters.deviceType" aria-label="设备类型" placeholder="全部类型">
-          <el-option value="" label="全部类型" /><el-option v-for="type in types" :key="type.code" :value="type.code" :label="type.name" />
-        </el-select>
-        <button class="iot-filter-button" type="button" :aria-expanded="advanced" @click="advanced=!advanced">更多筛选</button>
       </div>
       <div v-if="advanced" class="iot-filters iot-advanced">
         <el-select class="botanical-select" :persistent="false" v-model="filters.online" aria-label="在线状态" placeholder="全部在线状态"><el-option value="" label="全部在线状态" /><el-option :value="true" label="在线" /><el-option :value="false" label="离线" /></el-select>
-        <el-select class="botanical-select" :persistent="false" v-if="!archived" v-model="filters.status" aria-label="业务状态" placeholder="全部在用状态"><el-option value="in_use" label="全部在用状态" />
-          <el-option v-for="key in ['active','inactive','maintenance']" :value="key" :key="key" :label="deviceStatuses[key]" />
+        <el-select class="botanical-select" :persistent="false" v-if="!archived&&mode!=='maintenance'" v-model="filters.status" aria-label="业务状态" placeholder="全部在用状态"><el-option value="in_use" label="全部在用状态" />
+          <el-option v-for="key in ['active','inactive']" :value="key" :key="key" :label="deviceStatuses[key]" />
         </el-select>
         <el-select class="botanical-select" :persistent="false" v-model="filters.groupId" aria-label="筛选分组" placeholder="全部分组"><el-option :value="undefined" label="全部分组" />
           <el-option v-for="group in groups" :key="group.id" :value="group.id" :label="group.groupName" /></el-select>
@@ -329,26 +313,25 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
       <div v-if="devices.length" class="monitor-table-wrap workbench-scroll" :aria-busy="loading">
         <table class="monitor-table iot-table">
           <thead><tr><th v-if="canEditIot" class="device-select-column"><ElCheckbox aria-label="全选当前页" :model-value="allPageSelected"
-            :indeterminate="selectedOnPage>0&&!allPageSelected" :disabled="busy||!selectableIds.length" @change="selectPage" /></th><th>设备</th><th>类型与来源</th><th>地块／安装点</th>
-            <th>连接状态</th><th class="device-signal-column">电量／信号</th><th class="device-action-column">操作</th></tr></thead>
+            :indeterminate="selectedOnPage>0&&!allPageSelected" :disabled="busy||!selectableIds.length" @change="selectPage" /></th><th>设备与类型</th><th>所属地块 / 安装点</th>
+            <th>连接与上报</th><th class="device-signal-column">电量／信号</th><th class="device-action-column">快捷操作</th></tr></thead>
           <tbody>
-            <tr v-for="row in devices" :key="row.id" :class="{'device-retired-row':row.status==='retired'}">
-              <td v-if="canEditIot" data-label="选择"><ElCheckbox :model-value="chosen.includes(row.id)" :disabled="!permitted(row)||busy"
+            <tr v-for="row in devices" @click="openDevice(row)" :key="row.id" :class="{'device-retired-row':row.status==='retired'}">
+              <td v-if="canEditIot" data-label="选择" @click.stop><ElCheckbox :model-value="chosen.includes(row.id)" :disabled="!permitted(row)||busy"
                 :aria-label="'选择'+row.deviceName" @change="checked=>{chosen=checked?[...chosen,row.id]:chosen.filter(id=>id!==row.id)}" /></td>
-              <td data-label="设备"><button class="text-button" type="button" @click="openDevice(row)">{{ row.deviceName }}</button><small>{{ row.deviceSn }}</small></td>
-              <td data-label="类型与来源">{{ row.deviceTypeName || row.deviceType }}
-                <small v-if="row.accessMode==='simulated'" class="iot-sim-badge">模拟数据</small>
-                <small v-else>真实设备</small>
+              <td data-label="设备与类型" :title="row.deviceSn">
+                <button class="text-button" type="button" @click.stop="openDevice(row)">{{ row.deviceName }}</button>
+                <small>{{ row.deviceTypeName || row.deviceType }} <span v-if="row.accessMode==='simulated'" class="demo-tag">模拟</span></small>
               </td>
               <td data-label="地块／安装点">{{ row.fieldName||'未绑定' }}<small v-if="installationPoint(row)">{{ installationPoint(row) }}</small>
                 <small v-if="row.parentDeviceName">机库 {{ row.parentDeviceName }}</small></td>
-              <td data-label="连接状态"><span class="flight-tag" :class="{ done:row.online }">{{ row.online?(row.accessMode==='simulated'?'模拟上报中':'在线'):(row.lastSeenAt?'离线':'待连接') }}</span>
+              <td data-label="连接状态"><span class="flight-tag" :class="{ done:row.online }">{{ row.online?'在线':(row.lastSeenAt?'离线':'待连接') }}</span>
                 <small>{{ deviceStatuses[row.status] }} · <time v-if="row.lastSeenAt" :datetime="row.lastSeenAt">{{ tableTime(row.lastSeenAt) }}</time><template v-else>未上报</template></small><DeviceHealthTag :device="row" /></td>
               <td data-label="电量／信号" class="device-signal-cell">
                 <span>电量 <strong>{{ row.batteryPct==null?'—':row.batteryPct+'%' }}</strong></span>
                 <small>信号 {{ row.signalStrengthPct==null?'—':row.signalStrengthPct+'%' }}</small>
               </td>
-              <td data-label="操作" class="device-action-cell">
+              <td data-label="快捷操作" class="device-action-cell" @click.stop>
                 <div class="device-table-actions">
                   <button v-if="isIotAdmin&&row.status==='active'&&row.accessMode==='simulated'" type="button" class="action-pill is-sim" @click="simulator=row">模拟沙盒</button>
                   <button v-else-if="isIotAdmin&&row.status==='active'&&row.protocol==='mqtt'" type="button" class="action-pill is-real" @click="guide=row">接入配置</button>
@@ -393,3 +376,51 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
     <DeviceCatalogDialog v-model="catalogOpen" @saved="options();refresh()" />
   </main>
 </template>
+<style scoped>
+.asset-summary{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;color:#496456;font-size:14px}
+.asset-summary strong{color:#143326}
+.asset-summary span:before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:#a8b7af}
+.asset-summary span:first-of-type:before{background:#34a772}
+.asset-summary span:nth-of-type(3):before{background:#e6ab52}
+.iot-registry{grid-template-columns:minmax(0,1fr);border-radius:18px;border-color:#e2ece6}
+.iot-registry-head,.asset-search{display:flex;align-items:center;gap:8px;min-width:0}
+.iot-registry-head{justify-content:space-between}
+.asset-search{flex:1 1 375px;max-width:490px}
+.asset-search .el-input{flex:1 1 180px;min-width:0}
+.asset-search .el-select{width:132px}
+.asset-search button{white-space:nowrap;border-radius:10px}
+.workbench-tabs button{padding:5px 10px;font-size:13px;justify-content:center;gap:4px}
+.workbench-tabs button[aria-pressed="true"] .archive-count{background:#ffffff2b;color:#fff}
+.device-table-actions :deep(.device-row-actions.is-compact){min-width:0}
+.iot-table .device-table-actions{max-width:100%;flex-wrap:wrap;gap:6px}
+.iot-table tbody tr{cursor:pointer;transition:background .18s}
+.iot-table tbody tr:hover{background:#f3faf5}
+.iot-table td{padding-block:15px;overflow-wrap:anywhere}
+.iot-table th{color:#496456;background:#f6faf7;font-size:13px}
+.iot-table .text-button{font-weight:650;color:#143326;overflow-wrap:anywhere}
+.demo-tag{padding:2px 6px;background:#eff1f6;color:#626e81;font-size:11px;border-radius:8px}
+@media(min-width:961px){
+  .iot-table{width:100%;table-layout:fixed;min-width:0}
+  .device-select-column{width:44px}
+  .device-action-column{width:198px}
+  .device-signal-column{width:116px}
+}
+@media(max-width:960px){
+  .iot-registry-head .workbench-tabs{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .workbench-tabs button{padding-inline:2px;font-size:12px;gap:2px}
+  .asset-search{display:grid;grid-template-columns:minmax(0,1fr) auto;max-width:none}
+  .asset-search .el-input{grid-column:1/-1}
+  .asset-search .el-select{width:100%}
+  .asset-summary{font-size:13px;gap:6px 12px}
+  .iot-table,.iot-table tbody,.iot-table tr,.iot-table td{display:block;min-width:0;width:auto}
+  .iot-table thead{display:none}
+  .iot-table tr{position:relative;margin:8px;padding:12px;border-radius:14px;border:1px solid #e2ece6}
+  .iot-table td{padding:6px 0;border:0}
+  .iot-table td:before{display:none}
+  .iot-table td[data-label="选择"]{position:absolute;right:12px;top:10px}
+  .iot-table td[data-label="设备与类型"]{padding-right:36px}
+  .iot-table td small{display:inline-block;margin-left:6px}
+  .iot-table td[data-label="设备与类型"] small{display:block;margin-left:0}
+  .iot-table .device-table-actions{flex-wrap:wrap}
+}
+</style>

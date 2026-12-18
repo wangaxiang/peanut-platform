@@ -16,8 +16,8 @@ import { requestMessage } from '../api/patrol'
 import TelemetryChart from '../components/TelemetryChart.vue'
 import AlertRuleForm from '../components/AlertRuleForm.vue'
 
-const props=defineProps({fieldId:Number, embedded:Boolean})
-const emit=defineEmits(['copilot'])
+const props=defineProps({fieldId:Number, embedded:Boolean, drawersOnly:Boolean})
+const emit=defineEmits(['copilot','alerts-changed'])
 const auth=useAuthStore()
 const remedyLink = row => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role) ? alertPrescriptionLink(row) : undefined
 const irrigationLink = row => !auth.enabled || ['ADMIN','OPERATOR'].includes(auth.user?.role) ? alertIrrigationLink(row) : undefined
@@ -30,7 +30,7 @@ const sourceLabels={simulated:'模拟数据',real:'真实设备'}
 const date=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'})
 const formatTime=value=>date.format(new Date(value))
 const number=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6})
-const defaultFilters=()=>({fieldId:props.fieldId,deviceId:null,deviceType:'',kind:'',status:'',severity:'',source:'real',start:'',end:''})
+const defaultFilters=()=>({fieldId:props.fieldId,deviceId:null,deviceType:'',kind:'',status:'',severity:'',source:'all',start:'',end:''})
 const filters=reactive(defaultFilters())
 const includeSimulated=computed({
   get:()=>filters.source!=='real',
@@ -84,7 +84,7 @@ const chartSeries=computed(()=>{
 
 let linkedAlert
 function hashFilter() {
-  if(!location.hash.startsWith('#/patrol/analytics')) return
+  if(!['#/patrol/analytics','#/patrol/overview'].includes(location.hash.split('?')[0])) return
   const params=new URLSearchParams(location.hash.split('?')[1])
   const asId=key=>/^\d{1,15}$/.test(params.get(key))?Number(params.get(key)):undefined
   filters.fieldId=asId('fieldId')??props.fieldId
@@ -95,7 +95,7 @@ function hashFilter() {
     if(value && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) && Number.isFinite(Date.parse(value))) filters[key]=value
   }
   const source=params.get('source')
-  filters.source=source==='all'||source==='simulated'?source:'real'
+  filters.source=source==='real'||source==='simulated'?source:'all'
   const id=asId('alertId')
   if(id && id!==linkedAlert) show(id)
   else if(!id && linkedAlert) detailOpen.value=false
@@ -104,9 +104,9 @@ function hashFilter() {
 function closeDetail() {
   detailRequest++
   const params=new URLSearchParams(location.hash.split('?')[1])
-  if(location.hash.startsWith('#/patrol/analytics')
+  if(['#/patrol/analytics','#/patrol/overview'].includes(location.hash.split('?')[0])
       && (params.get('view')==='alerts'||params.has('alertId'))) {
-    replaceHashParams({ view:'alerts',alertId:null,deviceId:null,tab:null,source:filters.source==='real'?null:filters.source })
+    replaceHashParams({alertId:null})
   }
 }
 function resetFilters() {
@@ -138,6 +138,7 @@ function query() {
   return output
 }
 async function load(silent=false) {
+  if(props.drawersOnly) return
   const request=++listRequest
   if(!silent) loading.value=true
   try {
@@ -164,7 +165,7 @@ async function show(id,silent=false) {
   try {
     const result=await getAlert(id)
     if(request!==detailRequest) return
-    if(result.alert.source==='simulated'&&!includeSimulated.value) {
+    if(!props.drawersOnly&&result.alert.source==='simulated'&&!includeSimulated.value) {
       detailError.value='这条告警来自演示沙盒，请开启「包含模拟演示数据」后查看'
       return
     }
@@ -187,6 +188,7 @@ async function handleRow(row) {
   actionBusy.value=true
   try {
     await actOnAlert(row.id,action,'')
+    emit('alerts-changed')
     await load(true)
     ElMessage.success(action==='resolve'?'告警已解决':'告警已确认')
   } catch(error) { ElMessage.error(requestMessage(error,'告警处置失败')) }
@@ -202,6 +204,7 @@ async function act(action) {
   try {
     const id=detailId.value
     await actOnAlert(id,action,note.value)
+    emit('alerts-changed')
     note.value=''
     await Promise.all([show(id,true),load(true)])
     ElMessage.success(action==='note'?'备注已添加':'告警已更新')
@@ -219,7 +222,7 @@ function refreshAgentContext(action) {
   if (action?.actionType!=='ALERT_RESOLVE') return
   return Promise.all([load(true),detailOpen.value && detailId.value && show(detailId.value,true)])
 }
-defineExpose({openRules,refreshAgentContext})
+defineExpose({show,openRules,refreshAgentContext})
 function editRule(rule=null) { draft.value=rule;editing.value=true }
 async function toggle(rule) {
   if(rule.enabled) {
@@ -302,6 +305,7 @@ async function saveFarmEvent(values) {
   try {
     if(resolve) {
       await actOnAlert(row.id,'resolve','已记录地块农事，请查看对应地块台账。')
+      emit('alerts-changed')
       if(detailId.value===row.id&&detailOpen.value) await show(row.id,true)
       await load(true)
     }
@@ -314,6 +318,7 @@ async function saveFarmEvent(values) {
   }
 }
 function connect() {
+  if(props.drawersOnly) return
   socket?.deactivate()
   if(!iotRole.value) return
   const topics=iotFields.value===null?['/topic/iot/alerts']:iotFields.value.map(field=>'/topic/iot/field/'+field+'/alerts')
@@ -354,7 +359,8 @@ onBeforeUnmount(()=>{
 </script>
 
 <template>
-  <main class="monitor-page iot-page alert-page">
+  <main :class="drawersOnly ? 'alert-host' : 'monitor-page iot-page alert-page'">
+    <template v-if="!drawersOnly">
     <header v-if="!embedded" class="bp-page-bar">
       <div><h1>阈值告警中心</h1><p>查看设备异常、处置记录与告警规则。</p></div>
       <div class="iot-actions"><el-button class="bp-page-action is-primary" @click="openRules">规则管理</el-button></div>
@@ -426,6 +432,7 @@ onBeforeUnmount(()=>{
       </div>
       <el-pagination v-if="total>20" v-model:current-page="page" :page-size="20" :pager-count="5" :total="total" layout="prev, pager, next" />
     </section>
+    </template>
     <ElDrawer v-model="detailOpen" title="告警详情" size="min(100vw, 700px)" class="alert-drawer" @close="closeDetail">
       <ElSkeleton v-if="detailLoading" :rows="6" />
       <div v-if="detailError" class="monitor-error" role="alert">{{ detailError }} <el-button @click="show(detailId)">重试</el-button></div>

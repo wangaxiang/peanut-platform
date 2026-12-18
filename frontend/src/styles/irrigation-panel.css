@@ -5,7 +5,7 @@
 .ps-workbench:has(.irr-root), .irr-task-drawer {
   --ps-paper: light-dark(#fff, #163327);
   --ps-wash: light-dark(#f6faf7, #203e31);
-  --ps-line: light-dark(#dce8e0, #365747);
+  --ps-line: light-dark(#e2ece6, #365747);
   --ps-ink: light-dark(#17362a, #e7f7ec);
   --ps-muted: light-dark(#526b60, #a8ccb6);
   --ps-green: light-dark(#155e42, #a9edbf);
@@ -14,7 +14,7 @@
   color-scheme: light dark;
   --el-bg-color-overlay: light-dark(#fff, #163327);
   --el-fill-color-light: light-dark(#f6faf7, #203e31);
-  --el-border-color-light: light-dark(#dce8e0, #365747);
+  --el-border-color-light: light-dark(#e2ece6, #365747);
   --el-border-color-lighter: var(--el-border-color-light);
   --el-text-color-primary: light-dark(#17362a, #e7f7ec);
   --el-text-color-regular: var(--el-text-color-primary);
@@ -79,7 +79,9 @@
 .irr-hero-reading small { margin-inline-start:3px; color:var(--ps-muted); font-size:.9rem; font-weight:650; }
 .irr-hero-reading .ps-sim { margin:0; }
 .irr-hero-gauge { flex:1 1 200px; max-width:310px; display:grid; gap:6px; }
-.irr-hero-status { border-radius:999px; padding:2px 8px; color:var(--irr-status-ink); background:var(--irr-status-fill); }
+.irr-hero-status { border-radius:999px; padding:2px 9px; font-weight:650; color:var(--irr-status-ink); background:var(--irr-status-fill); }
+.irr-hero-status.is-wet { background:var(--irr-water-soft); color:var(--irr-water); }
+.irr-hero-status.is-dry { background:var(--irr-warn-bg); color:var(--irr-warn-ink); }
 .irr-hero-summary { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; color:var(--ps-muted); font-size:.79rem; }
 .irr-hero-summary > span { white-space:nowrap; }
 .irr-hero-summary > span + span::before { content:'·'; margin-inline-end:10px; }
@@ -199,14 +201,6 @@
 .irr-console-head h3 { margin:0; color:var(--ps-ink); font-size:1.05rem; }
 .irr-device-actions { margin-inline-start:auto; }
 
-.irr-device-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .irr-device-pick {
   display: flex;
   align-items: center;
@@ -218,17 +212,6 @@
 .irr-device-select {
   width: min(240px, 100%);
 }
-
-.irr-device-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: space-between;
-  font-size: 0.76rem;
-  color: var(--ps-muted, #526b60);
-}
-
 
 .irr-online-pill {
   display: inline-flex;
@@ -906,3 +889,29 @@
 .irr-volume-time { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:8px; align-items:end; }
 .irr-volume-time .irr-water-chip { display:grid; gap:1px; padding:5px 8px; }
 @media(max-width:620px) { .irr-volume-time { grid-template-columns:1fr; } }
+
+.irr-root .irr-fc-gauge {
+  background:linear-gradient(to right,#efc47b var(--fc-min),#83c9a2 var(--fc-min) var(--fc-max),#8fc5e0 var(--fc-max));
+}
+.irr-hero-aux .ps-text-button { padding:5px 12px; background:var(--ps-wash); border-radius:24px; }
+.irr-console-head { display:flex; align-items:center; flex-wrap:wrap; gap:10px 14px; }
+.irr-console-head .irr-device-select { width:165px; max-width:100%; }
+.irr-console-head .irr-device-actions { margin-inline-start:0; }
+.irr-dur-pills, .irr-dur-pills button { border-radius:24px; }
+.irr-console-head .irr-manual-dur { margin-left:auto; }
+.irr-device-actions .el-button { width:32px; height:32px; padding:0; border-radius:50%; margin:0; }
+.irr-valves-grid .irr-valve-card:not(.is-open) { background:light-dark(#f6f8f7,#203c31); border-color:var(--ps-line); }
+.irr-valves-grid .irr-valve-card.is-open { background:light-dark(#e5f8fa,#123941); border-color:#63c5d1; }
+.irr-valves-grid .is-open :is(.irr-switch,.irr-valve-idx) { background:#087f96; }
+.irr-valves-grid .is-open .irr-valve-flow { color:light-dark(#07647a,#a2efff); }
+.irr-task-drawer .irr-quick-plans { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.irr-quick-plans button { min-height:48px; padding:8px 10px; font-weight:650; background:var(--ps-paper); line-height:1.3; }
+.irr-quick-plans button[aria-pressed=true] { background:#155e42; border-color:#155e42; color:white; }
+.irr-quick-plans button[aria-pressed=true]::before { content:"✓ "; }
+.irr-quick-plans button:disabled { cursor:not-allowed; }
+.irr-custom .irr-form-step { margin-top:10px; }
+@media(max-width:760px) {
+  .irr-console-head .irr-manual-dur { margin-left:0; margin-right:auto; }
+  .irr-console-head .irr-device-pick { width:100%; }
+  .irr-task-drawer .irr-quick-plans button { padding:7px; }
+}

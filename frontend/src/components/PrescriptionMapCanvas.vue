@@ -331,7 +331,7 @@ onBeforeUnmount(()=>{
         <span v-for="[key,label] in rateFields[record.mapType]" :key="key">{{ label }} {{ number(hover.p[key],2) }} {{ key==='dose_per_mu'?hover.p.dose_unit:key==='water_l_per_mu'?'L/亩':'kg/亩' }}</span>
         <small>{{ hover.p.reason }}</small>
       </div>
-      <div ref="layerCard" class="ps-layer-card">
+      <div ref="layerCard" class="ps-layer-card" :class="{ 'is-expanded': expanded }">
         <button type="button" class="ps-icon-action" :aria-expanded="expanded" @click="expanded=!expanded"><component :is="expanded?Fold:View" />图层与图例</button>
         <Transition name="ps-fade">
           <div v-if="expanded" class="ps-layer-body">

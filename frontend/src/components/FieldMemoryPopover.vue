@@ -8,7 +8,7 @@ import { useAuthStore } from '../stores/auth'
 import { memoryTypes } from './memoryTypes'
 import AgentRecordDialog from './AgentRecordDialog.vue'
 
-const props = defineProps({ fieldId:Number, fieldName:String, compact:Boolean })
+const props = defineProps({ fieldId:Number, fieldName:String, compact:Boolean, headless:Boolean })
 const emit = defineEmits(['show'])
 const types = { ...memoryTypes, PESTICIDE_INTERVAL:'安全间隔期', OUTCOME_REVIEW:'作业复盘' }
 const sources = { EXPLICIT:'手动嘱咐', LEARNED_FROM_EDIT:'改单自学习', AUTO_EVENT:'施药自动记录', REFLECTION:'作业复盘' }
@@ -33,6 +33,7 @@ watch([() => props.fieldId, () => spatial.contextRevision, reload], async ([id],
     if (current) error.value = e.response?.data?.msg ?? e.message
   }
 },{ immediate:true })
+defineExpose({ open, count })
 function open() {
   emit('show')
   draft.value = removing.value = null
@@ -58,7 +59,7 @@ async function change(operation) {
 </script>
 
 <template>
-  <button type="button" :class="compact?'icon watchdog-trigger':'memory-pill'" aria-label="地块记忆" :title="'地块记忆 · '+count+' 条活跃'" @click="open">
+  <button v-if="!headless" type="button" :class="compact?'icon watchdog-trigger':'memory-pill'" aria-label="地块记忆" :title="'地块记忆 · '+count+' 条活跃'" @click="open">
     <Notebook /><small v-if="compact && count">{{ count }}</small><span v-if="!compact">地块记忆 ({{ count }})</span>
   </button>
   <AgentRecordDialog ref="dialog" title="地块长期记忆本">
