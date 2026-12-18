@@ -131,7 +131,7 @@ async function confirm() {
 </script>
 
 <template>
-  <el-drawer v-model="open" title="智能导入中心" size="min(660px, 100vw)" append-to-body>
+  <el-drawer v-model="open" title="导入农技资料" size="min(660px, 100vw)" append-to-body>
     <div class="studio-import">
       <el-tabs v-model="mode">
         <el-tab-pane label="混合文件" name="files">

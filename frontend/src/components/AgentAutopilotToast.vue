@@ -174,7 +174,7 @@ article.veto { border-left-color:#d68124; background:linear-gradient(120deg,#fff
 strong { font-size:16px; line-height:1.45 }
 p { font-size:14px; line-height:1.65; margin:6px 0 10px }
 .report-actions { display:flex; align-items:center; justify-content:flex-end; gap:10px }
-a,button { font:inherit; font-weight:600; font-size:14px; text-decoration:none; border:0; border-radius:18px; padding:7px 13px; cursor:pointer }
+a,button { display:inline-flex; align-items:center; justify-content:center; font:inherit; font-weight:600; font-size:14px; text-decoration:none; border:0; border-radius:18px; padding:7px 13px; cursor:pointer }
 a,button.open-report { background:#176644; color:white; margin-right:auto }
 button { background:#e6f1e9; color:#24543b }
 a:hover,button:hover { filter:brightness(.94) }

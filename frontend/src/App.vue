@@ -1,7 +1,7 @@
 <script setup>
 import { ElOption, ElSelect } from 'element-plus'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Guide, Location, MapLocation, Menu, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Close, DataBoard, Document, Expand, FirstAidKit, Fold, Guide, Location, MapLocation, Menu, Iphone, SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { getFields, getWeather } from './api/fields'
 import { alertStats, iotSession, resetIotSession } from './api/iot'
@@ -21,15 +21,16 @@ import ErrorRetry from './components/common/ErrorRetry.vue'
 import { replaceHashParams } from './composables/hashRoute'
 import { loadAgronomyReferences } from './api/agronomy'
 import './styles/pest-workbench.css'
+import './styles/pocket-field.css'
 
 const MapView = defineAsyncComponent(() => import('./views/MapView.vue'))
+const PocketFieldView = defineAsyncComponent(() => import('./views/PocketFieldView.vue'))
 const tabs = [
   { href: '#/fields', title: '农田一张图', component: MapView },
   { href: '#/patrol/overview', title: '巡田与物联网' },
   { href: '#/pest', title: '病虫害防控', component: defineAsyncComponent(() => import('./views/PestWorkbench.vue')) },
   { href: '#/operations', title: '精准作业', component: defineAsyncComponent(() => import('./views/OperationsWorkbench.vue')) },
-  { href: '#/knowledge', title: '知识问答', component: defineAsyncComponent(() => import('./views/KnowledgeChat.vue')) },
-  { href: '#/knowledge/chunks', title: '知识库管理', component: defineAsyncComponent(() => import('./views/ChunkAdmin.vue')) },
+  { href: '#/knowledge', title: '农技知识库', component: defineAsyncComponent(() => import('./views/KnowledgeHub.vue')) },
 ]
 const patrolTabs = [
   { href: '#/patrol/overview', title: '监测与告警', component: defineAsyncComponent(() => import('./views/IotOverview.vue')) },
@@ -39,6 +40,8 @@ const patrolTabs = [
 
 const hash = ref(window.location.hash || tabs[0].href)
 const auth = useAuthStore()
+const pocket = computed(() => hash.value.startsWith('#/pocket'))
+const pocketLink = computed(() => '#/pocket' + (selectedField.value ? '?fieldId=' + selectedField.value : ''))
 const scenarios = useScenarioStore()
 const spatial = useAgentSpatial()
 const ready = ref(false)
@@ -105,17 +108,28 @@ async function readAutonomy(id) {
   } catch { /* Keep the last successful status while the service is unavailable. */ }
   finally { if (statusRequests.get(id) === request) statusRequests.delete(id) }
 }
-watch([() => scopedFields.value.join(','), () => scenarios.revision, () => auth.user?.id, ready], async (_,previous,cleanup) => {
+watch([() => scopedFields.value.join(','), () => scenarios.revision, () => auth.user?.id, ready, pocket], async (_,previous,cleanup) => {
   let active = true
   cleanup(() => { active = false; statusRequests.clear() })
   if (previous && previous[1] !== scenarios.revision) spatial.autonomyByField = {}
-  if (!ready.value || (auth.enabled && !auth.user)) return
+  if (pocket.value || !ready.value || (auth.enabled && !auth.user)) return
   const ids = scopedFields.value.filter(id => selectedField.value || !spatial.autonomyByField[id])
   // MapView already loads the field inboxes for its briefing.
   if (current.value.component === MapView && !selectedField.value) return
   for (let i=0; active && i<ids.length; i+=3) await Promise.all(ids.slice(i,i+3).map(readAutonomy))
 })
+async function showPocketReport(fieldId) {
+  if (fieldChoices.value.some(field => field.id === fieldId)) await chooseField(fieldId)
+  activePage.value?.showToday()
+}
 function onAutonomyBroadcast(item) {
+  if (pocket.value) {
+    if (item.fieldId === selectedField.value) {
+      activePage.value?.broadcast?.(item)
+      loadHeader()
+    }
+    return
+  }
   const types = new Set()
   if (['IOT_ALERT','IOT_RECOVERED'].includes(item.kind)) types.add('ALERT_RESOLVE')
   if (['ROUTINE_FLIGHT','NDVI_READY'].includes(item.kind)) types.add('PATROL_MISSION')
@@ -139,7 +153,7 @@ let returnFocus
 let drawerCloseTimer
 let headerRequest = 0
 
-const icons = [Location, DataBoard, FirstAidKit, Guide, ChatDotRound, Document]
+const icons = [Location, DataBoard, FirstAidKit, Guide, Document]
 async function initialize() {
   bootError.value = ''
   try {
@@ -387,7 +401,11 @@ function compatibleRoute(value) {
   }
   return target === path ? value : target + (params.size ? '?' + params : '')
 }
-const current = computed(() => tabs.find(tab => tab.href === (patrolPage.value ? '#/patrol/overview' : hash.value.split('?')[0])) ?? tabs[0])
+const knowledgeChunks = computed(() => hash.value.split('?')[0] === '#/knowledge/chunks')
+const current = computed(() => {
+  const path = patrolPage.value ? '#/patrol/overview' : knowledgeChunks.value ? '#/knowledge' : hash.value.split('?')[0]
+  return tabs.find(tab => tab.href === path) ?? tabs[0]
+})
 function updateHash() {
   mobileNav.value=false
   const route = compatibleRoute(window.location.hash)
@@ -418,6 +436,12 @@ onBeforeUnmount(() => {
   <ErrorRetry v-if="bootError && !ready" :message="bootError" @retry="initialize" />
   <EmptyState v-else-if="!ready" message="正在检查会话" />
   <LoginView v-else-if="auth.enabled && !auth.user" />
+  <template v-else-if="pocket">
+    <PocketFieldView ref="activePage" :field-id="selectedField || undefined" :fields="fieldChoices"
+      :weather="weather" @update:field-id="chooseField" @refresh="refreshAgentContext" />
+    <AgentAutopilotToast ref="autopilot" :key="auth.user?.id ?? 'local'" :field-id="selectedField || undefined"
+      @event="onAutonomyBroadcast" @report="showPocketReport" @connection="connection=$event" />
+  </template>
   <div v-else class="bp-shell" :class="{ compact: collapsed, 'command-mode': dark && current.component === MapView }">
     <nav class="bp-sidebar" :class="{'mobile-open':mobileNav}" aria-label="模块导航">
       <div class="forest-brand">
@@ -435,7 +459,7 @@ onBeforeUnmount(() => {
       <button v-if="mobileNav" class="mobile-nav-scrim" type="button" aria-label="关闭模块菜单" @click="mobileNav=false" />
       <div id="forest-links" class="forest-links" @click="event=>{if(event.target.closest('a'))mobileNav=false}">
         <template v-for="(tab, index) in tabs" :key="tab.href">
-          <div v-if="tab.href!=='#/knowledge/chunks'||!auth.enabled||auth.user?.role==='ADMIN'" class="forest-link-group">
+          <div class="forest-link-group">
             <div class="forest-primary" :class="{ active: tab === current }">
               <a :href="tab.href" :title="tab.title" :aria-current="tab === current && !patrolPage ? 'page' : undefined">
                 <component :is="icons[index]" aria-hidden="true" /><span class="bp-nav-label">{{ tab.title }}</span>
@@ -454,19 +478,21 @@ onBeforeUnmount(() => {
             </Transition>
           </div>
         </template>
+        <a class="pocket-entry" :href="pocketLink" title="地头极速版"><Iphone /><span class="bp-nav-label">地头极速版</span></a>
       </div>
     </nav>
     <div class="bp-content">
       <header class="bp-top">
         <span class="bp-breadcrumb">{{ current.title }}<template v-if="patrolPage"> / {{ patrolPage.title }}</template></span>
         <div class="bp-controls">
+          <a class="bp-control pocket-launch" :href="pocketLink" title="地头极速版" aria-label="地头极速版"><Iphone /></a>
           <IotAccessPanel v-if="!auth.enabled" ref="iotAccessPanel" @changed="loadHeader" />
-          <el-select v-if="current.href!=='#/knowledge/chunks'" :model-value="selectedField" class="bp-field-chooser" aria-label="全局地块"
+          <el-select v-if="!knowledgeChunks" :model-value="selectedField" class="bp-field-chooser" aria-label="全局地块"
                      placeholder="全部地块" filterable :persistent="false" @change="chooseField">
             <el-option label="全部地块" value="" />
             <el-option v-for="field in fieldChoices" :key="field.id" :value="field.id" :label="field.name" />
           </el-select>
-          <a v-if="selectedField && current.component!==MapView && current.href!=='#/knowledge/chunks'" class="bp-control bp-field-map"
+          <a v-if="selectedField && current.component!==MapView && !knowledgeChunks" class="bp-control bp-field-map"
              :href="'#/fields?fieldId='+selectedField" aria-label="在农田一张图定位此地块" title="在农田一张图定位此地块"><MapLocation aria-hidden="true" /></a>
           <WeatherCapsule :field="weatherField" :weather="weather" />
           <ScenarioCapsule v-if="!auth.enabled || auth.user?.role === 'ADMIN'" />
@@ -486,13 +512,12 @@ onBeforeUnmount(() => {
           @event="onAutonomyBroadcast" @report="openMorningReport" @unread="unreadFields=$event" @connection="connection=$event" />
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
-      <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
+      <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' && !knowledgeChunks }">
         <component v-if="patrolPage" ref="activePage" :is="patrolPage.component" :key="patrolPage.href" :route="hash" :field-id="selectedField || undefined" :field-choices="fieldChoices" @alerts-changed="loadHeader" @request-iot-access="iotAccessPanel?.show()" @copilot="openPageCopilot" />
         <MapView v-else-if="current.component === MapView" ref="mapView" v-bind="fieldRoute" :dark="dark"
                  @toggle-theme="dark = !dark" @field-change="selectMapField" @field-deleted="fieldDeleted" @copilot="openPageCopilot" @consult="runCommand" @open-agent="openAgent" />
         <component v-else-if="current.href === '#/knowledge'" ref="activePage" :is="current.component" @copilot="openPageCopilot"
                    :field-id="selectedField || undefined" :fields="fieldChoices" :route="hash" @open-agent="openAgent" />
-        <component v-else-if="current.href === '#/knowledge/chunks'" ref="activePage" :is="current.component" :route="hash" @copilot="openPageCopilot" />
         <component v-else-if="current.href === '#/pest'" ref="activePage" :is="current.component" :route="hash"
                    :field-id="selectedField || undefined" :field-choices="fieldChoices" @copilot="openPageCopilot" />
         <component v-else-if="current.href === '#/operations'" ref="activePage" :is="current.component" :route="hash"

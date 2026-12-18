@@ -1,22 +1,16 @@
 <script setup>
 import { decodeBlobError } from '../api/blobError'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Clock, Cloudy, Delete, FirstAidKit, Odometer, Sunrise } from '@element-plus/icons-vue'
-import { ElDrawer, ElMessageBox } from 'element-plus'
+import { Clock, Delete, ArrowDown } from '@element-plus/icons-vue'
+import { ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
-import { stageCards, useKnowledgeConversation } from '../composables/useKnowledgeConversation'
+import { stageCards, stageQuestions, useKnowledgeConversation } from '../composables/useKnowledgeConversation'
 import AnswerContent from '../components/AnswerContent.vue'
 import { getFieldSummary } from '../api/fields'
 import { deleteQuestionHistory, generateGrowthReport, getGrowthReports, getQuestionHistory, getReportPdf } from '../api/knowledge'
 import { getAlerts } from '../api/iot'
 import { getPestDetections } from '../api/pest'
 
-const experts = [
-  { key:'variety', title:'品种与播期', icon:Sunrise, tone:'pine', questions:['花育25号适合什么时候播种？','如何结合地温和墒情确定播期？'] },
-  { key:'water', title:'分期水肥调控', icon:Odometer, tone:'blue', questions:['花针期如何根据墒情安排灌溉？','结荚期怎么判断补钙时机？'] },
-  { key:'pest', title:'病虫害识别防治', icon:FirstAidKit, tone:'amber', questions:['花生叶斑病有哪些典型症状？','发现蛴螬危害后应如何检查和处理？'] },
-  { key:'weather', title:'气象灾害应急', icon:Cloudy, tone:'violet', questions:['暴雨积水后花生田应先做什么？','花针期遇到持续高温怎么管理？'] },
-]
 const props = defineProps({ fieldId: Number, fields: Array, route:String })
 const emit = defineEmits(['open-agent'])
 const fieldId = computed(() => props.fieldId ?? null)
@@ -42,21 +36,25 @@ watch(openReports,async open=>{
   await nextTick()
   reportsPanel.value?.focus()
 },{immediate:true,flush:'post'})
-const cards=computed(()=>{
-  const field=selectedField.value
-  if(!field) return experts
-  const stage=stageCards[field.currentGrowthStage]
-  return experts.map(item=>{
-    const prompt=stage?.[item.key]??(item.key==='variety'&&field.variety?field.variety+'适合哪些播期与种植条件？':null)
-    return prompt?{...item,questions:[prompt,...item.questions.slice(0,1)]}:item
-  })
+const diagnoses = ref([])
+const prompts = computed(() => {
+  const stage = selectedField.value?.currentGrowthStage
+  return [...new Set([...diagnoses.value, ...Object.values(stageCards[stage] || {}), ...stageQuestions(stage)])].slice(0, 4)
 })
-const diagnoses=ref([])
+const fieldSummary = computed(() => {
+  if (!fieldId.value) return '全部农技文献库'
+  const metrics = fieldMetrics.value
+  return [selectedField.value?.name || '地块 #' + fieldId.value, selectedField.value?.currentGrowthStage,
+    metrics?.relativeFcPct != null && '墒情 ' + Number(metrics.relativeFcPct).toFixed(1) + '% FC',
+    metrics?.activeAlertCount != null && metrics.activeAlertCount + ' 告警'].filter(Boolean).join(' · ')
+})
 const loadingHistory = ref(false)
 const historyError = ref('')
 const reportError = ref('')
 const report = ref(null)
 const reportHistory=ref([])
+const loadingReports = ref(false)
+const visibleReport = computed(() => report.value || (openReports.value && reportHistory.value[0]))
 const canGenerate=computed(()=>!auth.enabled||['ADMIN','OPERATOR'].includes(auth.user?.role))
 function handOff(turn) {
   if (!selectedField.value || !canGenerate.value || turn.pending || !turn.id) return
@@ -83,6 +81,7 @@ watch(fieldId, (id,_,cleanup) => {
   keyword.value=''
   report.value = null
   fieldMetrics.value=null
+  loadingReports.value = false
   reportHistory.value=[]
   reportError.value = ''
   loadHistory()
@@ -98,7 +97,7 @@ watch(fieldId, (id,_,cleanup) => {
     const suggestions=[]
     if(alerts.value?.content?.length) suggestions.push('当前地块有未处理告警，应优先核实什么？')
     if(pests.value?.content?.some(item=>item.expertStatus!=='rejected'&&!item.simulated)) {
-      suggestions.push('结合本地块近期病虫害记录，今天应该重点巡查哪些症状？')
+      suggestions.push('近期病虫害应重点巡查哪些症状？')
     }
     diagnoses.value=suggestions
   })
@@ -168,17 +167,22 @@ async function showHistory(entry) {
 }
 
 async function loadReports(target) {
+  const request = reportRequest
+  loadingReports.value = true
   try {
     const result=await getGrowthReports(target)
-    if(fieldId.value===target) reportHistory.value=result
+    if(request === reportRequest) reportHistory.value=result
   } catch(error) {
-    if(fieldId.value===target) reportError.value=error.response?.data?.msg||'无法读取历史周报'
+    if(request === reportRequest) reportError.value=error.response?.data?.msg||'无法读取历史周报'
+  } finally {
+    if(request === reportRequest) loadingReports.value = false
   }
 }
 async function createReport() {
   const target = fieldId.value
   if (!target || generating.value) return
   generating.value = true
+  loadingReports.value = false
   const request=++reportRequest
   reportError.value = ''
   try {
@@ -218,42 +222,43 @@ async function readPdf(entry, download=false) {
 
 <template>
   <main class="knowledge-workspace knowledge-chat">
-    <header class="bp-page-bar">
-      <div><h1>花生知识问答</h1><p>农技文献深度研读与地块生长周报中心</p></div>
-      <div class="iot-actions">
-        <el-button class="bp-page-action" :icon="Clock" @click="historyOpen=true">问答历史</el-button>
-        <button v-if="fieldId&&canGenerate" type="button" class="bp-page-action is-primary" :disabled="generating" @click="createReport">
-          {{ generating ? '正在生成…' : '生成生长报告' }}
-        </button>
+    <header class="kb-context">
+      <span :title="fieldSummary">{{ fieldSummary }}</span>
+      <div class="kb-actions">
+        <el-button :icon="Clock" @click="historyOpen=true">历史会话</el-button>
+        <ElDropdown placement="bottom-end" trigger="click" :max-height="320">
+          <el-button :disabled="!fieldId" :title="fieldId ? '生长周报' : '请先选择地块'">
+            {{ generating ? '生成中…' : '生长周报' }}<ArrowDown class="kb-arrow" />
+          </el-button>
+          <template #dropdown><ElDropdownMenu>
+            <ElDropdownItem v-if="canGenerate" :disabled="generating" @click="createReport">生成最新生长周报 PDF</ElDropdownItem>
+            <ElDropdownItem v-for="(entry,index) in reportHistory" :key="entry.reportDate"
+              :divided="canGenerate && index === 0" @click="readPdf(entry)">{{ entry.reportDate }} · PDF</ElDropdownItem>
+            <ElDropdownItem v-if="!reportHistory.length" disabled>{{ loadingReports ? '正在读取周报…' : '暂无历史周报' }}</ElDropdownItem>
+          </ElDropdownMenu></template>
+        </ElDropdown>
       </div>
     </header>
-    <div v-if="fieldId" class="knowledge-field-status" aria-label="当前地块农情">
-      <strong>{{ selectedField?.currentGrowthStage??'生育期暂无' }}</strong>
-      <span>最新墒情 {{ fieldMetrics?.relativeFcPct==null?'暂无':fieldMetrics.relativeFcPct.toFixed(1)+'% FC' }}</span>
-      <span>活动告警 {{ fieldMetrics?.activeAlertCount??'暂无' }}</span>
-    </div>
-    <section class="chat-panel" aria-label="对话">
-      <div ref="messages" class="chat-answers" aria-live="polite">
-        <section v-if="openReports&&fieldId" ref="reportsPanel" class="growth-report-ready" tabindex="-1" aria-label="生长周报">
-          <div><strong>历史周报</strong><span v-if="!reportHistory.length">暂无已生成周报</span></div>
-          <el-button v-for="entry in reportHistory" :key="entry.reportDate" link @click="readPdf(entry)">{{ entry.reportDate }}</el-button>
-          <el-button v-if="canGenerate" :loading="generating" @click="createReport">生成最新 PDF</el-button>
-        </section>
-        <div v-if="report" class="growth-report-ready" role="status">
-          <div><strong>生长周报已生成</strong><span>{{ report.reportDate }} · {{ selectedField?.name }}</span></div>
-          <el-button @click="readPdf(report)">打开 PDF</el-button>
-          <el-button @click="readPdf(report,true)">下载 PDF</el-button>
+        <div v-if="fieldId && (openReports || report)" ref="reportsPanel" class="growth-report-ready" tabindex="-1" role="status">
+          <template v-if="visibleReport">
+            <strong>生长周报 · {{ visibleReport.reportDate }}</strong>
+            <el-button link @click="readPdf(visibleReport)">打开 PDF</el-button>
+            <el-button link @click="readPdf(visibleReport,true)">下载 PDF</el-button>
+          </template>
+          <template v-else>
+            <span>{{ loadingReports ? '正在读取周报…' : '暂无已生成周报' }}</span>
+            <el-button v-if="canGenerate" link :loading="generating" @click="createReport">生成最新生长周报 PDF</el-button>
+          </template>
         </div>
         <p v-if="reportError" class="knowledge-error" role="alert">{{ reportError }}</p>
-          <div v-if="!turns.length&&diagnoses.length" class="answer-tools">
-            <el-button v-for="prompt in diagnoses" :key="prompt" type="primary" plain @click="send(prompt)">{{ prompt }}</el-button>
+    <section class="chat-panel" aria-label="对话">
+      <div ref="messages" class="chat-answers" :class="{ 'is-empty': !turns.length }" aria-live="polite">
+        <div v-if="!turns.length" class="kb-welcome">
+          <h2>检索花生农技典籍，回答均附原文出处</h2>
+          <div class="kb-prompts">
+            <button v-for="prompt in prompts" :key="prompt" type="button" :title="prompt" @click="send(prompt)">{{ prompt }}</button>
           </div>
-          <div v-if="!turns.length" class="agronomy-experts">
-            <article v-for="expert in cards" :key="expert.title" :data-tone="expert.tone">
-              <header><span><component :is="expert.icon" aria-hidden="true" /></span><h2>{{ expert.title }}</h2></header>
-              <button v-for="prompt in expert.questions" :key="prompt" type="button" :title="prompt" @click="send(prompt)"><span>{{ prompt }}</span></button>
-            </article>
-          </div>
+        </div>
           <article v-for="(turn, index) in turns" :key="turn.id ? 'answer-' + turn.id : 'draft-' + index" class="chat-turn">
             <p class="user-bubble">{{ turn.question }}</p>
             <div class="answer-bubble">
@@ -262,11 +267,10 @@ async function readPdf(entry, download=false) {
               </p>
               <AnswerContent v-if="turn.answer" :answer="turn.answer" :sources="turn.sources" :actions="!!turn.id"
                 :truncated="turn.truncated" :continuing-disabled="pending" :grounded="turn.grounded" :streaming="turn.pending"
-                :field-id="fieldId??undefined" :field-name="selectedField?.name" :area-mu="selectedField?.areaMu==null?undefined:Number(selectedField.areaMu)"
                 @continue="continueAnswer(index)">
                 <template #tools>
                   <el-button v-if="turn.id && !turn.pending && !turn.error && !turn.stopped && canGenerate && selectedField"
-                    class="knowledge-handoff" link type="primary" @click="handOff(turn)">转交 Agri-Agent 落单</el-button>
+                    class="knowledge-handoff" link type="primary" @click="handOff(turn)">转交 Agri-Agent 落单 →</el-button>
                 </template>
               </AnswerContent>
               <small v-if="!turn.pending && answerEngine(turn)" class="knowledge-engine">{{ answerEngine(turn) }}</small>
@@ -277,15 +281,15 @@ async function readPdf(entry, download=false) {
           </article>
         </div>
         <form class="question-form" @submit.prevent="send()">
-          <el-input type="textarea" v-model="question" aria-label="输入问题" placeholder="输入你的种植问题…" maxlength="2000"
+          <el-input type="textarea" v-model="question" aria-label="输入问题" placeholder="检索农技文献，询问种植问题…" maxlength="2000"
             :rows="2" @keydown.enter="keyboardSend" />
           <button v-if="pending" class="knowledge-secondary" type="button" @click="stop">停止生成</button>
           <button v-else class="knowledge-primary" type="submit" :disabled="!question.trim()">发送</button>
         </form>
     </section>
-    <ElDrawer v-model="historyOpen" title="问答历史" append-to-body size="min(420px, 100vw)">
+    <ElDrawer v-model="historyOpen" title="历史会话" append-to-body size="min(420px, 100vw)">
       <section class="history-list" aria-label="历史会话">
-        <div class="history-title"><el-button link @click="reset();historyOpen=false">新建对话</el-button></div>
+        <div class="history-title"><el-button size="small" plain @click="reset();historyOpen=false">+ 新建对话</el-button></div>
         <form class="history-search" @submit.prevent="loadHistory">
           <el-input v-model="keyword" clearable aria-label="搜索问答历史" placeholder="搜索问题或回答" @clear="loadHistory" />
           <el-button native-type="submit">搜索</el-button>
@@ -294,16 +298,12 @@ async function readPdf(entry, download=false) {
         <p v-else-if="loadingHistory && !history.length" role="status">正在读取…</p>
         <p v-else-if="!history.length" class="history-empty">暂无问答记录</p>
         <div v-for="entry in history" :key="entry.id" class="history-row">
-          <button class="history-entry" type="button" :disabled="pending||openingSession" :aria-current="entry.sessionId===sessionId?'true':null" @click="showHistory(entry)">
+          <button class="history-entry" type="button" :disabled="pending||openingSession" :aria-current="sessionId && entry.sessionId===sessionId?'true':null" @click="showHistory(entry)">
             <strong :title="entry.question">{{ entry.question }}</strong><time :datetime="entry.createdAt">{{ date(entry.createdAt) }}</time>
           </button>
           <el-button link type="danger" :icon="Delete" aria-label="删除会话" :disabled="!!deleting||pending||openingSession" @click="removeHistory(entry)" />
         </div>
         <el-button v-if="moreHistory" link :disabled="loadingHistory" @click="loadHistory(true)">加载更多</el-button>
-        <section v-if="reportHistory.length&&!openReports" aria-label="历史周报">
-          <h3>历史周报</h3>
-          <el-button v-for="entry in reportHistory" :key="entry.reportDate" link @click="readPdf(entry)">{{ entry.reportDate }}</el-button>
-        </section>
       </section>
     </ElDrawer>
   </main>
@@ -327,15 +327,7 @@ async function readPdf(entry, download=false) {
 .knowledge-chat .chat-panel { flex:1; min-height:0; height:auto; border-radius:var(--botanical-radius); }
 .knowledge-chat .chat-answers { min-height:0; overflow:auto; overscroll-behavior:contain; padding:clamp(12px,2vw,24px); }
 .question-form button { white-space:nowrap; }
-.chat-answers > .growth-report-ready { margin-bottom:10px; }
+
 .growth-report-ready { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:12px 16px; border:1px solid #c8e2d2; border-radius:14px; background:#eaf5ee; color:#124b35; }
-.growth-report-ready > div { margin-inline-end:auto; display:grid; gap:4px; }
-.growth-report-ready span { font-size:.8rem; }
-.growth-report-ready a { padding:8px 15px; border-radius:999px; font-weight:700; text-decoration:none; transition:transform 140ms ease, background 140ms ease; }
-.growth-report-ready a:active { transform:scale(.97); }
-.growth-report-ready a.report-open { background:#156144; color:#fff !important; border:1px solid #156144; }
-.growth-report-ready a.report-open:hover { background:#1d7a56; border-color:#1d7a56; }
-.growth-report-ready a.report-download { background:#fff; border:1px solid #90b7a0; color:#124b35 !important; }
-.growth-report-ready a.report-download:hover { background:#f3faf6; }
-@media (prefers-reduced-motion:reduce) { .growth-report-ready a { transition:none; } }
+.growth-report-ready :deep(.el-button.is-link) { color:#155e42; font-weight:650; }
 </style>

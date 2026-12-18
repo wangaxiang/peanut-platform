@@ -1,6 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { ElCheckbox, ElIcon, ElMessage, ElMessageBox, ElRadioButton, ElRadioGroup, ElTag } from 'element-plus'
+import { ElCheckbox, ElIcon, ElMessage, ElMessageBox, ElDropdown, ElDropdownMenu, ElDropdownItem, ElTag } from 'element-plus'
 import { DataAnalysis, Document, Picture, Search, Tickets, UploadFilled } from '@element-plus/icons-vue'
 import { tableTime } from '../composables/tableTime'
 import KnowledgeImportDrawer from '../components/KnowledgeImportDrawer.vue'
@@ -256,13 +256,11 @@ function imported({ written, skipped }) {
 
 <template>
   <main class="knowledge-workspace knowledge-admin">
-    <header class="bp-page-bar">
-      <div><h1>{{ readOnly?'知识库文档':'知识库管理' }}</h1>
-        <p v-if="readOnly">{{ chunks[0]?.metadata?.documentTitle ?? chunks[0]?.sourceTitle }}</p>
-        <p v-else>录入农技资料，供智能问答检索与引用。</p></div>
-      <div v-if="!readOnly" class="iot-actions studio-header-actions">
-        <el-button class="bp-page-action" :icon="DataAnalysis" :disabled="needsKey" @click="searchOpen = true">检索命中测试沙盒</el-button>
-        <el-button class="bp-page-action is-primary" :icon="UploadFilled" :disabled="needsKey" @click="importOpen = true">智能导入中心</el-button>
+    <header class="kb-context">
+      <strong v-if="readOnly">{{ chunks[0]?.metadata?.documentTitle || chunks[0]?.sourceTitle || '文献原文' }} · 只读</strong>
+      <div v-else class="kb-actions">
+        <el-button type="primary" :icon="UploadFilled" :disabled="needsKey" @click="importOpen = true">导入农技资料</el-button>
+        <el-button :icon="DataAnalysis" :disabled="needsKey" @click="searchOpen = true">检索测试</el-button>
       </div>
     </header>
     <form v-if="needsKey" class="admin-key-form" @submit.prevent="load(0)">
@@ -272,12 +270,11 @@ function imported({ written, skipped }) {
     </form>
     <p v-if="error" class="knowledge-error" role="alert">{{ error }}</p>
     <div class="studio-toolbar" v-if="!needsKey && !readOnly">
-      <el-radio-group class="chunk-view-toggle" :model-value="view" @change="changeView" aria-label="知识库管理视图">
-        <el-radio-button value="documents">按文档管理</el-radio-button>
-        <el-radio-button value="chunks">按切片明细</el-radio-button>
-      </el-radio-group>
-      <el-button v-if="view === 'chunks'" :icon="Document" @click="showEditor()">录入知识片段</el-button>
-      <form v-else class="document-search bp-filterbar" @submit.prevent="load(0)">
+      <div class="kb-switch" role="group" aria-label="资料库视图">
+        <button type="button" :aria-pressed="view === 'documents'" @click="changeView('documents')">文档列表</button>
+        <button type="button" :aria-pressed="view === 'chunks'" @click="changeView('chunks')">切片明细</button>
+      </div>
+      <form v-if="view === 'documents'" class="document-search" @submit.prevent="load(0)">
         <el-input v-model="documentFilters.keyword" clearable aria-label="文档标题" placeholder="搜索文档标题" @change="load(0)" />
         <el-select v-model="documentFilters.category" aria-label="主分类" placeholder="全部分类" clearable @change="load(0)">
           <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
@@ -287,22 +284,23 @@ function imported({ written, skipped }) {
         </el-select>
         <el-button native-type="submit" :icon="Search" :loading="loading">搜索</el-button>
       </form>
+      <form v-else class="chunk-filters" @submit.prevent="load(0)">
+        <el-input v-model="filters.keyword" clearable aria-label="关键词" placeholder="标题或正文" @change="load(0)" />
+        <el-select v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类" @change="load(0)">
+          <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
+        </el-select>
+        <el-input v-model="filters.variety" clearable aria-label="品种筛选" placeholder="品种" @change="load(0)" />
+        <el-select v-model="filters.growthStage" clearable aria-label="生育期筛选" placeholder="生育期" @change="load(0)">
+          <el-option v-for="value in stages" :key="value" :label="value" :value="value" />
+        </el-select>
+        <el-button native-type="submit" type="primary" :loading="loading">搜索</el-button>
+        <el-button :icon="Document" @click="showEditor()">录入切片</el-button>
+      </form>
     </div>
     <div v-if="selectedDocument" class="studio-toolbar">
       <el-button text @click="changeView('documents')">返回文档列表</el-button>
       <strong>{{ selectedDocument.title }}</strong>
     </div>
-    <form v-if="!needsKey && !readOnly && view === 'chunks'" class="chunk-filters bp-filterbar" @submit.prevent="load(0)">
-      <el-input v-model="filters.keyword" clearable aria-label="关键词" placeholder="标题或正文" @change="load(0)" />
-      <el-select v-model="filters.category" clearable aria-label="分类筛选" placeholder="分类" @change="load(0)">
-        <el-option v-for="value in categories" :key="value" :label="value" :value="value" />
-      </el-select>
-      <el-input v-model="filters.variety" clearable aria-label="品种筛选" placeholder="品种" @change="load(0)" />
-      <el-select v-model="filters.growthStage" clearable aria-label="生育期筛选" placeholder="生育期" @change="load(0)">
-        <el-option v-for="value in stages" :key="value" :label="value" :value="value" />
-      </el-select>
-      <el-button native-type="submit" type="primary" :loading="loading">搜索</el-button>
-    </form>
     <section v-if="!needsKey && view === 'documents'" class="chunk-panel" aria-label="文档列表">
       <div class="chunk-table-wrap workbench-scroll">
         <table class="chunk-table document-table">
@@ -342,9 +340,14 @@ function imported({ written, skipped }) {
               <td class="document-actions">
                 <div class="document-action-buttons">
                 <el-button link type="primary" @click="inspect(doc)">查看切片</el-button>
-                <el-button link type="primary" @click="rename(doc)">重命名</el-button>
-                <el-button link :disabled="changing" @click="setEnabled(doc,true)">{{ doc.enabled?'停用':'启用' }}</el-button>
-                <el-button link type="danger" @click="removeWhole(doc)">删除文档</el-button>
+                <ElDropdown placement="bottom-end" trigger="click">
+                  <el-button text aria-label="更多文档操作">···</el-button>
+                  <template #dropdown><ElDropdownMenu>
+                    <ElDropdownItem @click="rename(doc)">重命名</ElDropdownItem>
+                    <ElDropdownItem :disabled="changing" @click="setEnabled(doc,true)">{{ doc.enabled?'停用':'启用' }}</ElDropdownItem>
+                    <ElDropdownItem divided class="kb-danger" :disabled="deleting || changing" @click="removeWhole(doc)">删除文档</ElDropdownItem>
+                  </ElDropdownMenu></template>
+                </ElDropdown>
                 </div>
               </td>
             </tr>
@@ -358,7 +361,7 @@ function imported({ written, skipped }) {
           <el-button link :disabled="deleting" @click="checked=[]">清除选择</el-button>
         </aside>
       </Transition>
-      <el-pagination v-if="total > 20" size="small" layout="prev, pager, next" :page-size="20"
+      <el-pagination v-if="total > 20" size="small" :pager-count="5" layout="prev, pager, next" :page-size="20"
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
     <section v-if="!needsKey && view === 'chunks'" class="chunk-panel" aria-label="知识片段列表">
@@ -376,17 +379,22 @@ function imported({ written, skipped }) {
               <td>{{ chunk.metadata?.category || '—' }}</td>
               <td>{{ chunk.metadata?.variety || '—' }}</td>
               <td>{{ chunk.metadata?.growthStage || '—' }}</td>
-              <td v-if="!readOnly">
+              <td class="document-actions" v-if="!readOnly">
                 <el-button link type="primary" @click="showEditor(chunk)">编辑</el-button>
-                <el-button link :disabled="changing" @click="setEnabled(chunk,false)">{{ chunk.enabled?'停用':'启用' }}</el-button>
-                <el-button link :disabled="changing" @click="embedAgain(chunk)">重新向量化</el-button>
-                <el-button link type="danger" :disabled="deleting" @click="remove(chunk)">删除</el-button>
+                <ElDropdown placement="bottom-end" trigger="click">
+                  <el-button text aria-label="更多切片操作">···</el-button>
+                  <template #dropdown><ElDropdownMenu>
+                    <ElDropdownItem :disabled="changing" @click="setEnabled(chunk,false)">{{ chunk.enabled?'停用':'启用' }}</ElDropdownItem>
+                    <ElDropdownItem :disabled="changing" @click="embedAgain(chunk)">重新向量化</ElDropdownItem>
+                    <ElDropdownItem divided class="kb-danger" :disabled="deleting || changing" @click="remove(chunk)">删除切片</ElDropdownItem>
+                  </ElDropdownMenu></template>
+                </ElDropdown>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <el-pagination v-if="total > 20" size="small" layout="prev, pager, next" :page-size="20"
+      <el-pagination v-if="total > 20" size="small" :pager-count="5" layout="prev, pager, next" :page-size="20"
         :current-page="page + 1" :total="total" @current-change="load($event - 1)" />
     </section>
     <KnowledgeImportDrawer v-model="importOpen" :token="adminToken" @complete="imported" />
@@ -421,22 +429,16 @@ function imported({ written, skipped }) {
   </main>
 </template>
 <style scoped>
-.chunk-view-toggle :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) {
-  background:#155e42;
-  border-color:#155e42;
-  box-shadow:-1px 0 0 #155e42;
-  color:white;
+.knowledge-admin .kb-context { justify-content:flex-end; }
+.knowledge-admin .kb-context strong { margin-right:auto; overflow-wrap:anywhere; }
+.studio-toolbar, .studio-toolbar form, .document-tags, .document-identity {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0;
 }
-.chunk-filters { display:grid; grid-template-columns:repeat(4,minmax(126px,1fr)) auto; gap:8px; }
-@media (max-width: 900px) { .chunk-filters { grid-template-columns:repeat(2,minmax(126px,1fr)); } }
-.studio-toolbar, .studio-header-actions, .document-search, .document-tags, .document-identity {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
-}
-.studio-toolbar { justify-content: space-between; }
-.document-search { min-width:0; max-width:100%; }
-.document-search > .el-input { width:min(195px,100%); }
-.document-search > .el-select { width:116px; }
-.document-search > .el-button { flex:none; margin:0; }
+.studio-toolbar form { flex:1 1 430px; }
+.studio-toolbar form > :is(.el-select,.el-input) { flex:1 1 96px; min-width:0; }
+.studio-toolbar form > .el-input:first-child { flex:2 1 140px; }
+.studio-toolbar .el-button { margin:0; }
+.studio-toolbar strong { overflow-wrap:anywhere; }
 .document-identity { flex-wrap: nowrap; gap: 12px; }
 .document-identity small { display: block; margin-top: 2px; color: #586b64; }
 .document-icon { display: grid; place-items: center; flex: 0 0 36px; height: 36px; border-radius: 10px; background: #eaf4ee; color: #156144; }
@@ -450,15 +452,23 @@ function imported({ written, skipped }) {
 .kb-batch-bar strong { margin-right:auto; }
 .kb-batch-bar .el-button { margin:0; }
 .knowledge-admin .chunk-table caption { padding: 14px 18px 10px; }
-.cited-chunks td p { display:block; overflow:visible; white-space:pre-wrap; }
+.knowledge-admin .cited-chunks td p { display:block; overflow:visible; white-space:pre-wrap; }
+@media (max-width:600px) {
+  .knowledge-admin .chunk-panel .cited-chunks { min-width:0; }
+  .cited-chunks :is(tbody,tr,td) { display:block; }
+  .cited-chunks thead { display:none; }
+  .knowledge-admin .cited-chunks td:first-child { width:auto; }
+  .cited-chunks td:not(:first-child) { display:inline-block; font-size:12px; padding:8px; }
+  .cited-chunks td { overflow-wrap:anywhere; }
+}
 .knowledge-admin .chunk-panel .el-pagination { padding: 10px 18px 14px; }
-.knowledge-admin .document-table { table-layout:fixed; min-inline-size:836px; }
+.knowledge-admin .document-table { table-layout:fixed; min-inline-size:720px; }
 .document-selection-col { width: 44px; }
 .document-title-col { min-width:240px; }
-.document-count-col { width:56px; }
-.document-tags-col { width:92px; }
-.document-date-col { width:160px; }
-.document-actions-col { width:244px; }
+.document-count-col { width:62px; }
+.document-tags-col { width:158px; }
+.document-date-col { width:124px; }
+.document-actions-col { width:134px; }
 .document-table :is(th, td):first-child { text-align: center; }
 .document-table :is(th, td):nth-child(3) { text-align: right; white-space: nowrap; }
 .document-name { min-width:0; overflow-wrap:anywhere; }
@@ -471,6 +481,6 @@ function imported({ written, skipped }) {
 .document-actions { white-space:nowrap; }
 .document-table td { vertical-align: middle; }
 @media (max-width: 600px) {
-  .studio-header-actions .el-button, .studio-toolbar .el-button { min-height: 44px; }
+  .kb-actions .el-button, .studio-toolbar .el-button { min-height: 44px; }
 }
 </style>

@@ -52,7 +52,7 @@ async function search() {
 </script>
 
 <template>
-  <el-drawer v-model="open" title="检索命中测试沙盒" size="min(660px, 100vw)" append-to-body>
+  <el-drawer v-model="open" title="检索测试" size="min(660px, 100vw)" append-to-body>
     <form class="retrieve-form" @submit.prevent="search">
       <el-input v-model="form.question" type="textarea" :rows="3" maxlength="2000" aria-label="农艺测试问题"
         placeholder="例如：花生花针期的田间持水量怎么管理？" />
