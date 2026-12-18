@@ -89,6 +89,14 @@ async function loadPanel() {
   finally {if(current===panelRequest) panelLoading.value=false}
 }
 
+const maintenance = ref(null)
+function refreshAgentContext() {
+  refresh()
+  if (tab.value === 'alerts' || tab.value === 'events') loadPanel()
+  maintenance.value?.refresh()
+}
+defineExpose({ refreshAgentContext })
+
 function changed() {
   refresh()
   emit('changed')
@@ -244,7 +252,7 @@ watch(page,loadPanel)
     </section>
     <DeviceHistory v-if="row&&tab==='history'" :device-id="row.id" :device-name="row.deviceName" :metrics="detail.capabilities"
       :field-id="row.fieldId" :sample-interval-seconds="row.sampleIntervalSeconds" />
-    <PatrolDeviceMaintenance v-if="row&&tab==='maintenance'" :key="iotRole" :device-id="row.id"
+    <PatrolDeviceMaintenance ref="maintenance" v-if="row&&tab==='maintenance'" :key="iotRole" :device-id="row.id"
       :device-status="row.status" :readonly="!writable" @saved="changed" />
     <section v-if="row&&(tab==='alerts'||canEditIot&&['raw','events'].includes(tab))" class="monitor-panel ops-section">
       <h2>{{ tabs[tab] }}</h2>

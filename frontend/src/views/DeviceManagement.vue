@@ -75,6 +75,13 @@ let request=0,timer,debounce
 function parameters() {
   return Object.fromEntries(Object.entries(filters).filter(([,value])=>value!=='' && value!=null))
 }
+const devicePanel = ref(null)
+function refreshAgentContext(action) {
+  if (action?.actionType !== 'ALERT_RESOLVE') return
+  devicePanel.value?.refreshAgentContext()
+  return refresh()
+}
+defineExpose({ refreshAgentContext })
 async function refresh() {
   const current=++request
   loading.value=true
@@ -378,7 +385,7 @@ onBeforeUnmount(()=>{clearInterval(timer);clearTimeout(debounce);request++})
     <SimulatorDrawer :device="simulator" @close="simulator=null" @changed="refresh" @removed="refresh" />
     <ElDrawer :model-value="!!detail" title="设备详情" size="min(100vw,960px)"
       @update:model-value="open=>{if(!open)closeDevice()}">
-      <PatrolDeviceDetail v-if="detail" :device-id="String(detail)" :key="detail+':'+detailTab" @changed="refresh" @removed="removed(detail)" />
+      <PatrolDeviceDetail ref="devicePanel" v-if="detail" :device-id="String(detail)" :key="detail+':'+detailTab" @changed="refresh" @removed="removed(detail)" />
     </ElDrawer>
     <DeviceWizard v-model="wizard" :device="edit" initial-mode="real" :initial-field-id="filters.fieldId" @saved="registerDone" />
     <DeviceGroupDialog v-model="groupOpen" @saved="options();refresh()" />

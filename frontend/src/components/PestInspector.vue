@@ -22,6 +22,7 @@ let heatRequest
 const expertBoxes = computed(() => record.value?.expertBoxes ?? props.detail?.expertBoxes)
 const namedBoxes = items => (items ?? []).filter(box => typeof box?.name === 'string' && box.name)
 const diagnoses = computed(() => namedBoxes(expertBoxes.value ?? record.value?.detections))
+const primaryName = computed(() => record.value?.expertPestName || diagnoses.value[0]?.name)
 const boxes = computed(() => showAi.value ? namedBoxes(record.value?.detections) : diagnoses.value)
 const suspects = computed(() => props.detail?.suspectedDetections ?? record.value?.suspectedDetections ?? [])
 const overlays = computed(() => showSuspects.value ? [...boxes.value, ...suspects.value] : boxes.value)
@@ -98,7 +99,7 @@ watch(() => record.value?.id, () => {
 <template>
   <div v-if="record" class="pest-inspector">
     <header class="pest-section-head">
-      <div><h2>影像检视</h2><p>{{ boxes.length }} 个目标</p></div>
+      <div><h2>{{ primaryName || '影像检视' }}</h2><p>{{ record.simulated ? '演示样本 · ' : '' }}{{ boxes.length }} 个目标</p></div>
       <div class="pest-inspector-tools pest-actions">
         <el-button size="small" :icon="showBoxes ? Hide : View" :aria-pressed="showBoxes" :disabled="!drawable || !overlays.length || !!frame"
           @click="showBoxes = !showBoxes">{{ showBoxes ? '隐藏画框' : '显示画框' }}</el-button>

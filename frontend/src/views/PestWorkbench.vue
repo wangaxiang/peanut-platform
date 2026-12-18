@@ -110,6 +110,42 @@ const placingSample = ref(true)
 const busy = ref('')
 const scanError = ref('')
 const main = ref(null)
+const imageLoading = ref(false)
+const imageError = ref('')
+let imageRequest = 0
+const linkedDetection = computed(() => {
+  const params = new URLSearchParams(props.route?.split('?')[1])
+  const id = Number(params.get('detectionId'))
+  return params.get('tab') !== 'ledger' && Number.isSafeInteger(id) && id > 0 ? id : null
+})
+const suggestedDetection = computed(() => linkedDetection.value || overview.value?.stats?.latest_pending_id)
+
+async function showPendingImage() {
+  const id = suggestedDetection.value
+  if (!id || tab.value !== 'diagnose' || main.value || imageLoading.value || busy.value) return
+  const version = ++imageRequest
+  imageLoading.value = true
+  imageError.value = ''
+  try {
+    const detail = await getPestDetail(id)
+    if (version !== imageRequest || main.value) return
+    if (props.fieldId && detail.detection.fieldId !== props.fieldId) {
+      imageError.value = '这张照片不属于当前地块，请核对地块。'
+      return
+    }
+    main.value = detail
+  } catch (error) {
+    if (version === imageRequest) imageError.value = pestError(error, '病斑照片暂时无法读取')
+  } finally {
+    if (version === imageRequest) imageLoading.value = false
+  }
+}
+
+function resetImageRequest() {
+  imageRequest++
+  imageLoading.value = false
+  imageError.value = ''
+}
 
 const filter = reactive({ fieldId: props.fieldId, pestName: undefined, pestType: undefined, source: undefined,
   handlingStatus: undefined, expertStatus: undefined })
@@ -186,8 +222,18 @@ const riskReadings = computed(() => [
 const sprayWindow = computed(() => overview.value?.sprayWindow)
 const pendingRisk = computed(() => overview.value?.stats?.pending_count ?? 0)
 const priorityCount = computed(() => overview.value?.stats?.unreviewed_high_priority_count ?? 0)
+const planLink = computed(() => {
+  const rx = overview.value?.stats?.latest_auto_prescription_id
+  return props.fieldId && rx ? '#/operations?tab=studio&fieldId=' + props.fieldId + '&prescriptionId=' + rx : null
+})
 const pestSituation = computed(() => {
   if (!overview.value) return overviewError.value ? '植保态势暂不可用' : '正在汇总植保态势…'
+  const name = overview.value.stats?.latest_pending_name
+  if (pendingRisk.value && name) {
+    const advice = sprayWindow.value?.status === 'avoid' ? '当前暂缓施药'
+      : planLink.value ? '管家已备好防控方案' : '建议优先复核'
+    return '检出「' + name + '」（' + pendingRisk.value + ' 处）· ' + advice
+  }
   if (sprayWindow.value?.status === 'avoid') return pendingRisk.value
     ? `有 ${pendingRisk.value} 处病虫风险待处置 · 当前暂缓施药`
     : '当前适药窗口受限，建议先复核再作业'
@@ -216,7 +262,9 @@ async function loadOverview() {
   overviewError.value = ''
   try {
     const response = await getPestOverview(props.fieldId)
-    if (version === overviewRequest) overview.value = response
+    if (version !== overviewRequest) return
+    overview.value = response
+    await showPendingImage()
   } catch (error) {
     if (version === overviewRequest) overviewError.value = pestError(error, '概览暂不可用')
   }
@@ -296,23 +344,26 @@ function pickLocation(point) {
 async function runScan(key) {
   if (busy.value || !scanField.value || (key === 'upload' && !file.value)) return
   const fieldId=scanField.value
+  resetImageRequest()
+  const version = imageRequest
   busy.value = key
   scanError.value = ''
   try {
     const record = key === 'upload' ? await scanPestImage(fieldId, file.value, location.value, slicingMode.value, mode.value === 'video')
       : key === 'snapshot' ? await scanPestSnapshot({ fieldId, deviceId: device.value })
       : await scanPestSample({ fieldId, demoSample: key, placeOnField: placingSample.value })
-    if (scanField.value!==fieldId) return
+    if (scanField.value!==fieldId || version !== imageRequest) return
     main.value = { detection: record }
+    if (linkedDetection.value) replaceHashParams({detectionId:null})
     try {
       const detail=await getPestDetail(record.id)
-      if (scanField.value===fieldId) main.value=detail
+      if (scanField.value===fieldId && version === imageRequest) main.value=detail
     } catch (error) {
       if (scanField.value===fieldId) scanError.value = pestError(error, '记录已保存，详细处方暂不可用')
     }
     await refreshLists()
   } catch (error) { if (scanField.value===fieldId) scanError.value = pestError(error, '识别失败，请重试') }
-  finally { busy.value = '' }
+  finally { busy.value = ''; showPendingImage() }
 }
 
 async function focusSection(kind) {
@@ -352,14 +403,14 @@ async function loadDetail(id) {
 }
 
 function showDetails(id) {
-  const params=new URLSearchParams(props.route?.split('?')[1])
-  if(params.get('detectionId')===String(id)) loadDetail(id)
-  else replaceHashParams({detectionId:id,fieldId:props.fieldId})
+  if (tab.value === 'ledger') replaceHashParams({tab:'ledger',detectionId:id,fieldId:props.fieldId})
+  else loadDetail(id)
 }
 function closeDetail() {
   detailOpen.value = false
   detailRequest++
-  if (new URLSearchParams(props.route?.split('?')[1]).has('detectionId')) replaceHashParams({detectionId:null})
+  const params = new URLSearchParams(props.route?.split('?')[1])
+  if (params.get('tab') === 'ledger' && params.has('detectionId')) replaceHashParams({detectionId:null})
 }
 
 function ask(record, weather) {
@@ -476,6 +527,7 @@ async function removeRecord(row) {
 }
 watch(() => props.fieldId, id => {
   scanField.value = id
+  resetImageRequest()
   main.value = null
   scanError.value = ''
   filter.fieldId = id
@@ -504,7 +556,11 @@ watch([scanField, writable], async ([field, write], _, onCleanup) => {
 }, { immediate: true })
 watch([filter, dates], () => { if (tab.value === 'ledger') filterChanged() })
 watch(page, loadLedger)
-watch(tab, value => { if (value === 'ledger') filterChanged(); else if (value === 'queue') loadQueue() })
+watch(tab, value => {
+  if (value === 'ledger') filterChanged()
+  else if (value === 'queue') loadQueue()
+  else showPendingImage()
+})
 watch(() => props.route, route => {
   const params = new URLSearchParams(route?.split('?')[1])
   if (params.get('capture') === '1' && params.has('lat') && params.has('lng')) {
@@ -520,18 +576,27 @@ watch(() => props.route, route => {
       })
     }
   }
-  const id = params.get('detectionId')
-  if (/^\d+$/.test(id) && Number(id) > 0) {
+  const id = Number(params.get('detectionId'))
+  if (params.get('tab') === 'ledger') {
     tab.value = 'ledger'
-    loadDetail(Number(id))
-  } else if (detailOpen.value) closeDetail()
+    if (Number.isSafeInteger(id) && id > 0) loadDetail(id)
+    else if (detailOpen.value) closeDetail()
+    return
+  }
+  if (detailOpen.value) closeDetail()
+  if (linkedDetection.value) {
+    tab.value = 'diagnose'
+    resetImageRequest()
+    main.value = null
+    showPendingImage()
+  }
 }, { immediate: true })
 onMounted(() => {
   loadCatalog()
   loadOverview()
   catalogRefresh = window.setInterval(() => { if (!document.hidden) loadCatalog() }, 30000)
 })
-onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVersion++; overviewRequest++; pageRequest++; detailRequest++ })
+onBeforeUnmount(() => { resetImageRequest(); clearInterval(catalogRefresh); releasePreview(); queueVersion++; overviewRequest++; pageRequest++; detailRequest++ })
 </script>
 
 <template>
@@ -556,6 +621,9 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
       aria-labelledby="pest-situation-title">
       <div>
         <h2 id="pest-situation-title">{{ pestSituation }}</h2>
+        <a v-if="planLink" class="pest-plan-link" :href="planLink">
+          <span aria-hidden="true">🤖</span> 管家已自动生成变量施药预案 · 查看处方 →
+        </a>
         <p v-if="situationNotes">{{ situationNotes }}</p>
       </div>
       <div class="bp-hero-chips" aria-label="植保态势指标">
@@ -671,6 +739,10 @@ onBeforeUnmount(() => { clearInterval(catalogRefresh); releasePreview(); queueVe
           <p v-if="busy" class="pest-muted" role="status">正在识别影像并生成诊断…</p>
           <PestInspector v-if="main" :detail="main" :writable="writable" :spray-link="sprayLinkFor(main.detection)"
             @ask="ask" @review="startReview" @treat="startTreat" @detail="showDetails" />
+          <p v-else-if="imageLoading || (!overview && !overviewError && !busy)" class="pest-muted" role="status">正在读取病斑影像…</p>
+          <p v-else-if="imageError" class="pest-warning" role="alert">
+            {{ imageError }} <el-button link @click="showPendingImage">重新加载</el-button>
+          </p>
           <div v-else class="pest-empty">
             <div><Picture aria-hidden="true" /></div><h2>影像检视</h2>
             <p>上传田间照片或选择标准样本，查看目标画框、置信度与防治建议。</p>

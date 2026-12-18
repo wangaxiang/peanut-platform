@@ -45,8 +45,17 @@ class AgentMorningBrief {
         if (fc!=null) data.put("moistureFc",Math.round(fc*10)/10.0);
         long alerts=soil.activeAlertCount();
         int pests="live".equals(scene)?store.recentPests(field.id(),OffsetDateTime.now(clock).minusDays(14)):0;
+        var pendingPests="live".equals(scene)?store.pendingPests(field.id()):null;
+        int pendingPestCount=pendingPests==null?0:pendingPests.count();
+        String latestPest=pendingPests==null?null:pendingPests.latestName();
+        boolean demoPestsOnly=pendingPestCount>0 && pendingPests.realCount()==0;
         data.put("activeAlertCount",alerts);
-        data.put("recentPestCount",pests);
+        data.put("recentPestCount",Math.max(pests,pendingPestCount));
+        if (pendingPestCount>0) {
+            data.put("pendingPestCount",pendingPestCount);
+            if (latestPest!=null && !latestPest.isBlank()) data.put("latestPestName",latestPest);
+            if (demoPestsOnly) data.put("pendingPestNote","含演示样本检出，需结合田间实况复核");
+        }
         var forecast=weather.daily(field.id(),field.currentGrowthStage(),fc);
         String spray="天气资料不足，先别喷药";
         if (forecast!=null) {
@@ -59,8 +68,13 @@ class AgentMorningBrief {
         }
         if (store.safetyInterval(field.id())) spray="用药安全间隔还没过，请先核对产品标签";
         data.put("sprayWindow",spray);
+        String pestNote=pendingPestCount>0
+                ? ("待处置病虫害共"+pendingPestCount+"处"
+                    +(latestPest!=null && !latestPest.isBlank()?"（最新检出「"+latestPest+"」）":"")
+                    +(demoPestsOnly?"，含演示样本，请结合田间实况复核。":"，建议优先查看病斑与防控方案。"))
+                : (pests>0?"最近有病虫检出，建议下田复查。":"");
         String fallback=name+"今天"+moisture+"，"+spray+"。"
-                +(alerts>0?"还有"+alerts+"条告警，请先查看。":pests>0?"最近有病虫检出，建议下田复查。":"")
+                +(alerts>0?"还有"+alerts+"条告警，请先查看。":pestNote)
                 +(pending.isEmpty()?"目前没有待确认的事项。":"有"+pending.size()+"件事等你确认，最新一项是"
                     +label(pending.getFirst().path("actionType").asText())+"。");
         return cache.compute(new Key(field.id(),scene),(key,old)->{

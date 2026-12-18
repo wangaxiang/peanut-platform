@@ -3,12 +3,16 @@ import { listAgentWatchdogs } from '../api/agent'
 
 export const useAgentSpatial = defineStore('agentSpatial', {
   state: () => ({
+    autonomyByField: {},
     contextRevision: 0, drawerTab: 'expert',
     spatialDirective: null, pendingPrompt: null, revision: 0, priorityPins: [],
     watchdogOpen: false, rules: [], activeWatchdogAlerts: [], watchdogRevision: 0,
     watchdogError: '', notifyWatchdog: false,
   }),
   actions: {
+    setAutonomy(fieldId, inbox) {
+      this.autonomyByField[fieldId] = { mode:inbox.policy?.mode, pending:inbox.pendingActions?.length ?? 0 }
+    },
     locate(directive) {
       if (directive?.priorityPins) this.priorityPins = directive.priorityPins
       if (directive?.flyToFieldId) this.spatialDirective = { ...directive, id: ++this.revision, ts: Date.now() }

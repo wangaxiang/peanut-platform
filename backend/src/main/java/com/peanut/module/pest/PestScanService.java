@@ -357,7 +357,7 @@ public class PestScanService {
                                 .addAll(priority.reasons().stream().map(JsonNodeFactory.instance::textNode).toList()).toString())
                         .query(Long.class).single();
                 alerts.record(field, detection, boxes, severity, simulated);
-                if (!simulated && ("medium".equals(severity) || "high".equals(severity))) {
+                if (!boxes.isEmpty()) {
                     autonomyEvents.publishEvent(new AgentAutonomyService.Signal(field,AgentAutonomyService.EventKind.PEST_DETECTION,detection));
                 }
                 return detection;

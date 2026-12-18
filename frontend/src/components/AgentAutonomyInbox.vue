@@ -15,14 +15,15 @@ import { useAuthStore } from '../stores/auth'
 import { useScenarioStore } from '../stores/scenario'
 
 const props = defineProps({ field: Object, fields: Array, open: Boolean })
-const emit = defineEmits(['select', 'count', 'refresh', 'follow-up'])
+const emit = defineEmits(['select', 'count', 'refresh', 'follow-up', 'read'])
 const auth = useAuthStore(), scenarios = useScenarioStore(), spatial = useAgentSpatial()
 
 const modes = [
-  { key:'GUARDED_AUTO', label:'全自动托管', detail:'自动巡检，限额内的清水滴灌交给管家。施肥、喷药和起飞等你拍板。' },
+  { key:'GUARDED_AUTO', label:'全自动托管', detail:'自动巡检、派飞、处理设备告警，条件合适时可自动下发施药和限额内的清水滴灌。' },
   { key:'SEMI_AUTO', label:'帮我起草待确认', detail:'发现问题就把单子备好，每一件都等你确认。' },
   { key:'ADVISORY', label:'仅提醒不操作', detail:'只看晨报和异常提醒，不建单，不操作设备。' },
 ]
+const modeLabels = { GUARDED_AUTO:'全自动托管运行中', SEMI_AUTO:'帮我起草待确认', ADVISORY:'仅提醒' }
 const defaultSchedule = {
   morningPatrolEnabled: true,
   eventTriggerEnabled: true,
@@ -89,6 +90,12 @@ const runs = computed(() => {
 })
 const count = computed(() => pending.value.length)
 watch(() => spatial.drawerTab, tab => { if (tab !== 'autonomy') settingsOpen.value = false })
+watch([model, () => spatial.drawerTab], ([inbox, tab]) => {
+  const id = props.field?.id
+  if (!props.open || !id || !inbox) return
+  spatial.setAutonomy(id, inbox)
+  if (tab === 'autonomy' && !isDemo.value) emit('read', id)
+}, { flush:'post' })
 watch(count, value => emit('count', value), { immediate: true })
 function errorText(error) {
   return error.response?.data?.msg || error.message
@@ -285,6 +292,9 @@ function runTime(run) {
           <h3><Sunny aria-hidden="true"/>今日田间晨报</h3>
           <button class="settings" :disabled="locked" @click="settingsOpen=true"><Setting aria-hidden="true"/>托管设置</button>
         </header>
+        <button class="mode-badge" :disabled="locked" @click="settingsOpen=true">
+          <span aria-hidden="true">●</span>{{ modeLabels[model.policy.mode] || '托管设置' }}
+        </button>
         <p v-if="isDemo || !model.morningBriefing?.includes(field.name)" class="parcel">{{ field.name }}{{ isDemo ? ' · 演练' : '' }}</p>
         <p class="brief">{{ model.morningBriefing || '晨报正在准备中，稍后回来看看。' }}</p>
         <p class="totals">今日已自动办妥 <b>{{ model.autoDoneToday ?? model.summaryCounts?.autoCompleted ?? 0 }}</b> 项 · 待你拍板 <b>{{ count }}</b> 项</p>
@@ -314,8 +324,9 @@ function runTime(run) {
         <details class="log">
           <summary>查看近期自动托管记录（{{ runs.length }}）</summary>
           <article v-for="run in runs" :key="run.id">
-            <strong>{{ phases[run.runType] || run.headline }}</strong> · {{ runTime(run) }}
+            <header><strong>{{ run.headline || phases[run.runType] }}</strong><time :datetime="run.createdAt">{{ runTime(run) }}</time></header>
             <p>{{ run.summary }}</p>
+            <a v-if="run.metrics?.deepLink?.startsWith('#/')" :href="run.metrics.deepLink">查看成果 →</a>
           </article>
         </details>
       </section>
@@ -385,7 +396,11 @@ button.settings { background:transparent; padding:4px 8px; gap:4px; font-size:13
 .error,.autonomy-error,[role=alert] { color:#973828 }
 .log { border-top:1px solid #829e8e42; margin-top:16px; padding-top:12px }
 summary { cursor:pointer; padding:4px 0 }
-article { padding:13px 0; border-top:1px solid #829e8e42 }
+.mode-badge { min-height:30px; border-radius:20px; padding:3px 11px; margin:8px 0; background:#f2fff4; color:#185d40; font-weight:600 }
+.log article { margin-top:10px; padding:14px; border-radius:14px; border:1px solid #829e8e42; background:#82b18d0e }
+.log time { font-size:13px; opacity:.78 }
+.log a { display:inline-block; margin-top:9px; border-radius:18px; padding:4px 12px; background:#e2f5e8; color:#125736; text-decoration:none; font-weight:650 }
+.log a:hover { color:white; background:#165d40 }
 article p { margin:4px 0 0 }
 .settings-form { color:#244133; font-size:14px }
 fieldset { border:0; min-width:0; padding:0; margin:0 }

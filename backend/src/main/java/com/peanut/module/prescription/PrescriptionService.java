@@ -86,6 +86,15 @@ public class PrescriptionService {
     @Transactional
     public ObjectNode create(HttpServletRequest req,PrescriptionApi.Create data) {
         access.check(req,data.fieldId(),true);
+        return create(data,access.actor(req));
+    }
+
+    @Transactional
+    public ObjectNode createInternal(PrescriptionApi.Create data) {
+        return create(data,"agri-agent-autonomy");
+    }
+
+    private ObjectNode create(PrescriptionApi.Create data,String actor) {
         var input=context.load(data.fieldId());
         var row=json.createObjectNode().put("field_id",data.fieldId()).put("map_type",data.mapType());
         row.put("title",data.title());
@@ -147,7 +156,7 @@ public class PrescriptionService {
         }
         row.set("guardrails",generated.get("guardrails"));
         refreshRules(row,input.field(),input.weather(),input.history());
-        return insert(row,"created",req,json.createObjectNode());
+        return insert(row,"created",actor,json.createObjectNode());
     }
 
     @Transactional
@@ -223,12 +232,12 @@ public class PrescriptionService {
         var initial=row.path("original_zones");
         if (!initial.isObject()) row.set("original_zones",row.get("zones"));
         refreshRules(row,profile,context.weather(field,profile),context.history(field));
-        return insert(row,"duplicated",req,json.createObjectNode().put("sourcePrescriptionId",id));
+        return insert(row,"duplicated",access.actor(req),json.createObjectNode().put("sourcePrescriptionId",id));
     }
 
-    private ObjectNode insert(ObjectNode row,String event,HttpServletRequest req,ObjectNode payload) {
+    private ObjectNode insert(ObjectNode row,String event,String actor,ObjectNode payload) {
         long id=store.insert(row);
-        store.log(id,event,null,"draft",access.actor(req),payload);
+        store.log(id,event,null,"draft",actor,payload);
         return store.detail(store.require(id,false));
     }
 
@@ -243,18 +252,51 @@ public class PrescriptionService {
 
     @Transactional
     public ObjectNode confirm(HttpServletRequest req,long id,PrescriptionApi.Confirm data) {
-        var row=writable(req,id);
+        return confirm(writable(req,id),data,access.admin(req),access.actor(req));
+    }
+
+    public static boolean automaticSprayAllowed(JsonNode rules) {
+        if (!rules.isArray() || rules.isEmpty()) return false;
+        for (var rule:rules) {
+            String level=rule.path("level").asText();
+            // Every spray map carries this standard label notice. Other warnings need review.
+            if ("ok".equals(level) || ("warn".equals(level) && "pesticide_label".equals(rule.path("code").asText()))) continue;
+            return false;
+        }
+        return true;
+    }
+
+    @Transactional
+    public boolean confirmAutomaticSpray(long field,long id) {
+        var row=store.require(id,true);
+        if (row.path("field_id").asLong()!=field || !"spray".equals(row.path("map_type").asText())
+                || !"draft".equals(row.path("status").asText())) return false;
+        var device=jdbc.sql("""
+                SELECT d.id FROM patrol_device d JOIN iot_device_type t ON t.code=d.device_type
+                WHERE d.field_id=:field AND d.status='active' AND d.online
+                    AND access_mode='real' AND device_type IN ('sprayer_drone','variable_spreader')
+                    AND (t.capability_schema||d.capabilities)->>'prescription_spray'='true'
+                ORDER BY d.id LIMIT 1 FOR UPDATE OF d
+                """).param("field",field).query(Long.class).optional();
+        if (device.isEmpty()) return false;
+        confirm(row,new PrescriptionApi.Confirm("mqtt_device",device.get(),true,null),false,"agri-agent-autonomy");
+        return true;
+    }
+
+    private ObjectNode confirm(ObjectNode row,PrescriptionApi.Confirm data,boolean admin,String actor) {
         requireStatus(row,"draft");
         long field=row.path("field_id").longValue();
         // Serialize confirmations for the same field before evaluating recent work.
         jdbc.sql("SELECT id FROM field WHERE id=:field FOR UPDATE").param("field",field).query(Long.class).single();
         var profile=context.profile(field);
         refreshRules(row,profile,context.weather(field,profile),context.history(field));
-        enforceGuards(row.path("guardrails"),data,access.admin(req));
+        if ("agri-agent-autonomy".equals(actor) && !automaticSprayAllowed(row.path("guardrails")))
+            throw PrescriptionAccess.conflict("处方需人工复核");
+        enforceGuards(row.path("guardrails"),data,admin);
         boolean mqtt="mqtt_device".equals(data.executionMode());
         if (!mqtt && data.deviceId()!=null) throw PrescriptionAccess.bad("仅设备执行模式可选择设备");
         var device=mqtt?execution.requireDevice(row,data.deviceId()):null;
-        return execution.confirm(row,data,device,access.actor(req));
+        return execution.confirm(row,data,device,actor);
     }
 
     static void enforceGuards(JsonNode rules,PrescriptionApi.Confirm data,boolean admin) {

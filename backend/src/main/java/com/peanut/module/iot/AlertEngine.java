@@ -115,6 +115,9 @@ class AlertEngine {
         Instant fired=state.lastFired();
         if (alert!=null && signal.recovered()) {
             recover(alert,"条件已恢复");
+            if ("metric_threshold".equals(rule.kind()) && alert.fieldId()!=null && "real".equals(device.accessMode()))
+                events.publishEvent(new AgentAutonomyService.Signal(alert.fieldId(),
+                        AgentAutonomyService.EventKind.IOT_RECOVERED,alert.id()));
         } else if (alert!=null && signal.breached()) {
             jdbc.sql("UPDATE iot_alert SET observed_value=:value,last_triggered_at=:time WHERE id=:id")
                     .param("value",signal.value()).param("time",utc(now)).param("id",alert.id()).update();

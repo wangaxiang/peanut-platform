@@ -132,7 +132,7 @@ public class PatrolService {
                 new ResponseStatusException(HttpStatus.CONFLICT, "请先启用任务")));
     }
 
-    PatrolFlight trigger(long id) {
+    public PatrolFlight trigger(long id) {
         Dispatch dispatch = transactions.execute(status -> claimDispatch(id));
         if (dispatch == null) {
             return flight(id);

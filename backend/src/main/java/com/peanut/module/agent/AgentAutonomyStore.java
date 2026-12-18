@@ -115,14 +115,104 @@ class AgentAutonomyStore {
                 .param("f",field).param("cutoff",cutoff).query(Boolean.class).single();
     }
 
-    String pestName(long field,long detection) {
+    record PestInfo(String name,String severity,boolean simulated) {}
+
+    PestInfo pestInfo(long field,long detection) {
         return db.sql("""
                 SELECT coalesce(expert_pest_name,(
                     SELECT box->>'name' FROM jsonb_array_elements(coalesce(expert_boxes,detections)) box
-                    WHERE box->>'name' IS NOT NULL ORDER BY box->'confidence' DESC NULLS LAST LIMIT 1))
-                FROM pest_detection WHERE id=:id AND field_id=:f AND NOT is_simulated AND severity IN ('medium','high')
+                    WHERE box->>'name' IS NOT NULL ORDER BY box->'confidence' DESC NULLS LAST LIMIT 1)),severity,is_simulated
+                FROM pest_detection WHERE id=:id AND field_id=:f
                     AND expert_status<>'rejected' AND handling_status NOT IN ('treated','ignored')
-                """).param("f",field).param("id",detection).query(String.class).optional().orElse(null);
+                """).param("f",field).param("id",detection).query((rs,n)->new PestInfo(rs.getString(1),rs.getString(2),rs.getBoolean(3))).optional().orElse(null);
+    }
+
+    List<AgentAutonomyNotifier.Broadcast> broadcasts(List<Long> scope) {
+        if (scope!=null && scope.isEmpty()) return List.of();
+        var query=db.sql("SELECT to_jsonb(r)::text,f.name FROM ("+RUN_COLUMNS+"""
+                 WHERE scenario_key='live' AND status<>'NO_ACTION' AND created_at>=now()-interval '24 hours'
+                """+(scope==null?"":" AND field_id IN (:ids)")+
+                " ORDER BY created_at DESC,id DESC LIMIT 10) r JOIN field f ON f.id=r.\"fieldId\" ORDER BY r.\"createdAt\" DESC,r.id DESC");
+        if (scope!=null) query.param("ids",scope);
+        return query.query((rs,n)->AgentAutonomyNotifier.Broadcast.from(repo.parse(rs.getString(1)),rs.getString(2))).list();
+    }
+
+    List<Long> waitingForWeather(long field) {
+        return db.sql("""
+                SELECT p.id FROM agent_daily_run r JOIN prescription_map p
+                  ON p.field_id=r.field_id AND p.id::text=r.metrics_json->>'prescriptionId'
+                WHERE r.field_id=:f AND r.scenario_key='live' AND r.metrics_json->>'eventKind'='PEST_DETECTION'
+                  AND r.metrics_json->>'waitingForWeather'='true' AND p.status='draft'
+                  AND NOT EXISTS (SELECT 1 FROM agent_daily_run reminder WHERE reminder.field_id=r.field_id
+                      AND reminder.metrics_json->>'eventKind'='SPRAY_WINDOW_READY'
+                      AND reminder.metrics_json->>'entityId'=p.id::text)
+                ORDER BY p.id
+                """).param("f",field).query(Long.class).list();
+    }
+
+    boolean flightToday(long field,OffsetDateTime since) {
+        return db.sql("""
+                SELECT EXISTS(SELECT 1 FROM agent_daily_run WHERE field_id=:f AND scenario_key='live'
+                    AND metrics_json->>'eventKind'='ROUTINE_FLIGHT' AND created_at>=:since)
+                """).param("f",field).param("since",since).query(Boolean.class).single();
+    }
+
+    record AlertInfo(String kind,String metric,String title,long deviceId,String status,boolean recovered) {
+        boolean hardware() {
+            return java.util.Set.of("offline","low_battery","fault","sensor_stuck").contains(kind);
+        }
+    }
+
+    AlertInfo alertInfo(long field,long id) {
+        return db.sql("""
+                SELECT a.alert_type,a.metric_code,a.title,a.device_id,a.status,
+                  a.alert_type='metric_threshold' AND d.online AND d.status='active' AND m->>'quality'='good'
+                  AND (m->>'timestamp')::timestamptz BETWEEN greatest(a.last_triggered_at,now()-interval '5 minutes') AND now()
+                  AND jsonb_typeof(m->'value')='number' AND CASE a.details->'rule'->>'comparison'
+                    WHEN 'lt' THEN v>=a.threshold_value AND v>=coalesce(recovery,a.threshold_value)
+                    WHEN 'lte' THEN v>a.threshold_value AND v>=coalesce(recovery,a.threshold_value)
+                    WHEN 'gt' THEN v<=a.threshold_value AND v<=coalesce(recovery,a.threshold_value)
+                    WHEN 'gte' THEN v<a.threshold_value AND v<=coalesce(recovery,a.threshold_value)
+                    ELSE false END
+                FROM iot_alert a JOIN patrol_device d ON d.id=a.device_id AND d.field_id=a.field_id
+                CROSS JOIN LATERAL (SELECT d.latest_metrics->a.metric_code AS m) sample
+                CROSS JOIN LATERAL (SELECT (m->>'value')::float8 AS v,(a.details->'rule'->>'recovery')::float8 AS recovery) limits
+                WHERE a.field_id=:f AND a.id=:id AND a.source='real' AND d.access_mode='real' AND a.status='active'
+                FOR UPDATE OF a,d
+                """).param("f",field).param("id",id).query((rs,n)->new AlertInfo(rs.getString(1),rs.getString(2),
+                    rs.getString(3),rs.getLong(4),rs.getString(5),rs.getBoolean(6))).optional().orElse(null);
+    }
+
+    // alertInfo locks the device, serializing maintenance requests for concurrent alerts.
+    long maintenance(AlertInfo alert) {
+        String type=switch(alert.kind()) {
+            case "low_battery" -> "battery";
+            case "sensor_stuck" -> "calibration";
+            case "fault" -> "repair";
+            default -> "inspection";
+        };
+        var existing=db.sql("""
+                SELECT id FROM patrol_device_maintenance WHERE device_id=:device AND maintenance_type=:type
+                    AND status IN ('planned','in_progress') ORDER BY id LIMIT 1
+                """).param("device",alert.deviceId()).param("type",type).query(Long.class).optional();
+        return existing.orElseGet(()->db.sql("""
+                INSERT INTO patrol_device_maintenance(device_id,maintenance_type,status,description,operator_name)
+                VALUES (:device,:type,'planned',:title,'agri-agent-autonomy') RETURNING id
+                """).param("device",alert.deviceId()).param("type",type).param("title",alert.title()).query(Long.class).single());
+    }
+
+    void handleAlert(long field,long id,boolean resolve,String note) {
+        var sql=db.sql(resolve?"""
+                UPDATE iot_alert SET status='resolved',resolved_at=now(),resolved_by='agri-agent-autonomy',resolution_note=:note
+                WHERE id=:id AND field_id=:f AND status='active' AND source='real'
+                """:"""
+                UPDATE iot_alert SET status='acknowledged',acknowledged_at=now(),acknowledged_by='agri-agent-autonomy'
+                WHERE id=:id AND field_id=:f AND status='active' AND source='real'
+                """).param("f",field).param("id",id);
+        if (resolve) sql.param("note",note);
+        if (sql.update()==1) db.sql("""
+                INSERT INTO iot_alert_operation(alert_id,action,actor,note) VALUES (:id,:action,'agri-agent-autonomy',:note)
+                """).param("id",id).param("action",resolve?"resolve":"acknowledge").param("note",note).update();
     }
 
     enum Alert { DRY, OTHER, INACTIVE }
@@ -155,6 +245,29 @@ class AgentAutonomyStore {
                 SELECT count(*) FROM pest_detection WHERE field_id=:f AND created_at>=:since
                     AND NOT is_simulated AND severity<>'none' AND expert_status<>'rejected'
                 """).param("f",field).param("since",since).query(Integer.class).single();
+    }
+
+    record PendingPests(int count,int realCount,String latestName) {}
+
+    PendingPests pendingPests(long field) {
+        return db.sql("""
+                SELECT count(*)::int,
+                       count(*) FILTER (WHERE NOT is_simulated)::int,
+                       (SELECT coalesce(nullif(btrim(expert_pest_name),''),
+                           nullif(btrim(expert_boxes->0->>'name'),''),
+                           nullif(btrim(detections->0->>'name'),''))
+                        FROM pest_detection p2
+                        WHERE p2.field_id=:f AND p2.handling_status IN ('pending','confirmed')
+                          AND p2.expert_status<>'rejected'
+                          AND jsonb_array_length(coalesce(p2.expert_boxes,
+                              CASE WHEN jsonb_typeof(p2.detections)='array' THEN p2.detections ELSE '[]'::jsonb END))>0
+                        ORDER BY p2.created_at DESC, p2.id DESC LIMIT 1)
+                FROM pest_detection
+                WHERE field_id=:f AND handling_status IN ('pending','confirmed')
+                  AND expert_status<>'rejected'
+                  AND jsonb_array_length(coalesce(expert_boxes,
+                      CASE WHEN jsonb_typeof(detections)='array' THEN detections ELSE '[]'::jsonb END))>0
+                """).param("f",field).query((rs,n)->new PendingPests(rs.getInt(1),rs.getInt(2),rs.getString(3))).single();
     }
 
     boolean hasAction(long field,String scene,String type,OffsetDateTime since,OffsetDateTime until) {

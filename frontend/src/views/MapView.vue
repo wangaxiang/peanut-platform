@@ -277,6 +277,7 @@ watch([() => scenarios.revision, () => fields.mapRows, () => spatial.contextRevi
       for (let i=0; i<entries.length && current; i+=4) {
         const batch = await Promise.allSettled(entries.slice(i,i+4).map(async ([fieldId,fieldName])=>{
           const inbox = await getAutonomyInbox(fieldId)
+          if (current) spatial.setAutonomy(fieldId, inbox)
           return {fieldId,fieldName,count:inbox.pendingActions.length}
         }))
         for (const result of batch) if (result.status==='fulfilled' && result.value.count) pending.push(result.value)

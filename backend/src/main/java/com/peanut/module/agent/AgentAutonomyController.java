@@ -33,6 +33,13 @@ class AgentAutonomyController {
         this.actions=actions;
     }
 
+    @GetMapping("/autonomy/recent-broadcasts")
+    ApiResult<List<AgentAutonomyNotifier.Broadcast>> recent(@RequestParam(required=false) @Positive Long fieldId,
+                                                           HttpServletRequest request) {
+        if (fieldId!=null) AuthHttp.requireField(request,fieldId,false);
+        return ApiResult.ok(autonomy.recentBroadcasts(fieldId==null?AuthHttp.fields(request):List.of(fieldId)));
+    }
+
     @GetMapping("/autonomy/inbox")
     ApiResult<AgentAutonomyService.Inbox> inbox(@RequestParam @Positive long fieldId,HttpServletRequest request) {
         AuthHttp.requireField(request,fieldId,false);

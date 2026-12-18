@@ -26,6 +26,7 @@ import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 @Configuration
 @EnableWebSocketMessageBroker
 class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationListener<SessionDisconnectEvent> {
+    private static final Pattern AUTONOMY=Pattern.compile("/topic/agent/field/([0-9]{1,18})/autonomy");
     private static final Pattern FIELD=Pattern.compile("/topic/iot/field/([0-9]{1,18})/telemetry");
     private static final Pattern DEVICE=Pattern.compile("/topic/iot/device/([0-9]{1,18})/status");
     private static final Pattern FIELD_ALERTS=Pattern.compile("/topic/iot/field/([0-9]{1,18})/alerts");
@@ -45,7 +46,7 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
     }
 
     @Override public void configureMessageBroker(MessageBrokerRegistry registry) {
-        registry.enableSimpleBroker("/topic/iot","/topic/field");
+        registry.enableSimpleBroker("/topic/iot","/topic/field","/topic/agent");
     }
 
     @Override public void configureClientInboundChannel(ChannelRegistration registration) {
@@ -95,6 +96,9 @@ class TelemetrySocket implements WebSocketMessageBrokerConfigurer, ApplicationLi
     private boolean permitted(IotAccess.Actor actor,String destination) {
         if (destination==null) return false;
         if ("/topic/iot/alerts".equals(destination)) return actor.fields()==null;
+        if ("/topic/agent/autonomy".equals(destination)) return actor.fields()==null;
+        var autonomy=AUTONOMY.matcher(destination);
+        if (autonomy.matches()) return actor.fields()==null || actor.fields().contains(Long.valueOf(autonomy.group(1)));
         var field=FIELD.matcher(destination);
         if (field.matches()) return actor.fields()==null || actor.fields().contains(Long.valueOf(field.group(1)));
         var alerts=FIELD_ALERTS.matcher(destination);

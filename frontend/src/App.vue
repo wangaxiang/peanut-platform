@@ -8,6 +8,8 @@ import { alertStats, iotSession, resetIotSession } from './api/iot'
 import WeatherCapsule from './components/WeatherCapsule.vue'
 import ScenarioCapsule from './components/ScenarioCapsule.vue'
 import { useScenarioStore } from './stores/scenario'
+import { getAutonomyInbox } from './api/agent'
+import AgentAutopilotToast from './components/AgentAutopilotToast.vue'
 import NotificationCapsule from './components/NotificationCapsule.vue'
 import IotAccessPanel from './components/IotAccessPanel.vue'
 import LoginView from './views/LoginView.vue'
@@ -69,13 +71,68 @@ function runCommand() {
   copilotDraft.value = null
   if (!drawer.value?.open) openGlobalCopilot()
 }
-function refreshAgentContext(action) {
+function refreshAgentContext(action, broadcast = false) {
   spatial.contextRevision++
-  loadFieldChoices()
+  if (broadcast) loadHeader()
+  else loadFieldChoices()
   const actions = Array.isArray(action) ? action : [action]
   const changes = new Map(actions.filter(Boolean).map(item => [item.fieldId + '/' + item.actionType, item]))
   mapView.value?.refreshAgentContext([...changes.values()])
   for (const change of changes.values()) activePage.value?.refreshAgentContext?.(change)
+}
+const autopilot = ref(null)
+const connection = ref('connecting')
+const unreadFields = ref([])
+const scopedFields = computed(() => selectedField.value ? [selectedField.value] : fieldChoices.value.map(f => f.id))
+const pendingFields = computed(() => scopedFields.value.filter(id => spatial.autonomyByField[id]?.pending))
+const pendingTotal = computed(() => pendingFields.value.reduce((sum,id) => sum + spatial.autonomyByField[id].pending, 0))
+const reportCount = computed(() => unreadFields.value.length + pendingTotal.value)
+const autopilotState = computed(() => {
+  if (connection.value !== 'live') return connection.value === 'fallback' ? '播报重连中' : '播报连接中'
+  const modes = new Set(scopedFields.value.map(id => spatial.autonomyByField[id]?.mode))
+  if (modes.size !== 1) return '管家播报在线'
+  const [mode] = modes
+  return ({ GUARDED_AUTO:'全自动托管运行中', SEMI_AUTO:'帮我起草待确认', ADVISORY:'仅提醒' })[mode] || '管家播报在线'
+})
+const reportHint = computed(() => autopilotState.value + ' · ' + unreadFields.value.length + ' 条未读播报 · ' + pendingTotal.value + ' 项待拍板')
+const statusRequests = new Map()
+async function readAutonomy(id) {
+  const request = Symbol()
+  statusRequests.set(id,request)
+  const before = spatial.autonomyByField[id]
+  try {
+    const inbox = await getAutonomyInbox(id)
+    if (statusRequests.get(id) === request && before === spatial.autonomyByField[id]) spatial.setAutonomy(id,inbox)
+  } catch { /* Keep the last successful status while the service is unavailable. */ }
+  finally { if (statusRequests.get(id) === request) statusRequests.delete(id) }
+}
+watch([() => scopedFields.value.join(','), () => scenarios.revision, () => auth.user?.id, ready], async (_,previous,cleanup) => {
+  let active = true
+  cleanup(() => { active = false; statusRequests.clear() })
+  if (previous && previous[1] !== scenarios.revision) spatial.autonomyByField = {}
+  if (!ready.value || (auth.enabled && !auth.user)) return
+  const ids = scopedFields.value.filter(id => selectedField.value || !spatial.autonomyByField[id])
+  // MapView already loads the field inboxes for its briefing.
+  if (current.value.component === MapView && !selectedField.value) return
+  for (let i=0; active && i<ids.length; i+=3) await Promise.all(ids.slice(i,i+3).map(readAutonomy))
+})
+function onAutonomyBroadcast(item) {
+  const types = new Set()
+  if (['IOT_ALERT','IOT_RECOVERED'].includes(item.kind)) types.add('ALERT_RESOLVE')
+  if (['ROUTINE_FLIGHT','NDVI_READY'].includes(item.kind)) types.add('PATROL_MISSION')
+  if (['PEST_DETECTION','NDVI_READY','SPRAY_WINDOW_READY'].includes(item.kind)) types.add('PRESCRIPTION_DRAFT')
+  if (item.deepLink?.startsWith('#/operations?') && !item.deepLink.includes('prescriptionId=')) types.add('IRRIGATION_TASK')
+  refreshAgentContext([...types].map(actionType => ({ actionType, fieldId:item.fieldId })),true)
+  if (!copilotOpen.value || drawerField.value?.id !== item.fieldId) readAutonomy(item.fieldId)
+}
+function openAgentEntry() {
+  const id = unreadFields.value[0] ?? pendingFields.value[0]
+  if (!id) return openGlobalCopilot()
+  openMorningReport(id)
+}
+function openMorningReport(id) {
+  const field = fieldChoices.value.find(f => f.id === id) ?? {id,name:'地块 #'+id}
+  openAgent({fieldId:id,field,tab:'autonomy'})
 }
 const copilotButton = ref(null)
 const iotAccessPanel = ref(null)
@@ -121,6 +178,8 @@ async function loadHeader() {
 watch([ready, () => auth.enabled, () => auth.user?.id, () => auth.user?.role], (_, previous, cleanup) => {
   const version = spatial.watchdogRevision + 1
   spatial.$reset()
+  unreadFields.value = []
+  connection.value = 'connecting'
   spatial.watchdogRevision = version
   if (ready.value && (!auth.enabled || auth.user)) {
     spatial.refreshWatchdogs()
@@ -347,6 +406,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   clearTimeout(drawerCloseTimer)
+  statusRequests.clear()
   window.removeEventListener('hashchange', updateHash)
   window.removeEventListener('keydown', shortcuts)
 })
@@ -409,14 +469,19 @@ onBeforeUnmount(() => {
           <WeatherCapsule :field="weatherField" :weather="weather" />
           <ScenarioCapsule v-if="!auth.enabled || auth.user?.role === 'ADMIN'" />
           <NotificationCapsule :field-id="selectedField || undefined" :count="alertCount" />
-          <button ref="copilotButton" class="bp-control" type="button" aria-haspopup="dialog" @click="openGlobalCopilot">
+          <button ref="copilotButton" class="bp-control agent-entry" type="button" aria-haspopup="dialog"
+            :title="reportHint" :aria-label="'Agri-Agent · '+reportHint" @click="openAgentEntry">
+            <span class="agent-light" :class="{online:connection==='live'}" aria-hidden="true"></span>
             <ChatDotRound aria-hidden="true" /><span class="copilot-button-label">Agri-Agent</span><span class="copilot-mobile-label">Agent</span>
+            <span v-if="reportCount" class="agent-badge">{{ reportCount > 99 ? '99+' : reportCount }}</span>
           </button>
           <button v-if="auth.user" class="bp-control" type="button" aria-label="退出登录" @click="logout">
             <span class="bp-role">{{ roleLabel }}</span>
             <SwitchButton aria-hidden="true" />
           </button>
         </div>
+        <AgentAutopilotToast ref="autopilot" :key="auth.user?.id ?? 'local'" :field-id="selectedField || undefined"
+          @event="onAutonomyBroadcast" @report="openMorningReport" @unread="unreadFields=$event" @connection="connection=$event" />
       </header>
       <ErrorRetry v-if="bootError" :message="bootError" @retry="logout" />
       <div class="bp-grid" :class="{ 'is-map': current.component === MapView, 'is-chat': current.href === '#/knowledge' }">
@@ -446,8 +511,19 @@ onBeforeUnmount(() => {
         <div class="copilot-title"><h2 id="copilot-title">Agri-Agent</h2><p>花生田间智能管家</p></div>
         <button type="button" class="bp-control" aria-label="关闭 Agri-Agent" autofocus @click="closeCopilot"><Close /></button>
       </div>
-      <CopilotConversation :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft" @refresh="refreshAgentContext"
+      <CopilotConversation @read="autopilot?.readField($event)" :open="copilotOpen" :field="drawerField" :fields="fieldChoices" :draft="copilotDraft" @refresh="refreshAgentContext"
         :page-prompt="copilotDraft ? undefined : copilotPagePrompt" @select="selectAgentField" @close="closeCopilot" />
     </dialog>
   </div>
 </template>
+
+<style scoped>
+.agent-entry { position:relative }
+.agent-light { width:8px; height:8px; flex:none; border-radius:50%; background:#b98b3e }
+.agent-light.online { background:#17a45c }
+.agent-badge { position:absolute; top:-6px; right:-6px; min-width:19px; padding:0 5px; border-radius:15px; background:#c34d22; color:white; font:700 12px/19px system-ui; box-shadow:0 0 0 2px white }
+@media(prefers-reduced-motion:no-preference) {
+  .agent-light.online { animation:agent-pulse 2.6s ease-out infinite }
+  @keyframes agent-pulse { from { box-shadow:0 0 0 0 #20ad6066 } 75%,to { box-shadow:0 0 0 5px #20ad6000 } }
+}
+</style>

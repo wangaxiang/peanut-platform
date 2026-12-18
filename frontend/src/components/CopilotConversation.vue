@@ -17,7 +17,7 @@ import AnswerContent from './AnswerContent.vue'
 import AgentTraceAccordion from './AgentTraceAccordion.vue'
 
 const props = defineProps({ field:Object, fields:Array, draft:Object, pagePrompt:String, open:Boolean })
-const emit = defineEmits(['select','refresh','close'])
+const emit = defineEmits(['select','refresh','close','read'])
 const spatial = useAgentSpatial()
 const inboxCount = ref(0)
 const tabs = { expert:'专家对话', autonomy:'今日田间晨报' }
@@ -254,7 +254,7 @@ function updated(turn,index,result) {
   </section>
   <AgentAutonomyInbox v-show="spatial.drawerTab==='autonomy'" id="agent-panel-autonomy"
     role="tabpanel" aria-labelledby="agent-tab-autonomy" :open="open" :field="field" :fields="fields"
-    @count="inboxCount=$event" @select="emit('select',$event)" @refresh="emit('refresh',$event)" @follow-up="followUp" />
+    @read="emit('read',$event)" @count="inboxCount=$event" @select="emit('select',$event)" @refresh="emit('refresh',$event)" @follow-up="followUp" />
   <div v-show="spatial.drawerTab==='expert'" id="agent-panel-expert" class="agent-expert" role="tabpanel" aria-labelledby="agent-tab-expert">
   <div ref="timeline" class="copilot-timeline" :class="{'is-welcome': !turns.length}" @click="historyOpen=spatial.watchdogOpen=false">
     <p v-if="problem" class="copilot-error" role="alert">{{ problem }}</p>

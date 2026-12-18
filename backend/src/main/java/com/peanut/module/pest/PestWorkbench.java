@@ -292,6 +292,24 @@ public class PestWorkbench {
                     COALESCE(sum(jsonb_array_length(expert_boxes)) FILTER (WHERE jsonb_typeof(expert_boxes)='array'),0) AS annotated_box_count
                 FROM pest_detection
                 """ + scope.where()).params(scope.params()).query().singleRow();
+        var latest = jdbc.sql("""
+                SELECT id, COALESCE(NULLIF(btrim(expert_pest_name),''),
+                    NULLIF(btrim(expert_boxes->0->>'name'),''), NULLIF(btrim(detections->0->>'name'),'')) AS name,
+                    severity FROM pest_detection
+                """ + scope.where() + """
+                AND handling_status='pending' AND expert_status<>'rejected'
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """).params(scope.params()).query().listOfRows();
+        Map<String,Object> pending = latest.isEmpty() ? Map.of() : latest.getFirst();
+        stats.put("latest_pending_id", pending.get("id"));
+        stats.put("latest_pending_name", pending.get("name"));
+        stats.put("latest_pending_severity", pending.get("severity"));
+        stats.put("latest_auto_prescription_id", fieldId == null ? null : jdbc.sql("""
+                SELECT id FROM prescription_map
+                WHERE field_id=:field AND map_type='spray' AND status IN ('draft','confirmed','executing')
+                    AND created_at>=now()-interval '7 days'
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """).param("field",fieldId).query(Long.class).optional().orElse(null));
         var distribution = jdbc.sql("SELECT " + PEST_TYPE + " AS pest_type, count(*) AS count, "
                 + "count(*) / sum(count(*)) OVER () AS fraction "
                 + "FROM pest_detection p CROSS JOIN LATERAL " + BOXES + " b " + scope.where()

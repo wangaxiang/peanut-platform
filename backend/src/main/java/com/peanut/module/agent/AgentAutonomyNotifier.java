@@ -1,5 +1,6 @@
 package com.peanut.module.agent;
 
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import java.net.URI;
@@ -25,7 +26,29 @@ class AgentAutonomyNotifier {
     private final ThreadPoolExecutor delivery=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(32),
             r->new Thread(r,"agent-autonomy-notifications"),(r,e)->LOG.warn("自治通知队列已满"));
 
-    AgentAutonomyNotifier(@Value("${agent.pushplus-token:}") String token,@Value("${agent.webhook:}") String webhook) {
+    record Broadcast(long runId,long fieldId,String fieldName,String kind,String status,String title,
+                     String summary,String deepLink,Long entityId,String createdAt) {
+        static Broadcast from(JsonNode run,String name) {
+            var metrics=run.path("metrics");
+            return new Broadcast(run.path("id").asLong(),run.path("fieldId").asLong(),name,
+                    metrics.path("eventKind").asText(run.path("runType").asText()),run.path("status").asText(),
+                    run.path("headline").asText(),run.path("summary").asText(),metrics.path("deepLink").textValue(),
+                    metrics.path("entityId").canConvertToLong()?metrics.path("entityId").longValue():null,
+                    run.path("createdAt").asText());
+        }
+    }
+
+    private final SimpMessagingTemplate socket;
+
+    void broadcast(Broadcast payload) {
+        for (String topic:java.util.List.of("/topic/agent/autonomy","/topic/agent/field/"+payload.fieldId()+"/autonomy")) {
+            try { socket.convertAndSend(topic,payload); }
+            catch (RuntimeException failure) { LOG.warn("托管播报 {} 未送达 {}",payload.runId(),topic,failure); }
+        }
+    }
+
+    AgentAutonomyNotifier(SimpMessagingTemplate socket,@Value("${agent.pushplus-token:}") String token,@Value("${agent.webhook:}") String webhook) {
+        this.socket=socket;
         this.token=token.strip();
         this.webhook=webhook.strip();
         var factory=new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build());

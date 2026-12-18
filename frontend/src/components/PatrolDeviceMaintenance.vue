@@ -21,6 +21,7 @@ const open = ref(false)
 const saving = ref(false)
 let request = 0
 
+defineExpose({ refresh })
 async function refresh() {
   const current = ++request
   try {

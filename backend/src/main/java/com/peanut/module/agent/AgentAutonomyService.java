@@ -11,6 +11,7 @@ import com.peanut.module.field.FieldWeather;
 import com.peanut.module.field.PeanutYieldService;
 import com.peanut.module.patrol.PatrolService;
 import com.peanut.module.prescription.PrescriptionService;
+import com.peanut.module.prescription.PrescriptionApi;
 import jakarta.annotation.PreDestroy;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
@@ -43,7 +44,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class AgentAutonomyService {
     public enum Mode { ADVISORY, SEMI_AUTO, GUARDED_AUTO }
-    public enum EventKind { PEST_DETECTION, IOT_ALERT, NDVI_READY }
+    public enum EventKind { PEST_DETECTION, IOT_ALERT, IOT_RECOVERED, NDVI_READY }
     public record Signal(long fieldId, EventKind kind, long sourceId) {}
     public record Policy(Mode mode,boolean morningPatrolEnabled,boolean eventTriggerEnabled,
                          boolean autoReflectionEnabled,boolean eveningWrapEnabled,BigDecimal maxAutoWaterM3PerMu,
@@ -75,7 +76,7 @@ public class AgentAutonomyService {
                               EconomistAgent.WhatIf economics) {}
     private record Staged(long run,AgentProposals.Card card,BigDecimal estimatedCost,boolean attemptAuto,long alertId) {}
 
-    static final Policy DEFAULT_POLICY=new Policy(Mode.SEMI_AUTO,true,true,true,true,
+    static final Policy DEFAULT_POLICY=new Policy(Mode.GUARDED_AUTO,true,true,true,true,
             new BigDecimal("0.25"),new BigDecimal("500.00"));
     private static final Logger LOG=LoggerFactory.getLogger(AgentAutonomyService.class);
     private static final BigDecimal URGENT_LOSS=BigDecimal.valueOf(30);
@@ -98,6 +99,7 @@ public class AgentAutonomyService {
     private final TransactionTemplate simulationTx;
     private final Clock clock;
     private final PatrolService patrol;
+    private final PrescriptionService prescriptions;
     private final AgentMorningBrief briefs;
     private final ThreadPoolExecutor morningReports=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(128),r->new Thread(r,"agent-morning-brief"),
@@ -110,7 +112,8 @@ public class AgentAutonomyService {
                          PeanutYieldService yields,ScoutAgent scout,AgronomistAgent agronomist,EconomistAgent economics,
                          OperationsAgent operations,AgentProposals proposals,AgentActionService actions,FieldMemoryService memories,
                          DemoScenarioService scenarios,FieldWeather weather,AgentAutonomyNotifier notifier,TransactionTemplate tx,Clock clock,
-                         PatrolService patrol,AgentMorningBrief briefs) {
+                         PatrolService patrol,AgentMorningBrief briefs,PrescriptionService prescriptions) {
+        this.prescriptions=prescriptions;
         this.patrol=patrol;
         this.briefs=briefs;
         this.store=store; this.repo=repo; this.json=json; this.fields=fields; this.yields=yields; this.scout=scout;
@@ -125,6 +128,14 @@ public class AgentAutonomyService {
     void stop() {
         events.shutdownNow();
         morningReports.shutdownNow();
+    }
+
+    List<AgentAutonomyNotifier.Broadcast> recentBroadcasts(List<Long> scope) {
+        return store.broadcasts(scope);
+    }
+
+    private void publish(long field,long run) {
+        notifier.broadcast(AgentAutonomyNotifier.Broadcast.from(store.run(run),fields.get(field).name()));
     }
 
     public Policy policy(long field) { return store.policy(field); }
@@ -167,6 +178,8 @@ public class AgentAutonomyService {
             for (long field:store.fields(null)) {
                 var policy=policy(field);
                 if (inQuietHours(policy,now)) continue;
+                if (now.getMinute()==0 && policy.eventTriggerEnabled() && policy.mode()!=Mode.ADVISORY)
+                    followWeather(field);
                 if (policy.morningPatrolEnabled() && now.equals(parseTime(policy.morningPatrolTime())))
                     process(field,Phase.MORNING_PATROL,null);
                 if (policy.eveningWrapEnabled() && now.equals(parseTime(policy.eveningWrapTime())))
@@ -174,6 +187,29 @@ public class AgentAutonomyService {
             }
             return null;
         });
+    }
+
+    private void followWeather(long field) {
+        try {
+            if (store.waitingForWeather(field).isEmpty()) return;
+            var window=weather.sprayWindow(field);
+            if (window==null || !"potential".equals(window.status())) return;
+            var runs=tx.execute(status->{
+                store.lock(field,false);
+                var policy=policy(field);
+                if (policy.mode()==Mode.ADVISORY || !policy.eventTriggerEnabled()
+                        || inQuietHours(policy,LocalTime.now(clock)) || store.safetyInterval(field)) return List.<Long>of();
+                return store.waitingForWeather(field).stream().map(rx->{
+                    var metrics=json.createObjectNode().put("eventKind","SPRAY_WINDOW_READY").put("entityId",rx)
+                            .put("deepLink","#/operations?tab=studio&fieldId="+field+"&prescriptionId="+rx);
+                    return store.record(field,"live",policy.mode(),"EVENT_RESPONSE","COMPLETED","天气好转",
+                            "现在风雨条件好转，请复查田间病虫和药剂标签，再决定是否下发之前的预案。",metrics,null);
+                }).toList();
+            });
+            runs.forEach(run->publish(field,run));
+        } catch (RuntimeException failure) {
+            LOG.warn("地块 {} 适药窗复查暂未完成",field,failure);
+        }
     }
 
     public void morning() { scheduled(Phase.MORNING_PATROL); }
@@ -213,7 +249,10 @@ public class AgentAutonomyService {
             });
             if (staged==null) return;
             if (staged.attemptAuto()) attempt(field,staged);
+            if (signal!=null && signal.kind()==EventKind.PEST_DETECTION) dispatchSpray(signal,staged.run());
+            publish(field,staged.run());
             if (phase==Phase.MORNING_PATROL) {
+                routineFlight(field);
                 if (staged.card()!=null) notifier.notifyMorning(store.run(staged.run()));
                 morningReports.execute(()->{
                     try {
@@ -244,13 +283,14 @@ public class AgentAutonomyService {
                 return new ManualOutcome(patrol,reflection==null?null:reflection.run());
             });
             if (outcome.patrol().attemptAuto()) attempt(field,outcome.patrol());
+            publish(field,outcome.patrol().run());
+            if (outcome.reflectionRunId()!=null) publish(field,outcome.reflectionRunId());
+            routineFlight(field);
             var all=new ArrayList<JsonNode>();
             all.add(store.run(outcome.patrol().run()));
             if (outcome.reflectionRunId()!=null) all.add(store.run(outcome.reflectionRunId()));
             var cards=new ArrayList<Long>();
             if (outcome.patrol().card()!=null) cards.add(outcome.patrol().card().id());
-            var flight=all.getFirst().at("/metrics/patrolActionId");
-            if (flight.isIntegralNumber()) cards.add(flight.longValue());
             return new DayResult(all,store.pending(field,"live",cards));
         });
     }
@@ -324,31 +364,83 @@ public class AgentAutonomyService {
                 var red=store.latestStress(id,signal.sourceId());
                 if (red==null || red.signum()<0 || red.compareTo(BigDecimal.valueOf(100))>0)
                     return notice(id,policy,metrics,"NO_ACTION","这次巡田没有可用的最新长势数据，请核对影像。");
-                metrics.put("redPct",red);
+                metrics.put("redPct",red).put("entityId",signal.sourceId())
+                        .put("deepLink","#/patrol/missions?fieldId="+id+"&view=flights&flightId="+signal.sourceId());
                 String summary="无人机刚巡完"+name+"，有"+red.setScale(1,RoundingMode.HALF_UP)+"%的区域长势偏弱。";
                 if (red.compareTo(BigDecimal.valueOf(15))<0)
                     return notice(id,policy,metrics,"COMPLETED",summary+"先观察，暂不用补肥。");
                 if (advisory) return notice(id,policy,metrics,"COMPLETED",summary+"建议下田查明原因，再决定是否补肥。");
+                if (policy.mode()==Mode.GUARDED_AUTO) {
+                    var rx=prescriptions.createInternal(new PrescriptionApi.Create(id,signal.sourceId(),"fertilize",
+                            name+" · 弱苗区变量补肥处方图",null,"ndvi_soil",null,"spreader",null,null,null,null,false));
+                    linkPrescription(id,metrics,rx);
+                    metrics.put("flightId",signal.sourceId());
+                    return notice(id,policy,metrics,"AUTO_EXECUTED",summary+"已自动生成变量补肥处方，请核实弱苗原因后再施肥。");
+                }
                 return stageEvent(policy,metrics,proposals.draft(field,false,null,name+" · 弱苗区变量补肥"),
                         summary+"已备好变量补肥处方，请核实原因后确认。",null);
             }
             case PEST_DETECTION -> {
-                String pest=store.pestName(id,signal.sourceId());
-                if (pest==null) return notice(id,policy,metrics,"NO_ACTION","这条检出已处理或没有可靠的病虫名称，请核对原图。");
-                String intro=name+"检出疑似"+pest+"。";
+                var info=store.pestInfo(id,signal.sourceId());
+                if (info==null || info.name()==null) return notice(id,policy,metrics,"NO_ACTION","检出已处理或缺少病虫名称。");
+                String pest=info.name();
+                String intro=(info.simulated()?"演示样本：":"")+name+"检出疑似「"+pest+"」。";
+                metrics.put("severity",info.severity()).put("simulated",info.simulated())
+                        .put("entityId",signal.sourceId())
+                        .put("deepLink","#/pest?fieldId="+id+"&detectionId="+signal.sourceId());
+                if (store.safetyInterval(id))
+                    return notice(id,policy,metrics,"VETOED",intro+"上次用药安全间隔未满，已自动拦截重复施药。");
                 var window=weather.sprayWindow(id);
                 String status=window==null?"unknown":window.status();
                 metrics.put("sprayWindow",status);
-                if (store.safetyInterval(id)) return notice(id,policy,metrics,"VETOED",intro+"用药安全间隔还没过，先核对上次用药和产品标签。");
-                if (!"potential".equals(status))
-                    return notice(id,policy,metrics,"COMPLETED",intro+("unknown".equals(status)?"风雨资料不全":"有风雨风险")
-                            +"，先别喷药。到田里复查受害叶片，等天晴风小再看。");
                 var code=PrescriptionService.pestCode(pest);
-                if (advisory || code==null) return notice(id,policy,metrics,"COMPLETED",intro+"先到田里核对病虫种类和受害范围，再决定是否用药。");
-                return stageEvent(policy,metrics,proposals.draft(field,true,code,name+" · "+pest+"防治"),
-                        intro+"已备好变量施药草稿，请复查叶片、现场风况和产品标签后确认。",null);
+                if (advisory || code==null) return notice(id,policy,metrics,"COMPLETED",intro+"请到田里核对病虫种类和受害范围。");
+                var rx=prescriptions.createInternal(new PrescriptionApi.Create(id,null,"spray",name+" · "+pest+"自动防控预案",
+                        null,"pest_hotspot",null,"drone",code,null,null,null,info.simulated()));
+                linkPrescription(id,metrics,rx);
+                var saving=rx.at("/summary/saving_pct");
+                String summary=intro+"已自动生成变量施药预案";
+                if (saving.isNumber()) {
+                    metrics.set("savingPct",saving);
+                    if (saving.asDouble()>=0) summary+="（预计省药 "+saving.asText()+"%）";
+                }
+                if (!"potential".equals(status)) {
+                    metrics.put("waitingForWeather",!info.simulated());
+                    summary+="。"+("avoid".equals(status)?"风雨或气温不合适":"气象资料不足")+"，已暂缓喷药，"
+                            +(info.simulated()?"仅供演示。":"天气好转后会提醒你复核。");
+                }
+                else if (info.simulated()) summary+="，仅供演示，不会实际喷药。";
+                else if (policy.mode()!=Mode.GUARDED_AUTO) summary+="，请查看处方后确认。";
+                else {
+                    boolean safe=PrescriptionService.automaticSprayAllowed(rx.path("guardrails"));
+                    metrics.put("checkDispatch",safe);
+                    summary+=safe?"，暂无可自动下发的在线农机，请查看预案。":"，有安全提醒，请先复核，未下发。";
+                }
+                return notice(id,policy,metrics,"AUTO_EXECUTED",summary);
+            }
+            case IOT_RECOVERED -> {
+                // AlertEngine already verified the fresh sample and committed the recovery operation.
+                if (policy.mode()!=Mode.GUARDED_AUTO) return null;
+                metrics.put("entityId",signal.sourceId()).put("deepLink","#/patrol/analytics?view=alerts&fieldId="+id);
+                return notice(id,policy,metrics,"AUTO_EXECUTED",name+"传感器实测已恢复正常，已自动消警。");
             }
             case IOT_ALERT -> {
+                var detail=store.alertInfo(id,signal.sourceId());
+                metrics.put("entityId",signal.sourceId()).put("deepLink","#/patrol/analytics?view=alerts&fieldId="+id);
+                if (detail!=null && detail.hardware()) {
+                    if (policy.mode()==Mode.GUARDED_AUTO) {
+                        long ticket=store.maintenance(detail);
+                        store.handleAlert(id,signal.sourceId(),false,"Agri-Agent 已自动创建维护工单并确认");
+                        metrics.put("entityId",ticket).put("deviceId",detail.deviceId())
+                                .put("deepLink","#/patrol/devices?deviceId="+detail.deviceId());
+                        return notice(id,policy,metrics,"AUTO_EXECUTED",name+"收到「"+detail.title()+"」，已安排设备维护并确认告警。");
+                    }
+                    return notice(id,policy,metrics,"COMPLETED",name+"收到「"+detail.title()+"」，请检查设备，未启动灌溉。");
+                }
+                if (detail!=null && detail.recovered() && policy.mode()==Mode.GUARDED_AUTO) {
+                    store.handleAlert(id,signal.sourceId(),true,"Agri-Agent 核验实测已恢复正常，自动消警");
+                    return notice(id,policy,metrics,"AUTO_EXECUTED",name+"「"+detail.title()+"」最新读数已恢复正常，已自动消警。");
+                }
                 var alert=store.alert(id,signal.sourceId());
                 if (alert==AgentAutonomyStore.Alert.INACTIVE)
                     return notice(id,policy,metrics,"NO_ACTION","这条告警已处理或不属于该地块，无需重复操作。");
@@ -394,19 +486,83 @@ public class AgentAutonomyService {
         return log(field,policy,Phase.EVENT_RESPONSE,"ACTION_STAGED","田间提醒",text,metrics,card,cost,auto);
     }
 
-    private void routineFlight(FieldVO field,Policy policy,ObjectNode metrics) {
-        long id=field.id();
-        var now=OffsetDateTime.now(clock);
-        if (policy.mode()!=Mode.GUARDED_AUTO || !policy.morningPatrolEnabled() || inQuietHours(policy,now.toLocalTime())
-                || !store.needsFlight(id,now.minusDays(7))) return;
-        var forecast=weather.daily(id,field.currentGrowthStage(),null);
-        if (forecast==null || forecast.flight()==null || !forecast.flight().available() || forecast.flight().risky()) return;
-        var drone=patrol.pickAvailableDroneId(id);
-        if (drone.isEmpty()) return;
-        var mission=proposals.patrolMission(field,field.name()+"例行巡田","更新花生长势图",forecast,drone.get());
-        if (store.duplicateDraft(id,mission,startOfDay(now.toLocalDate()))) return;
-        repo.insertAction(null,"live",mission);
-        metrics.put("patrolActionId",mission.id());
+    private void linkPrescription(long field,ObjectNode metrics,JsonNode rx) {
+        long id=rx.required("id").longValue();
+        metrics.put("prescriptionId",id).put("entityId",id)
+                .put("deepLink","#/operations?tab=studio&fieldId="+field+"&prescriptionId="+id);
+    }
+
+    // A failed confirmation must not roll back the saved map.
+    private void dispatchSpray(Signal signal,long run) {
+        var record=store.run(run);
+        if (!record.at("/metrics/checkDispatch").asBoolean()) return;
+        long field=signal.fieldId();
+        long rx=record.at("/metrics/prescriptionId").asLong();
+        try {
+            tx.executeWithoutResult(txStatus->{
+                store.lock(field,false);
+                var policy=policy(field);
+                if (policy.mode()!=Mode.GUARDED_AUTO || !policy.eventTriggerEnabled() || scenarios.active()
+                        || inQuietHours(policy,LocalTime.now(clock)) || store.safetyInterval(field)) {
+                    store.annotate(run,"AUTO_EXECUTED","预案已保存","托管设置或用药安全条件发生变化，已暂停下发。",json.createObjectNode());
+                    return;
+                }
+                var pest=store.pestInfo(field,signal.sourceId());
+                var window=weather.sprayWindow(field);
+                if (pest==null || pest.simulated() || window==null || !"potential".equals(window.status())) {
+                    store.annotate(run,"AUTO_EXECUTED","预案待复核","病虫检出或适药条件已变化，处方已保存，未下发。",json.createObjectNode());
+                    return;
+                }
+                if (prescriptions.confirmAutomaticSpray(field,rx))
+                    store.annotate(run,"AUTO_EXECUTED","变量施药已下发",fields.get(field).name()+"「"+pest.name()+
+                            "」变量施药处方已自动下发，等待农机回报。",json.createObjectNode().put("dispatched",true));
+            });
+        } catch (RuntimeException failure) {
+            LOG.warn("处方 {} 未自动下发",rx,failure);
+            store.annotate(run,"AUTO_EXECUTED","施药预案已保存","已生成施药预案，未能自动下发，请查看安全提醒和设备状态。",json.createObjectNode());
+        }
+    }
+
+    private void routineFlight(long id) {
+        record Launch(long run,long flight,String name) {}
+        try {
+            var launch=tx.execute(status->{
+                store.lock(id,false);
+                var policy=policy(id);
+                var now=OffsetDateTime.now(clock);
+                if (policy.mode()!=Mode.GUARDED_AUTO || !policy.morningPatrolEnabled() || scenarios.active()
+                        || inQuietHours(policy,now.toLocalTime()) || store.flightToday(id,startOfDay(now.toLocalDate()))
+                        || !store.needsFlight(id,now.minusDays(7))) return null;
+                var field=fields.get(id);
+                var forecast=weather.daily(id,field.currentGrowthStage(),null);
+                if (forecast==null || forecast.flight()==null || !forecast.flight().available() || forecast.flight().risky()) return null;
+                var drone=patrol.pickAvailableDroneId(id);
+                if (drone.isEmpty()) return null;
+                var card=proposals.patrolMission(field,field.name()+"例行巡田","更新花生长势图",forecast,drone.get());
+                var payload=card.proposedPayload();
+                var task=patrol.create(new PatrolService.CreateTask(id,payload.required("taskName").asText(),null,null,
+                        drone.get(),null,payload.path("requiresDock").asBoolean(),payload.required("routeGeojson")));
+                long flight=patrol.newFlight(task.id()).id();
+                var metrics=json.createObjectNode().put("eventKind","ROUTINE_FLIGHT").put("entityId",flight)
+                        .put("taskId",task.id()).put("deepLink","#/patrol/missions?fieldId="+id+"&view=flights");
+                long run=store.record(id,"live",policy.mode(),"EVENT_RESPONSE","COMPLETED","例行巡田",
+                        field.name()+"巡田任务已创建，起飞待确认。",metrics,null);
+                return new Launch(run,flight,field.name());
+            });
+            if (launch==null) return;
+            try {
+                var flight=patrol.trigger(launch.flight());
+                if (java.util.Set.of("flying","processing","done","dispatching").contains(flight.status()))
+                    store.annotate(launch.run(),"AUTO_EXECUTED","例行巡田",launch.name()+
+                            "超 7 天未更新长势，今日适飞，已自动下发巡田起飞指令。",json.createObjectNode());
+            } catch (RuntimeException failure) {
+                LOG.warn("航次 {} 起飞未确认",launch.flight(),failure);
+                store.annotate(launch.run(),"COMPLETED","巡田待核查",launch.name()+"已建巡田任务，起飞未确认，请检查无人机。",json.createObjectNode());
+            }
+            publish(id,launch.run());
+        } catch (RuntimeException failure) {
+            LOG.warn("地块 {} 例行巡田未完成",id,failure);
+        }
     }
 
     private Staged inspect(long field,Policy policy,Phase phase,boolean simulation,LocalDate today,ObjectNode metrics) {
@@ -416,7 +572,6 @@ public class AgentAutonomyService {
         metrics.set("estimatedOption",json.valueToTree(option));
         metrics.put("priority",a.agronomy().radar().priorityAction().level());
         metrics.put("rainProbability48hPct",reading.rainProbability48hPct()).put("rain48hMm",reading.rain48hMm());
-        if (phase==Phase.MORNING_PATROL && !simulation) routineFlight(a.field(),policy,metrics);
         metrics.put("inspectionDone",true);
         var veto=agronomicVeto(a.agronomy(),reading);
         if (veto!=null) return log(field,policy,phase,"VETOED","暂缓浇水",
@@ -482,7 +637,10 @@ public class AgentAutonomyService {
             long task=result.required("linkedEntityId").longValue();
             boolean acknowledged=store.startAcknowledged(task);
             tx.executeWithoutResult(status->{
-                var details=json.createObjectNode().put("irrigationTaskId",task);
+                var details=json.createObjectNode().put("irrigationTaskId",task).put("entityId",task)
+                        .put("deepLink","#/operations?fieldId="+field);
+                if (acknowledged && staged.alertId()!=0)
+                    store.handleAlert(field,staged.alertId(),false,"Agri-Agent 清水滴灌指令已获控制器确认");
                 var failure=acknowledged?null:store.restoreRejectedDispatch(staged.card().id(),task);
                 if (failure!=null) {
                     store.annotate(staged.run(),"ACTION_STAGED","已转人工确认","滴灌没有启动，请核对："+failure,details.putNull("autoCostYuan"));
@@ -510,6 +668,10 @@ public class AgentAutonomyService {
         if (veto==null && store.safetyInterval(field)) veto="存在待复核的用药安全间隔";
         if (veto==null && !reading.dry(a.field().currentGrowthStage())) veto="未取得可信的缺墒实测";
         if (veto==null && !weather.hasCurrentRainOutlook(field)) veto="缺少新鲜完整的 48 小时降雨预报";
+        if (event) {
+            var alert=store.alertInfo(field,staged.alertId());
+            if (alert!=null && alert.recovered()) throw conflict("实测已恢复正常，已停止自动浇水");
+        }
         if (event && store.alert(field,staged.alertId())!=AgentAutonomyStore.Alert.DRY)
             throw conflict("缺水告警已变化，请到田里复核");
         if (veto==null && store.unacknowledgedWarning(field,staged.alertId())) veto="存在未确认的地块设备告警";
@@ -595,7 +757,6 @@ public class AgentAutonomyService {
 
     private Staged log(long field,Policy policy,Phase phase,String status,String headline,String summary,ObjectNode metrics,
                        AgentProposals.Card card,BigDecimal cost,boolean attempt) {
-        if (metrics.has("patrolActionId")) summary+="近七天没有新的长势图，已备好巡田任务，等你确认起飞。";
         long id=store.record(field,scenarios.status().code(),policy.mode(),phase.name(),status,headline,summary,metrics,card==null?null:card.id());
         return new Staged(id,card,cost,attempt,metrics.path("eventSourceId").asLong());
     }

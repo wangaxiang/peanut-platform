@@ -33,6 +33,13 @@ body:has(.bp-drawer.is-dark) :is(.pest-workbench,.pest-drawer) { color-scheme:da
 }
 .pest-workbench .pest-situation h2 { font-size:clamp(1.12rem,2vw,1.6rem); line-height:1.3; }
 .pest-situation p { margin:4px 0 0; font-size:.8rem; color:var(--pest-muted-ink); }
+.pest-plan-link {
+  display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;
+  margin-top:10px; padding:8px 14px; border-radius:20px;
+  background:#dcf4e4; color:#145636; border:1px solid #b6dfc6;
+  text-decoration:none; font-size:14px; line-height:1.45; font-weight:650;
+}
+.pest-plan-link:hover,.pest-plan-link:focus-visible { color:white; background:#18623f; }
 .pest-situation :is(button.bp-hero-chip,.bp-hero-chip[data-weather="avoid"]),.pest-diagnosis-hero .pest-badge[data-weather="avoid"] { color:var(--pest-alert-ink); }
 .pest-situation button.bp-hero-chip:not(:has(.pest-queue-count)) { color:inherit; }
 .pest-situation .bp-hero-chip .pest-queue-count { font-size:.72rem; }

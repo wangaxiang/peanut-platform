@@ -353,6 +353,38 @@ class AgriAgentOrchestratorTest {
     @SpringBootTest(properties={"weather.open-meteo-url=http://127.0.0.1:1","jwt.secret="})
     @Transactional
     class WithPostgis {
+        @Autowired AgentAutonomyStore autonomy;
+
+        @Test void autonomyRecoveryMaintenanceAndBroadcastScope() {
+            long device=db.queryForObject("""
+                    INSERT INTO patrol_device(device_type,device_sn,device_name,field_id,online,latest_metrics)
+                    VALUES ('soil_multi_sensor',?,'墒情站',?,true,
+                      jsonb_build_object('soil_temp_c',jsonb_build_object('value',22.7,'quality','good','timestamp',now())))
+                    RETURNING id
+                    """,Long.class,UUID.randomUUID().toString(),field);
+            long alert=db.queryForObject("""
+                    INSERT INTO iot_alert(device_id,field_id,alert_type,source,severity,dedupe_key,title,message,
+                        metric_code,threshold_value,last_triggered_at,details)
+                    VALUES (?,?,'metric_threshold','real','warning',?,'地温偏低','请检查','soil_temp_c',12,
+                        now()-interval '1 minute','{"rule":{"comparison":"lt","recovery":15}}') RETURNING id
+                    """,Long.class,device,field,UUID.randomUUID().toString());
+            assertThat(autonomy.alertInfo(field,alert).recovered()).isTrue();
+            autonomy.handleAlert(field,alert,true,"自动消警");
+            assertThat(autonomy.alertInfo(field,alert)).isNull();
+            var offline=new AgentAutonomyStore.AlertInfo("offline",null,"离线",device,"active",false);
+            long ticket=autonomy.maintenance(offline);
+            assertThat(autonomy.maintenance(offline)).isEqualTo(ticket);
+            long run=autonomy.record(field,"live",AgentAutonomyService.Mode.GUARDED_AUTO,"EVENT_RESPONSE",
+                    "AUTO_EXECUTED","设备维护","已安排维护",json.createObjectNode().put("eventKind","IOT_ALERT")
+                    .put("entityId",ticket).put("deepLink","#/patrol/devices?deviceId="+device),null);
+            assertThat(autonomy.waitingForWeather(field)).isEmpty();
+            assertThat(autonomy.broadcasts(List.of())).isEmpty();
+            var recent=autonomy.broadcasts(List.of(field)).getFirst();
+            assertThat(recent.runId()).isEqualTo(run);
+            assertThat(recent.entityId()).isEqualTo(ticket);
+            assertThat(recent.kind()).isEqualTo("IOT_ALERT");
+        }
+
         @Autowired AgriAgentOrchestrator agent;
         @Autowired AgentRepository repo;
         @Autowired AgentActionService actions;

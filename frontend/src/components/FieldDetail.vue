@@ -37,6 +37,11 @@ const snapshot = ref(null)
 const storyboardOpen = ref(false)
 const unavailable = ref(false)
 const pestCount = ref(null)
+const latestPest = ref(null)
+const pestLink = computed(() => {
+  const detection = latestPest.value?.id
+  return '#/pest?fieldId=' + props.field.id + (detection ? '&detectionId=' + detection : '')
+})
 const iotCount = ref(null)
 let request = 0
 let timer
@@ -122,7 +127,7 @@ const quickTools = computed(() => {
   if (!id) return []
   return [
     { label: '处方工作室', href: operationsLink(id), icon: DataBoard },
-    { label: '病虫害防控', href: `#/pest?fieldId=${id}`, icon: FirstAidKit, badge: pestCount.value || 0 },
+    { label: '病虫害防控', href: pestLink.value, icon: FirstAidKit, badge: pestCount.value || 0 },
     { label: '无人机巡田', href: `#/patrol/missions?fieldId=${id}`, icon: Aim },
     { label: '设备台账', href: `#/patrol/devices?fieldId=${id}`, icon: Box },
     { label: '环境曲线', href: `#/patrol/analytics?fieldId=${id}`, icon: DataAnalysis, badge: iotCount.value || 0 },
@@ -143,7 +148,10 @@ async function refresh() {
     })
   getPestOverview(id)
     .then(result => {
-      if (current === request) pestCount.value = result.stats.pending_count ?? result.stats.pending_real_count
+      if (current !== request) return
+      const { stats } = result
+      pestCount.value = stats.pending_count ?? stats.pending_real_count
+      latestPest.value = { id: stats.latest_pending_id, name: stats.latest_pending_name, rxId: stats.latest_auto_prescription_id }
     })
     .catch(() => {
       if (current === request) pestCount.value = null
@@ -194,6 +202,7 @@ watch(
     if (id !== previous) {
       snapshot.value = null
       pestCount.value = null
+      latestPest.value = null
       iotCount.value = null
       activeTab.value = 'live'
     }
@@ -282,16 +291,18 @@ const types = {
           <template v-if="hasRisk">
             <WarningFilled class="fd-banner-icon" aria-hidden="true" />
             <div class="fd-banner-links">
-              <a v-if="pestCount > 0" :href="`#/pest?fieldId=${field.id}`">
-                <strong>{{ pestCount }}</strong> 条待处置病虫害
+              <a v-if="pestCount > 0" :href="pestLink">
+                <strong v-if="latestPest?.name">检出「{{ latestPest.name }}」（{{ pestCount }} 处）</strong>
+                <strong v-else>{{ pestCount }} 条待处置病虫害</strong>
+                <span v-if="latestPest?.rxId" class="fd-pest-plan">管家已备好方案</span>
               </a>
               <span v-if="pestCount > 0 && iotCount > 0" class="fd-dot-sep">·</span>
               <a v-if="iotCount > 0" :href="`#/patrol/analytics?view=alerts&fieldId=${field.id}&status=open`">
                 <strong>{{ iotCount }}</strong> 条 IoT 告警
               </a>
             </div>
-            <a class="fd-banner-cta" :href="pestCount > 0 ? `#/pest?fieldId=${field.id}` : `#/patrol/analytics?view=alerts&fieldId=${field.id}&status=open`">
-              去核查 <ArrowRight aria-hidden="true" />
+            <a class="fd-banner-cta" :href="pestCount > 0 ? pestLink : `#/patrol/analytics?view=alerts&fieldId=${field.id}&status=open`">
+              {{ pestCount > 0 ? '看病斑与方案' : '去核查' }} <ArrowRight aria-hidden="true" />
             </a>
           </template>
           <template v-else-if="moistureCaution">
@@ -672,7 +683,8 @@ const types = {
 
 /* ===== Body & Pane ===== */
 .fd-body {
-  padding: 14px 16px !important;
+  padding: 12px 16px calc(28px + env(safe-area-inset-bottom, 0px)) !important;
+  scroll-padding-bottom: 28px;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -681,7 +693,7 @@ const types = {
 .fd-pane {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 /* ===== Priority Status Banner ===== */
@@ -743,6 +755,15 @@ const types = {
 }
 .fd-banner-links strong {
   font-weight: 750;
+}
+.fd-pest-plan {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 12px;
+  background: #ddf3e5;
+  color: #18573b;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .fd-dot-sep {
   opacity: 0.5;
@@ -1236,6 +1257,8 @@ const types = {
 /* ===== Sticky Footer CTA ===== */
 .fd-footer {
   flex: none;
+  position: static;
+  margin: 0;
   display: flex;
   align-items: center;
   gap: 8px;

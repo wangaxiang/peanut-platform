@@ -10,6 +10,7 @@ export const listAgentActions = fieldId => client.get('/agent/actions', { params
 export const visionDiagnoseAgent = (formData, signal) => client.post('/agent/vision-diagnose', formData, { signal, timeout: 300000 }).then(data)
 
 const autonomy = '/agent/autonomy'
+export const getAutonomyBroadcasts = fieldId => client.get('/agent/autonomy/recent-broadcasts', { params: fieldId ? { fieldId } : {} }).then(data)
 export const getAutonomyInbox = fieldId => client.get(autonomy + '/inbox', { params: { fieldId } }).then(data)
 export const updateAutonomyPolicy = (fieldId, body) => client.put(autonomy + '/policy/' + fieldId, body).then(data)
 export const patrolAutonomyNow = body => client.post(autonomy + '/patrol-now', body).then(data)
